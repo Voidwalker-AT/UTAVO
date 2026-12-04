@@ -1,0 +1,264 @@
+"""Database connection, legacy DB preservation, and schema initialization for UTAVO."""
+
+import os
+import sqlite3
+import sys
+from pathlib import Path
+from typing import Optional
+
+
+class DatabaseError(Exception):
+    """Base class for database errors."""
+
+
+class ConnectionError(DatabaseError):
+    """Failed to connect to database."""
+
+
+class QueryError(DatabaseError):
+    """Failed to execute query."""
+
+
+class ConstraintError(DatabaseError):
+    """Database constraint violation."""
+
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE,
+    name TEXT,
+    registered_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    metadata TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS discovery_snapshots (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    scanner_config TEXT NOT NULL,
+    findings TEXT NOT NULL,
+    warnings TEXT NOT NULL,
+    stats TEXT NOT NULL,
+    incomplete INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS test_definitions (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    adapter TEXT NOT NULL,
+    target_pattern TEXT NOT NULL,
+    description TEXT,
+    version TEXT NOT NULL DEFAULT '1.0.0',
+    created_at TEXT NOT NULL,
+    metadata TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS project_suites (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    definition_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    target_path TEXT NOT NULL,
+    approved INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    metadata TEXT NOT NULL DEFAULT '{}',
+    UNIQUE (project_id, name),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (definition_id) REFERENCES test_definitions(id) ON DELETE RESTRICT
+);
+
+CREATE TABLE IF NOT EXISTS test_runs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    suite_id TEXT NOT NULL,
+    definition_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    exit_code INTEGER,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    duration_ms REAL NOT NULL DEFAULT 0.0,
+    total INTEGER NOT NULL DEFAULT 0,
+    passed INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0,
+    skipped INTEGER NOT NULL DEFAULT 0,
+    runtime_identity TEXT NOT NULL,
+    items TEXT NOT NULL DEFAULT '[]',
+    evidence_dir TEXT,
+    stdout_path TEXT,
+    stderr_path TEXT,
+    junit_xml_path TEXT,
+    ulvo_meta TEXT NOT NULL DEFAULT '{}',
+    notes TEXT,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (suite_id) REFERENCES project_suites(id) ON DELETE CASCADE,
+    FOREIGN KEY (definition_id) REFERENCES test_definitions(id) ON DELETE RESTRICT
+);
+"""
+
+INDEXES_SQL = """
+CREATE INDEX IF NOT EXISTS idx_projects_path ON projects(path);
+CREATE INDEX IF NOT EXISTS idx_discovery_snapshots_project_id ON discovery_snapshots(project_id);
+CREATE INDEX IF NOT EXISTS idx_discovery_snapshots_created_at ON discovery_snapshots(created_at);
+CREATE INDEX IF NOT EXISTS idx_project_suites_project_id ON project_suites(project_id);
+CREATE INDEX IF NOT EXISTS idx_test_runs_suite_id ON test_runs(suite_id);
+CREATE INDEX IF NOT EXISTS idx_test_runs_project_id ON test_runs(project_id);
+CREATE INDEX IF NOT EXISTS idx_test_runs_started_at ON test_runs(started_at);
+"""
+
+
+def get_legacy_db_path() -> Path:
+    """Return the historical ProofStack default database path."""
+    if sys.platform == "win32":
+        local_app_data = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        return local_app_data / "ProofStack" / "proofstack.db"
+    elif sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "ProofStack" / "proofstack.db"
+    return Path.home() / ".local" / "share" / "proofstack" / "proofstack.db"
+
+
+def get_new_default_db_path() -> Path:
+    """Return the primary UTAVO default database path."""
+    if sys.platform == "win32":
+        local_app_data = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        return local_app_data / "UTAVO" / "utavo.db"
+    elif sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "UTAVO" / "utavo.db"
+    return Path.home() / ".local" / "share" / "utavo" / "utavo.db"
+
+
+def get_default_db_path() -> Path:
+    """Resolve the default database path without silently abandoning legacy data.
+
+    Precedence:
+    1. New UTAVO DB if it already exists.
+    2. Legacy ProofStack DB if it already exists (preserved in place).
+    3. New UTAVO DB path (parent directory created on demand).
+    """
+    new_path = get_new_default_db_path()
+    if new_path.exists():
+        return new_path
+
+    legacy_path = get_legacy_db_path()
+    if legacy_path.exists():
+        return legacy_path
+
+    new_path.parent.mkdir(parents=True, exist_ok=True)
+    return new_path
+
+
+def get_db_path_from_env() -> Optional[Path]:
+    """Get database path from UTAVO_DB_PATH or legacy PROOFSTACK_DB_PATH."""
+    db_path_str = os.environ.get("UTAVO_DB_PATH") or os.environ.get("PROOFSTACK_DB_PATH")
+    if db_path_str:
+        return Path(db_path_str)
+    return None
+
+
+class Database:
+    """SQLite database connection manager for UTAVO."""
+
+    def __init__(self, db_path: Optional[Path] = None):
+        if db_path is None:
+            db_path = get_db_path_from_env() or get_default_db_path()
+
+        self.db_path = Path(db_path) if not isinstance(db_path, Path) else db_path
+        self._connection: Optional[sqlite3.Connection] = None
+        self._initialized = False
+
+    def connect(self) -> sqlite3.Connection:
+        """Get or create a SQLite database connection."""
+        if self._connection is None:
+            try:
+                if str(self.db_path) != ":memory:":
+                    self.db_path.parent.mkdir(parents=True, exist_ok=True)
+
+                self._connection = sqlite3.connect(
+                    str(self.db_path),
+                    isolation_level=None,
+                    timeout=30.0,
+                )
+                if str(self.db_path) != ":memory:":
+                    self._connection.execute("PRAGMA journal_mode=WAL")
+                self._connection.execute("PRAGMA foreign_keys=ON")
+                self._connection.row_factory = sqlite3.Row
+
+                if not self._initialized:
+                    self._initialize_schema()
+                    self._initialized = True
+            except sqlite3.Error as e:
+                raise ConnectionError(f"Failed to connect to database: {e}")
+
+        return self._connection
+
+    def _initialize_schema(self) -> None:
+        conn = self._connection
+        if conn is None:
+            raise ConnectionError("Database connection not established")
+        try:
+            conn.executescript(SCHEMA_SQL)
+            conn.executescript(INDEXES_SQL)
+            conn.commit()
+        except sqlite3.Error as e:
+            raise QueryError(f"Failed to initialize schema: {e}")
+
+    def close(self) -> None:
+        if self._connection is not None:
+            try:
+                self._connection.close()
+            except sqlite3.Error:
+                pass
+            finally:
+                self._connection = None
+                self._initialized = False
+
+    def execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
+        conn = self.connect()
+        try:
+            return conn.execute(sql, params)
+        except sqlite3.Error as e:
+            raise QueryError(f"Query execution failed: {e}")
+
+    def executemany(self, sql: str, params_list: list) -> None:
+        conn = self.connect()
+        try:
+            conn.executemany(sql, params_list)
+        except sqlite3.Error as e:
+            raise QueryError(f"Query execution failed: {e}")
+
+    def executescript(self, sql: str) -> None:
+        conn = self.connect()
+        try:
+            conn.executescript(sql)
+        except sqlite3.Error as e:
+            raise QueryError(f"Script execution failed: {e}")
+
+    def commit(self) -> None:
+        conn = self.connect()
+        try:
+            conn.commit()
+        except sqlite3.Error as e:
+            raise QueryError(f"Commit failed: {e}")
+
+    def rollback(self) -> None:
+        conn = self.connect()
+        try:
+            conn.rollback()
+        except sqlite3.Error:
+            pass
+
+    @property
+    def exists(self) -> bool:
+        return self.db_path.exists()
+
+    def __enter__(self) -> "Database":
+        self.connect()
+        return self
+
+    def __exit__(self, exc_type: type, exc_val: Exception, exc_tb: object) -> None:
+        if exc_type is not None:
+            self.rollback()
+        self.close()

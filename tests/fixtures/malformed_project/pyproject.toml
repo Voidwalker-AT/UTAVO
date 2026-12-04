@@ -1,0 +1,11 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "malformed-project"
+version = "0.1.0"
+description = "Malformed project with incomplete TOML for ProofStack testing"
+requires-python = ">=3.12"
+dependencies = [
+    "django>=5.0.0"

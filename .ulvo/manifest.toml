@@ -1,0 +1,15 @@
+schema_version = 1
+
+[project]
+name = "UTAVO"
+version = "0.1.0"
+ecosystem = "python"
+
+[runtimes]
+python = ">=3.12"
+
+[package_manager]
+name = "uv"
+requirements = [
+    "pyproject.toml",
+]

@@ -1,0 +1,8 @@
+[project]
+name = "ulvo-pytest-fixture"
+version = "0.1.0"
+description = "Owned pytest fixture for UTAVO + ULVO end-to-end verification"
+requires-python = ">=3.12"
+dependencies = [
+    "pytest>=7.4.0",
+]
