@@ -97,6 +97,41 @@ CREATE TABLE IF NOT EXISTS test_runs (
     FOREIGN KEY (suite_id) REFERENCES project_suites(id) ON DELETE CASCADE,
     FOREIGN KEY (definition_id) REFERENCES test_definitions(id) ON DELETE RESTRICT
 );
+
+CREATE TABLE IF NOT EXISTS project_classifications (
+    project_id TEXT PRIMARY KEY,
+    domains TEXT NOT NULL DEFAULT '[]',
+    categories TEXT NOT NULL DEFAULT '[]',
+    capabilities TEXT NOT NULL DEFAULT '[]',
+    profile_ids TEXT NOT NULL DEFAULT '[]',
+    contract TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS qualification_runs (
+    id TEXT PRIMARY KEY,
+    run_kind TEXT NOT NULL DEFAULT 'qualification',
+    project_id TEXT NOT NULL,
+    plan_id TEXT,
+    catalog_version TEXT NOT NULL,
+    catalog_hash TEXT NOT NULL,
+    profile_ids TEXT NOT NULL DEFAULT '[]',
+    verdict TEXT NOT NULL,
+    approved INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    duration_ms REAL NOT NULL DEFAULT 0.0,
+    runtime_identity TEXT NOT NULL,
+    provenance TEXT,
+    observations TEXT NOT NULL DEFAULT '[]',
+    results TEXT NOT NULL DEFAULT '[]',
+    conflicts TEXT NOT NULL DEFAULT '[]',
+    evidence_dir TEXT,
+    ulvo_meta TEXT NOT NULL DEFAULT '{}',
+    notes TEXT,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
 """
 
 INDEXES_SQL = """
@@ -107,6 +142,8 @@ CREATE INDEX IF NOT EXISTS idx_project_suites_project_id ON project_suites(proje
 CREATE INDEX IF NOT EXISTS idx_test_runs_suite_id ON test_runs(suite_id);
 CREATE INDEX IF NOT EXISTS idx_test_runs_project_id ON test_runs(project_id);
 CREATE INDEX IF NOT EXISTS idx_test_runs_started_at ON test_runs(started_at);
+CREATE INDEX IF NOT EXISTS idx_qualification_runs_project_id ON qualification_runs(project_id);
+CREATE INDEX IF NOT EXISTS idx_qualification_runs_started_at ON qualification_runs(started_at);
 """
 
 
@@ -200,10 +237,27 @@ class Database:
             raise ConnectionError("Database connection not established")
         try:
             conn.executescript(SCHEMA_SQL)
+            self._apply_additive_migrations(conn)
             conn.executescript(INDEXES_SQL)
             conn.commit()
         except sqlite3.Error as e:
             raise QueryError(f"Failed to initialize schema: {e}")
+
+    @staticmethod
+    def _apply_additive_migrations(conn: sqlite3.Connection) -> None:
+        """Apply idempotent additive column migrations for pre-Phase-1B databases."""
+        existing_cols = {
+            row[1]
+            for row in conn.execute("PRAGMA table_info(qualification_runs)").fetchall()
+        }
+        additive_columns = (
+            ("plan_id", "TEXT"),
+            ("provenance", "TEXT"),
+            ("observations", "TEXT NOT NULL DEFAULT '[]'"),
+        )
+        for col_name, col_def in additive_columns:
+            if col_name not in existing_cols:
+                conn.execute(f"ALTER TABLE qualification_runs ADD COLUMN {col_name} {col_def}")
 
     def close(self) -> None:
         if self._connection is not None:

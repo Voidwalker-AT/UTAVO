@@ -45,12 +45,17 @@ def main(
     ctx.obj = {"db_path": db.db_path, "db": db}
 
 
-from .commands import project, testing  # noqa: E402
+from .commands import project, qualify, testing  # noqa: E402
 
 app.add_typer(project.project_app, name="project", help="Manage projects and static discovery")
 app.add_typer(testing.def_app, name="def", help="Manage reusable test definitions")
 app.add_typer(testing.suite_app, name="suite", help="Manage project-specific test suites")
 app.add_typer(testing.run_app, name="run", help="Execute approved suites via ULVO and compare runs")
+app.add_typer(
+    qualify.qualify_app,
+    name="qualify",
+    help="Centralized domain/product qualification catalog, planning, and execution",
+)
 
 
 @app.command()

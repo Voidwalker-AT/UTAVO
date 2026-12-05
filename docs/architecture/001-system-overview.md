@@ -168,3 +168,8 @@ Future phases will add:
 - Cloud infrastructure integration
 
 These are explicitly **NOT** part of Phase 0 and will be implemented after independent review.
+
+## UTAVO Phase 1 Addendum — Centralized Domain & Product Qualification
+
+Following the in-place rename from ProofStack to **UTAVO** (`src/utavo/`) and baseline ULVO integration, Phase 1 adds the centralized domain/product qualification subsystem (`src/utavo/catalog/`, `src/utavo/execution/ulvo_cli_adapter.py`, `src/utavo/services/qualification_service.py`, `utavo qualify`). See [004: Centralized Domain and Product Qualification](004-centralized-qualification.md) for the L0–L4 taxonomy, versioned JSON catalog design, deterministic applicability resolution, verdict semantics, and SRS.
+

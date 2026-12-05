@@ -1,0 +1,223 @@
+{
+  "catalog_version": "1.0.0",
+  "requirements": [
+    {
+      "id": "universal.ulvo_runtime_resolvable",
+      "version": "1.0.0",
+      "level": "L0",
+      "title": "ULVO Runtime Connector Resolvable",
+      "description": "Product root provides a valid .ulvo/manifest.toml connector that ULVO resolves cleanly without falling back to system runtimes.",
+      "mandatory": true,
+      "domains": [],
+      "categories": [],
+      "capabilities": [],
+      "check_kind": "ulvo.runtime_resolve",
+      "acceptance_criteria": "ULVO resolves the project environment and returns valid runtime metadata.",
+      "adapter_type": "ulvo_runtime",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "scope": "universal"
+      }
+    },
+    {
+      "id": "software.project_root_valid",
+      "version": "1.0.0",
+      "level": "L1",
+      "title": "Software Project Root Containment",
+      "description": "Registered software product root exists on disk as a readable directory and satisfies path containment.",
+      "mandatory": true,
+      "domains": [
+        "software"
+      ],
+      "categories": [],
+      "capabilities": [],
+      "check_kind": "software.root_exists",
+      "acceptance_criteria": "Project root exists and resolves cleanly as a directory.",
+      "adapter_type": "ulvo_cli",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "domain": "software"
+      }
+    },
+    {
+      "id": "cli.entrypoint_available",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Installed CLI Entry Point Available",
+      "description": "Declared CLI entry point (console script or python -m module) is resolvable inside the approved ULVO environment.",
+      "mandatory": true,
+      "domains": [
+        "software"
+      ],
+      "categories": [
+        "software.cli_application"
+      ],
+      "capabilities": [],
+      "check_kind": "cli.entrypoint",
+      "acceptance_criteria": "Entry point resolves inside the ULVO environment without using system Python.",
+      "adapter_type": "ulvo_cli",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "software.cli_application"
+      }
+    },
+    {
+      "id": "cli.benign_invocation_succeeds",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Declared Benign Invocation Succeeds",
+      "description": "Invoking the CLI with the product's declared benign argument vector exits with status 0 and produces non-empty output.",
+      "mandatory": true,
+      "domains": [
+        "software"
+      ],
+      "categories": [
+        "software.cli_application"
+      ],
+      "capabilities": [],
+      "check_kind": "cli.benign_invocation",
+      "acceptance_criteria": "Process exits 0 with non-empty stdout or stderr.",
+      "adapter_type": "ulvo_cli",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "software.cli_application"
+      }
+    },
+    {
+      "id": "cli.help_documented",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Documented Help Behavior",
+      "description": "Invoking the CLI with the product's declared help argument vector exits with status 0 and emits usage/help text.",
+      "mandatory": true,
+      "domains": [
+        "software"
+      ],
+      "categories": [
+        "software.cli_application"
+      ],
+      "capabilities": [],
+      "check_kind": "cli.help_output",
+      "acceptance_criteria": "Process exits 0 and emits non-empty usage or help text.",
+      "adapter_type": "ulvo_cli",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "software.cli_application"
+      }
+    },
+    {
+      "id": "cli.invalid_invocation_nonzero",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Predictable Non-Zero Exit on Invalid Invocation",
+      "description": "Invoking the CLI with the product's declared invalid argument vector exits with a non-zero exit code.",
+      "mandatory": true,
+      "domains": [
+        "software"
+      ],
+      "categories": [
+        "software.cli_application"
+      ],
+      "capabilities": [],
+      "check_kind": "cli.invalid_invocation",
+      "acceptance_criteria": "Process exits with non-zero return code.",
+      "adapter_type": "ulvo_cli",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "software.cli_application"
+      }
+    },
+    {
+      "id": "cli.json_output_valid",
+      "version": "1.0.0",
+      "level": "L3",
+      "title": "Machine-Readable JSON Output Validity",
+      "description": "When the cli.machine_readable_output capability is advertised, the declared JSON invocation exits 0 and emits valid JSON on stdout.",
+      "mandatory": true,
+      "domains": [
+        "software"
+      ],
+      "categories": [
+        "software.cli_application"
+      ],
+      "capabilities": [
+        "cli.machine_readable_output"
+      ],
+      "check_kind": "cli.json_output",
+      "acceptance_criteria": "Process exits 0 and stdout parses as valid JSON.",
+      "adapter_type": "ulvo_cli",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "capability": "cli.machine_readable_output"
+      }
+    },
+    {
+      "id": "cli.interactive_tty_protocol",
+      "version": "1.0.0",
+      "level": "L3",
+      "title": "Interactive TTY Protocol Verification",
+      "description": "When the cli.interactive_tty capability is advertised, verify interactive PTY behavior through a PTY verification adapter.",
+      "mandatory": true,
+      "domains": [
+        "software"
+      ],
+      "categories": [
+        "software.cli_application"
+      ],
+      "capabilities": [
+        "cli.interactive_tty"
+      ],
+      "check_kind": "cli.interactive_tty",
+      "acceptance_criteria": "Requires a supported PTY execution adapter.",
+      "adapter_type": "ulvo_pty",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "capability": "cli.interactive_tty"
+      }
+    }
+  ],
+  "profiles": [
+    {
+      "id": "software.cli_application",
+      "version": "1.0.0",
+      "domain": "software",
+      "category": "software.cli_application",
+      "title": "Software CLI Application Qualification Profile",
+      "description": "Fundamental verification requirements for command-line applications executed inside an approved ULVO environment. Does not assume specific flags unless declared in the product contract.",
+      "mandatory_requirement_ids": [
+        "universal.ulvo_runtime_resolvable",
+        "software.project_root_valid",
+        "cli.entrypoint_available",
+        "cli.benign_invocation_succeeds",
+        "cli.help_documented",
+        "cli.invalid_invocation_nonzero"
+      ],
+      "optional_requirement_ids": [],
+      "capability_requirement_ids": {
+        "cli.machine_readable_output": [
+          "cli.json_output_valid"
+        ],
+        "cli.interactive_tty": [
+          "cli.interactive_tty_protocol"
+        ]
+      },
+      "required_contract_fields": [
+        "entrypoint",
+        "benign_args",
+        "help_args",
+        "invalid_args"
+      ],
+      "metadata": {
+        "status": "phase1_baseline"
+      }
+    }
+  ]
+}

@@ -1,0 +1,269 @@
+{
+  "catalog_version": "1.0.0",
+  "requirements": [
+    {
+      "id": "deep_learning.project_root_valid",
+      "version": "1.0.0",
+      "level": "L1",
+      "title": "Deep Learning Project Root Valid",
+      "description": "Registered deep learning product root exists on disk as a readable directory.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [],
+      "capabilities": [],
+      "check_kind": "dl.root_exists",
+      "acceptance_criteria": "Project root exists and resolves cleanly as a directory.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "domain": "deep_learning"
+      }
+    },
+    {
+      "id": "dl.tensor.shape_correctness",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Tensor Output Shape & Structure Correctness",
+      "description": "Tensor operations return strictly rectangular nested numeric arrays matching the exact expected output shape across deterministic and rectangular cases.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.tensor_computation_library"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.tensor.shape_correctness",
+      "acceptance_criteria": "Every reference case returns a valid protocol v1.0 response whose observed output shape equals the independently computed reference shape.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.tensor_computation_library",
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.tensor.elementwise_add",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Tensor Elementwise Addition Accuracy",
+      "description": "Elementwise addition matches UTAVO's independent reference calculation across deterministic (zeros, negatives, mixed floats) and seeded generated cases.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.tensor_computation_library"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.tensor.elementwise_add",
+      "acceptance_criteria": "Observed outputs match independent reference outputs within centrally controlled atol=1e-6 and rtol=1e-5.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.tensor_computation_library",
+        "operation": "elementwise_add",
+        "atol": 1e-6,
+        "rtol": 1e-5,
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.tensor.elementwise_multiply",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Tensor Elementwise Multiplication Accuracy",
+      "description": "Elementwise multiplication matches UTAVO's independent reference calculation across deterministic (zeros, negatives, mixed floats) and seeded generated cases.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.tensor_computation_library"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.tensor.elementwise_multiply",
+      "acceptance_criteria": "Observed outputs match independent reference outputs within centrally controlled atol=1e-6 and rtol=1e-5.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.tensor_computation_library",
+        "operation": "elementwise_multiply",
+        "atol": 1e-6,
+        "rtol": 1e-5,
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.tensor.matmul",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "2D Matrix Multiplication Accuracy",
+      "description": "Matrix multiplication matches UTAVO's independent reference calculation across square, rectangular, zero, negative, mixed-value, and seeded generated matrices.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.tensor_computation_library"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.tensor.matmul",
+      "acceptance_criteria": "Observed outputs match independent reference matrix products in shape and value within centrally controlled atol=1e-6 and rtol=1e-5.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.tensor_computation_library",
+        "operation": "matmul",
+        "atol": 1e-6,
+        "rtol": 1e-5,
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.tensor.finite_output",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Finite Numeric Output Guarantee",
+      "description": "Tensor operations on finite reference inputs produce exclusively finite numeric values (no NaN, +Inf, -Inf, booleans, or non-numeric types).",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.tensor_computation_library"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.tensor.finite_output",
+      "acceptance_criteria": "Every observed element across reference cases is a finite non-boolean int or float.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.tensor_computation_library",
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.tensor.repeatability",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Deterministic Numerical Repeatability",
+      "description": "Repeated invocations of the same reference matrix multiplication produce consistent outputs within central numerical tolerance.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.tensor_computation_library"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.tensor.repeatability",
+      "acceptance_criteria": "Two independent invocations on identical seeded inputs match both the reference product and each other within central tolerance.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.tensor_computation_library",
+        "operation": "matmul",
+        "atol": 1e-6,
+        "rtol": 1e-5,
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.tensor.invalid_shape_rejection",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Structured Rejection of Incompatible Dimensions",
+      "description": "Incompatible tensor shapes for matmul and elementwise addition are rejected cleanly via structured protocol v1.0 error responses rather than silent corruption or unhandled crashes.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.tensor_computation_library"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.tensor.invalid_shape_rejection",
+      "acceptance_criteria": "Target returns a valid protocol v1.0 response with status='error' and structured error.code/error.message without a crash traceback.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.tensor_computation_library",
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.tensor.gpu_execution_contract",
+      "version": "1.0.0",
+      "level": "L3",
+      "title": "GPU-Accelerated Tensor Execution Verification",
+      "description": "When dl.gpu_acceleration is advertised, verify tensor operations on a GPU execution adapter (unimplemented in Phase 2 to enforce fail-closed unsupported handling).",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.tensor_computation_library"
+      ],
+      "capabilities": [
+        "dl.gpu_acceleration"
+      ],
+      "check_kind": "dl.tensor.gpu_execution",
+      "acceptance_criteria": "Requires a supported GPU qualification adapter.",
+      "adapter_type": "ulvo_gpu",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "capability": "dl.gpu_acceleration"
+      }
+    }
+  ],
+  "profiles": [
+    {
+      "id": "deep_learning.tensor_computation_library",
+      "version": "1.0.0",
+      "domain": "deep_learning",
+      "category": "deep_learning.tensor_computation_library",
+      "title": "Deep Learning Tensor Computation Library Qualification Profile",
+      "description": "Centralized numerical qualification for tensor computation libraries via UTAVO structured verification protocol v1.0 inside an approved ULVO environment.",
+      "mandatory_requirement_ids": [
+        "universal.ulvo_runtime_resolvable",
+        "deep_learning.project_root_valid",
+        "dl.tensor.shape_correctness",
+        "dl.tensor.elementwise_add",
+        "dl.tensor.elementwise_multiply",
+        "dl.tensor.matmul",
+        "dl.tensor.finite_output",
+        "dl.tensor.repeatability",
+        "dl.tensor.invalid_shape_rejection"
+      ],
+      "optional_requirement_ids": [],
+      "capability_requirement_ids": {
+        "dl.gpu_acceleration": [
+          "dl.tensor.gpu_execution_contract"
+        ]
+      },
+      "required_contract_fields": [
+        "entrypoint"
+      ],
+      "metadata": {
+        "protocol_version": "1.0",
+        "future_domain_categories": [
+          "deep_learning.inference_engine",
+          "deep_learning.training_framework",
+          "deep_learning.trained_classifier"
+        ]
+      }
+    }
+  ]
+}

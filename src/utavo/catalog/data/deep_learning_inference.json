@@ -1,0 +1,281 @@
+{
+  "catalog_version": "1.0.0",
+  "requirements": [
+    {
+      "id": "dl.inference.forward_correctness",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Dense Forward-Pass Numerical Correctness",
+      "description": "Single-layer and multi-layer dense neural network forward passes match UTAVO's independent reference calculation across deterministic (positive/negative/zero, non-square) and seeded cases.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.inference_engine"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.inference.forward_correctness",
+      "acceptance_criteria": "Every reference forward-pass case returns status='ok' with observed outputs matching the independent reference within atol=1e-6 and rtol=1e-5.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.inference_engine",
+        "operation": "forward",
+        "atol": 1e-6,
+        "rtol": 1e-5,
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.inference.output_shape",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Inference Output Shape Correctness",
+      "description": "Forward inference returns strictly rectangular 2D outputs of shape [batch_size, out_features] across non-square weight matrices and varying input/output dimensions.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.inference_engine"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.inference.output_shape",
+      "acceptance_criteria": "Every case returns a valid protocol v1.0 status='ok' response whose output shape equals [batch_size, out_features].",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.inference_engine",
+        "operation": "forward",
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.inference.activation_correctness",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Activation Function Correctness (ReLU & Identity)",
+      "description": "ReLU zeroes negative pre-activations while preserving positive values, and identity preserves negative, zero, and positive pre-activations without alteration.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.inference_engine"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.inference.activation_correctness",
+      "acceptance_criteria": "Observed outputs match independent reference outputs for both relu and identity activations within central tolerances.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.inference_engine",
+        "operation": "forward",
+        "atol": 1e-6,
+        "rtol": 1e-5,
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.inference.batch_consistency",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Batched Inference Row Consistency",
+      "description": "Evaluating a multi-sample input batch produces row outputs identical to independent per-sample forward passes without batch dropping or cross-sample leakage.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.inference_engine"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.inference.batch_consistency",
+      "acceptance_criteria": "Multi-sample batch outputs match independent per-sample reference forward outputs within central tolerances.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.inference_engine",
+        "operation": "forward",
+        "atol": 1e-6,
+        "rtol": 1e-5,
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.inference.parameter_sensitivity",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Weight & Bias Parameter Sensitivity",
+      "description": "Changing centrally supplied layer weights or biases on the same input produces outputs matching the perturbed reference models and differing from the baseline output.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.inference_engine"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.inference.parameter_sensitivity",
+      "acceptance_criteria": "Baseline, changed-weight, and changed-bias cases each match their independent reference and produce distinct observed outputs.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.inference_engine",
+        "operation": "forward",
+        "atol": 1e-6,
+        "rtol": 1e-5,
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.inference.input_sensitivity",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Input Sensitivity (Non-Constant Prediction)",
+      "description": "Changing input feature vectors on the same dense model produces outputs matching the respective references and differing across distinct inputs.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.inference_engine"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.inference.input_sensitivity",
+      "acceptance_criteria": "Distinct inputs on the same model match independent references and yield distinct observed outputs.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.inference_engine",
+        "operation": "forward",
+        "atol": 1e-6,
+        "rtol": 1e-5,
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.inference.finite_output",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Finite Inference Output Guarantee",
+      "description": "Forward inference on finite weights, biases, and inputs produces exclusively finite non-boolean numeric values.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.inference_engine"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.inference.finite_output",
+      "acceptance_criteria": "All observed output elements are finite non-boolean numbers.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.inference_engine",
+        "operation": "forward",
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.inference.repeatability",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Deterministic Inference Repeatability",
+      "description": "Repeated invocations of the same dense neural network and input produce consistent outputs within central tolerance.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.inference_engine"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.inference.repeatability",
+      "acceptance_criteria": "Two independent invocations on identical seeded network and input match reference and each other within tolerance.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.inference_engine",
+        "operation": "forward",
+        "atol": 1e-6,
+        "rtol": 1e-5,
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.inference.invalid_input_rejection",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Structured Rejection of Invalid Inference Inputs",
+      "description": "Incompatible input feature dimensions and invalid layer/bias dimensions are rejected cleanly via protocol v1.0 status='error' responses with exit code 0 or 2.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.inference_engine"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.inference.invalid_input_rejection",
+      "acceptance_criteria": "Target returns status='error' with non-empty error.code and error.message, no output field, exit code in {0, 2}, and no crash traceback.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.inference_engine",
+        "operation": "forward",
+        "protocol_version": "1.0"
+      }
+    }
+  ],
+  "profiles": [
+    {
+      "id": "deep_learning.inference_engine",
+      "version": "1.0.0",
+      "domain": "deep_learning",
+      "category": "deep_learning.inference_engine",
+      "title": "Deep Learning Inference Engine Qualification Profile (Dense CPU Baseline)",
+      "description": "Bounded CPU-based deterministic inference qualification for dense neural networks (dense layers with identity and ReLU activations) via UTAVO structured verification protocol v1.0 inside an approved ULVO environment.",
+      "mandatory_requirement_ids": [
+        "universal.ulvo_runtime_resolvable",
+        "deep_learning.project_root_valid",
+        "dl.inference.forward_correctness",
+        "dl.inference.output_shape",
+        "dl.inference.activation_correctness",
+        "dl.inference.batch_consistency",
+        "dl.inference.parameter_sensitivity",
+        "dl.inference.input_sensitivity",
+        "dl.inference.finite_output",
+        "dl.inference.repeatability",
+        "dl.inference.invalid_input_rejection"
+      ],
+      "optional_requirement_ids": [],
+      "capability_requirement_ids": {},
+      "required_contract_fields": [
+        "entrypoint"
+      ],
+      "metadata": {
+        "protocol_version": "1.0",
+        "supported_layers": [
+          "dense"
+        ],
+        "supported_activations": [
+          "identity",
+          "relu"
+        ],
+        "weight_orientation": "weights shape [out_features, in_features], y = act(x @ W^T + b)"
+      }
+    }
+  ]
+}
