@@ -33,7 +33,61 @@ class UlvoLifecycleMode(str, Enum):
 
 
 EXECUTION_RECEIPT_SCHEMA_VERSION = "utavo.ulvo_execution_receipt.v1"
+NATIVE_ULVO_RECEIPT_SCHEMA_VERSION = "ulvo.execution_receipt.v1"
 LIFECYCLE_MARKER_FILENAME = ".utavo_lifecycle.json"
+
+_ULVO_CAPABILITIES_CACHE: Dict[str, Dict[str, bool]] = {}
+
+
+def probe_ulvo_capabilities(ulvo_bin: str) -> Dict[str, bool]:
+    """Probe whether the given ULVO binary supports native sessions and out-of-band receipts."""
+    key = str(ulvo_bin)
+    cached = _ULVO_CAPABILITIES_CACHE.get(key)
+    if cached is not None:
+        return cached
+    caps = {"supports_receipt_file": False, "supports_session": False}
+    try:
+        proc = subprocess.run(
+            [key, "run", "--help"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+        help_text = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        caps["supports_receipt_file"] = "--receipt-file" in help_text
+        caps["supports_session"] = "--session" in help_text
+    except (OSError, subprocess.SubprocessError):
+        pass
+    _ULVO_CAPABILITIES_CACHE[key] = caps
+    return caps
+
+
+def _is_active_process_project(project_root: Path) -> bool:
+    """Return True if the current Python interpreter's active ULVO environment belongs to project_root."""
+    try:
+        resolved_target = project_root.resolve()
+    except OSError:
+        resolved_target = project_root
+    # Check if current sys.prefix has .ulvo_ownership.json pointing to project_root
+    try:
+        ownership_file = Path(sys.prefix) / ".ulvo_ownership.json"
+        if ownership_file.is_file():
+            data = json.loads(ownership_file.read_text(encoding="utf-8"))
+            owner_proj = normalize_win_path(data.get("project_canonical_path"))
+            if owner_proj is not None and owner_proj == resolved_target:
+                return True
+    except (OSError, json.JSONDecodeError, ValueError):
+        pass
+    # Also check if this UTAVO source file resides inside project_root
+    try:
+        here = Path(__file__).resolve()
+        if resolved_target == here or resolved_target in here.parents:
+            # Only guard when running out of a ULVO-managed venv
+            if "ulvo" in str(Path(sys.prefix)).lower() and "environments" in str(Path(sys.prefix)).lower():
+                return True
+    except OSError:
+        pass
+    return False
 
 from ..models.testing import RuntimeIdentity
 from .ulvo_pytest_adapter import parse_ulvo_mixed_stdout
@@ -202,6 +256,8 @@ def terminate_process_tree(proc: subprocess.Popen[str]) -> Dict[str, Any]:
 def resolve_ulvo_lifecycle(
     project_root: Path,
     explicit_mode: Optional[UlvoLifecycleMode] = None,
+    *,
+    ulvo_supports_isolated_sessions: bool = False,
 ) -> Tuple[UlvoLifecycleMode, str]:
     """Resolve the explicit ULVO environment lifecycle mode and its provenance source.
 
@@ -214,40 +270,57 @@ def resolve_ulvo_lifecycle(
       3. Project-level `.utavo_lifecycle.json` marker (`{"lifecycle_mode": "persistent|reusable|disposable"}`)
          — malformed or unsupported markers fail safe to PERSISTENT without crashing.
       4. Conservative default (`PERSISTENT`, `"default_persistent"`)
+
+    Safety guard:
+      When targeting the active process's own project under a legacy ULVO binary that shares
+      a single permanent `vault/environments/` directory, disposable teardown is blocked
+      (`"active_process_env_guard"`) so an outer process's interpreter cannot be deleted mid-run.
     """
     if explicit_mode is not None:
-        return explicit_mode, "explicit_argument"
+        mode, source = explicit_mode, "explicit_argument"
+    else:
+        mode, source = UlvoLifecycleMode.PERSISTENT, "default_persistent"
+        env_mode = os.environ.get("UTAVO_ULVO_LIFECYCLE", "").strip().lower()
+        if env_mode:
+            if env_mode in {m.value for m in UlvoLifecycleMode}:
+                mode, source = UlvoLifecycleMode(env_mode), "env_override"
+            else:
+                mode, source = UlvoLifecycleMode.PERSISTENT, "malformed_env_safe_default"
+        else:
+            keep_override = os.environ.get("UTAVO_ULVO_KEEP_ENV", "").strip().lower()
+            ephem_override = os.environ.get("UTAVO_ULVO_EPHEMERAL", "").strip().lower()
+            if keep_override in ("1", "true", "yes"):
+                mode, source = UlvoLifecycleMode.PERSISTENT, "legacy_env_keep"
+            elif ephem_override in ("1", "true", "yes"):
+                mode, source = UlvoLifecycleMode.DISPOSABLE, "legacy_env_ephemeral"
+            else:
+                marker = project_root / LIFECYCLE_MARKER_FILENAME
+                if marker.is_file():
+                    try:
+                        data = json.loads(marker.read_text(encoding="utf-8"))
+                        if not isinstance(data, dict):
+                            mode, source = UlvoLifecycleMode.PERSISTENT, "malformed_marker_safe_default"
+                        else:
+                            raw_val = data.get("lifecycle_mode")
+                            if not isinstance(raw_val, str):
+                                mode, source = UlvoLifecycleMode.PERSISTENT, "malformed_marker_safe_default"
+                            else:
+                                raw_mode = raw_val.strip().lower()
+                                if raw_mode in {m.value for m in UlvoLifecycleMode}:
+                                    mode, source = UlvoLifecycleMode(raw_mode), "project_marker"
+                                else:
+                                    mode, source = UlvoLifecycleMode.PERSISTENT, "malformed_marker_safe_default"
+                    except (OSError, json.JSONDecodeError, ValueError):
+                        mode, source = UlvoLifecycleMode.PERSISTENT, "malformed_marker_safe_default"
 
-    env_mode = os.environ.get("UTAVO_ULVO_LIFECYCLE", "").strip().lower()
-    if env_mode:
-        if env_mode in {m.value for m in UlvoLifecycleMode}:
-            return UlvoLifecycleMode(env_mode), "env_override"
-        return UlvoLifecycleMode.PERSISTENT, "malformed_env_safe_default"
+    if (
+        mode == UlvoLifecycleMode.DISPOSABLE
+        and not ulvo_supports_isolated_sessions
+        and _is_active_process_project(project_root)
+    ):
+        return UlvoLifecycleMode.PERSISTENT, "active_process_env_guard"
 
-    keep_override = os.environ.get("UTAVO_ULVO_KEEP_ENV", "").strip().lower()
-    if keep_override in ("1", "true", "yes"):
-        return UlvoLifecycleMode.PERSISTENT, "legacy_env_keep"
-    ephem_override = os.environ.get("UTAVO_ULVO_EPHEMERAL", "").strip().lower()
-    if ephem_override in ("1", "true", "yes"):
-        return UlvoLifecycleMode.DISPOSABLE, "legacy_env_ephemeral"
-
-    marker = project_root / LIFECYCLE_MARKER_FILENAME
-    if marker.is_file():
-        try:
-            data = json.loads(marker.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                return UlvoLifecycleMode.PERSISTENT, "malformed_marker_safe_default"
-            raw_val = data.get("lifecycle_mode")
-            if not isinstance(raw_val, str):
-                return UlvoLifecycleMode.PERSISTENT, "malformed_marker_safe_default"
-            raw_mode = raw_val.strip().lower()
-            if raw_mode in {m.value for m in UlvoLifecycleMode}:
-                return UlvoLifecycleMode(raw_mode), "project_marker"
-            return UlvoLifecycleMode.PERSISTENT, "malformed_marker_safe_default"
-        except (OSError, json.JSONDecodeError, ValueError):
-            return UlvoLifecycleMode.PERSISTENT, "malformed_marker_safe_default"
-
-    return UlvoLifecycleMode.PERSISTENT, "default_persistent"
+    return mode, source
 
 
 def ulvo_keep_env_flags(
@@ -276,6 +349,7 @@ def build_versioned_execution_receipt(
     duration_ms: float,
     stdout_path: str,
     stderr_path: str,
+    native_receipt: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build a versioned ULVO-UTAVO execution receipt separating target output from authoritative OS/ULVO metadata."""
     trust_warning: Optional[str] = None
@@ -295,22 +369,40 @@ def build_versioned_execution_receipt(
         status = "target_failed"
 
     env_meta = ulvo_envelope if isinstance(ulvo_envelope, dict) else {}
+    has_native = (
+        isinstance(native_receipt, dict)
+        and native_receipt.get("schema_version") == NATIVE_ULVO_RECEIPT_SCHEMA_VERSION
+    )
+    nat = native_receipt if has_native else {}
     return {
         "receipt_schema_version": EXECUTION_RECEIPT_SCHEMA_VERSION,
+        "receipt_source": "native_ulvo_receipt_v1" if has_native else "utavo_legacy_stdout_normalization",
+        "native_receipt_schema_version": nat.get("schema_version") if has_native else None,
+        "session_id": nat.get("session_id") or env_meta.get("session_id"),
+        "instance_id": nat.get("instance_id") or env_meta.get("instance_id"),
+        "portable_spec_hash": nat.get("portable_spec_hash") or env_meta.get("portable_spec_hash"),
+        "spec_hash": nat.get("spec_hash"),
+        "resolved_resources": nat.get("resolved_resources"),
         "lifecycle_mode": lifecycle_mode.value,
         "lifecycle_source": lifecycle_source,
         "command_argv": list(command_argv),
         "ulvo_status": status,
         "os_exit_code": os_exit_code,
+        "native_exit_code": nat.get("native_exit_code") if has_native else None,
         "envelope_exit_code": envelope_exit_code,
         "effective_exit_code": effective_exit_code,
-        "runtime_identity": env_meta.get("runtime") or env_meta.get("python_version"),
-        "environment_identity": env_meta.get("environment_id") or env_meta.get("env_id"),
+        "runtime_identity": nat.get("runtime_executable") or env_meta.get("runtime") or env_meta.get("python_version"),
+        "environment_identity": nat.get("instance_id") or env_meta.get("environment_id") or env_meta.get("env_id"),
         "timed_out": timed_out,
         "launch_error": launch_error,
-        "cleanup_result": cleanup_result,
+        "cleanup_result": nat.get("cleanup_verdict") if has_native else cleanup_result,
+        "retained_instances": nat.get("retained_instances") if has_native else None,
+        "retention_reason": nat.get("retention_reason") if has_native else None,
         "envelope_trust_warning": trust_warning,
         "duration_ms": round(duration_ms, 2),
+        "materialization_ms": nat.get("materialization_ms") if has_native else None,
+        "execution_ms": nat.get("execution_ms") if has_native else None,
+        "cleanup_ms": nat.get("cleanup_ms") if has_native else None,
         "stdout_path": stdout_path,
         "stderr_path": stderr_path,
     }
@@ -327,20 +419,36 @@ def run_ulvo_command(
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     stdin_text: Optional[str] = None,
     lifecycle_mode: Optional[UlvoLifecycleMode] = None,
+    session_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run a fixed command inside the target's ULVO environment with explicit lifecycle & versioned receipt."""
-    resolved_mode, lifecycle_source = resolve_ulvo_lifecycle(resolved_root, explicit_mode=lifecycle_mode)
+    caps = probe_ulvo_capabilities(ulvo_bin)
+    resolved_mode, lifecycle_source = resolve_ulvo_lifecycle(
+        resolved_root,
+        explicit_mode=lifecycle_mode,
+        ulvo_supports_isolated_sessions=caps["supports_session"],
+    )
+    stdout_path = evidence_dir / f"{artifact_prefix}.stdout.log"
+    stderr_path = evidence_dir / f"{artifact_prefix}.stderr.log"
+    meta_path = evidence_dir / f"{artifact_prefix}.ulvo_meta.json"
+    native_receipt_path = evidence_dir / f"{artifact_prefix}.native_receipt.json"
+
+    extra_flags: List[str] = []
+    if session_id and caps["supports_session"]:
+        extra_flags.extend(["--session", session_id])
+    elif resolved_mode != UlvoLifecycleMode.DISPOSABLE:
+        extra_flags.append("--keep-env")
+    if caps["supports_receipt_file"]:
+        extra_flags.extend(["--receipt-file", str(native_receipt_path)])
+
     full_argv = [
         str(ulvo_bin),
         "run",
         "--json",
-        *([] if resolved_mode == UlvoLifecycleMode.DISPOSABLE else ["--keep-env"]),
+        *extra_flags,
         str(resolved_root),
         *target_argv,
     ]
-    stdout_path = evidence_dir / f"{artifact_prefix}.stdout.log"
-    stderr_path = evidence_dir / f"{artifact_prefix}.stderr.log"
-    meta_path = evidence_dir / f"{artifact_prefix}.ulvo_meta.json"
 
     from ..models.policy import ExecutionPolicy
     from .process_control import run_bounded_command
@@ -431,11 +539,24 @@ def run_ulvo_command(
     dur_ms = (time.monotonic() - t0) * 1000.0
     clean_stdout, envelope = parse_ulvo_mixed_stdout(raw_stdout or "")
 
+    # Load authoritative out-of-band native ULVO receipt if emitted
+    native_receipt: Optional[Dict[str, Any]] = None
+    if native_receipt_path.is_file():
+        try:
+            loaded = json.loads(native_receipt_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and loaded.get("schema_version") == NATIVE_ULVO_RECEIPT_SCHEMA_VERSION:
+                native_receipt = loaded
+        except (OSError, json.JSONDecodeError, ValueError):
+            native_receipt = None
+
     # Never allow a parsed envelope to override a non-zero OS exit code to 0
     os_rc = proc.returncode
     env_rc = envelope.get("exit_code") if isinstance(envelope, dict) else None
+    nat_rc = native_receipt.get("native_exit_code") if isinstance(native_receipt, dict) else None
     if os_rc != 0:
         effective_rc = os_rc
+    elif isinstance(nat_rc, int) and nat_rc != 0:
+        effective_rc = nat_rc
     elif isinstance(env_rc, int) and env_rc != 0:
         effective_rc = env_rc
     else:
@@ -457,10 +578,12 @@ def run_ulvo_command(
         duration_ms=dur_ms,
         stdout_path=str(stdout_path),
         stderr_path=str(stderr_path),
+        native_receipt=native_receipt,
     )
     meta_payload = {
         **receipt,
         "ulvo_envelope": envelope,
+        "native_receipt": native_receipt,
     }
     meta_path.write_text(json.dumps(meta_payload, indent=2), encoding="utf-8")
     return {
@@ -475,12 +598,104 @@ def run_ulvo_command(
         "stderr_path": str(stderr_path),
         "meta_path": str(meta_path),
         "ulvo_envelope": envelope,
+        "native_receipt": native_receipt,
         "execution_receipt": receipt,
         "lifecycle_mode": resolved_mode.value,
         "lifecycle_source": lifecycle_source,
         "timed_out": False,
         "launch_error": None,
     }
+
+
+class UlvoExecutionSession:
+    """Scoped multi-command ULVO execution session for temporary dynamic environments.
+
+    Reuses one materialized scratch environment across multiple compatible commands
+    and guarantees fail-closed session teardown on context exit without creating
+    permanent per-project environments in ULVO's canonical resource vault.
+    """
+
+    def __init__(
+        self,
+        *,
+        ulvo_bin: str,
+        ulvo_env: Dict[str, str],
+        project_root: Path,
+        evidence_dir: Path,
+        timeout_seconds: float = 120.0,
+    ) -> None:
+        self.ulvo_bin = str(ulvo_bin)
+        self.ulvo_env = dict(ulvo_env)
+        self.project_root = project_root
+        self.evidence_dir = evidence_dir
+        self.timeout_seconds = timeout_seconds
+        self.session_id: Optional[str] = None
+        self.session_record: Optional[Dict[str, Any]] = None
+        self.close_report: Optional[Dict[str, Any]] = None
+
+    def start(self) -> Dict[str, Any]:
+        proc = subprocess.run(
+            [self.ulvo_bin, "--json", "session", "start", str(self.project_root)],
+            env=self.ulvo_env,
+            capture_output=True,
+            text=True,
+            timeout=self.timeout_seconds,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"ulvo session start failed (rc={proc.returncode}): {proc.stderr or proc.stdout}")
+        data = json.loads(proc.stdout.strip())
+        self.session_record = data
+        self.session_id = data["session_id"]
+        return data
+
+    def run(
+        self,
+        target_argv: List[str],
+        *,
+        artifact_prefix: str,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        stdin_text: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if not self.session_id:
+            raise RuntimeError("UlvoExecutionSession is not started.")
+        return run_ulvo_command(
+            ulvo_bin=self.ulvo_bin,
+            ulvo_env=self.ulvo_env,
+            resolved_root=self.project_root,
+            target_argv=target_argv,
+            evidence_dir=self.evidence_dir,
+            artifact_prefix=artifact_prefix,
+            timeout_seconds=timeout_seconds,
+            stdin_text=stdin_text,
+            lifecycle_mode=UlvoLifecycleMode.DISPOSABLE,
+            session_id=self.session_id,
+        )
+
+    def close(self) -> Optional[Dict[str, Any]]:
+        if not self.session_id:
+            return None
+        sid = self.session_id
+        self.session_id = None
+        proc = subprocess.run(
+            [self.ulvo_bin, "--json", "session", "close", sid],
+            env=self.ulvo_env,
+            capture_output=True,
+            text=True,
+            timeout=60.0,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            try:
+                self.close_report = json.loads(proc.stdout.strip())
+            except json.JSONDecodeError:
+                self.close_report = {"raw": proc.stdout.strip()}
+        return self.close_report
+
+    def __enter__(self) -> "UlvoExecutionSession":
+        self.start()
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
 
 
 def resolve_ulvo_runtime(

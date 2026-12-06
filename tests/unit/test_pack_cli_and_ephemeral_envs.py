@@ -203,8 +203,10 @@ def test_ulvo_keep_env_flags_ephemeral_for_temp_and_persistent_for_workspace(tmp
     ws_proj = Path(__file__).resolve().parents[2]
     assert ulvo_keep_env_flags(ws_proj) == ["--keep-env"]
 
-    # Explicit overrides take precedence
+    # Explicit overrides take precedence for non-active projects, while the active process's own
+    # project remains protected against legacy non-isolated disposable teardown
     monkeypatch.setenv("UTAVO_ULVO_EPHEMERAL", "1")
-    assert ulvo_keep_env_flags(ws_proj) == []
+    assert ulvo_keep_env_flags(tmp_proj) == []
+    assert ulvo_keep_env_flags(ws_proj) == ["--keep-env"]
     monkeypatch.setenv("UTAVO_ULVO_KEEP_ENV", "1")
     assert ulvo_keep_env_flags(tmp_proj) == ["--keep-env"]
