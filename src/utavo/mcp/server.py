@@ -254,6 +254,31 @@ def _tool_definitions() -> List[Dict[str, Any]]:
             },
             "annotations": {"readOnlyHint": True, "destructiveHint": False},
         },
+        {
+            "name": "validate_test_pack",
+            "description": "Validate a reusable specialized test pack JSON against the central catalog without modifying state.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pack_path": {"type": "string"},
+                    "require_self_checks": {"type": "boolean"},
+                },
+                "required": ["pack_path"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "self_verify_test_pack",
+            "description": "Run positive and negative reference self-verification cases bundled inside a specialized test pack.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"pack_path": {"type": "string"}},
+                "required": ["pack_path"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
     ]
 
 
@@ -443,6 +468,13 @@ class UtavoMcpServer:
             )
         if name == "get_verification_status":
             return gw.get_verification_status(str(a["project_id"]))
+        if name == "validate_test_pack":
+            return gw.validate_pack(
+                str(a["pack_path"]),
+                require_self_checks=bool(a.get("require_self_checks", True)),
+            )
+        if name == "self_verify_test_pack":
+            return gw.self_verify_pack(str(a["pack_path"]))
         return gw._err(name, GatewayErrorCode.UNSUPPORTED_OPERATION, f"Unhandled tool: {name!r}")
 
     def _wrap_tool_result(self, resp: GatewayResponse) -> Dict[str, Any]:

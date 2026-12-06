@@ -1407,3 +1407,77 @@ class AgentGateway:
             },
             retrieval_hint=next_hint,
         )
+
+    # ------------------------------------------------------------------
+    # Reusable specialized test-pack authoring (Milestone 5)
+    # ------------------------------------------------------------------
+    def inspect_pack(self, pack_path: str) -> GatewayResponse:
+        from ..catalog.packs import load_pack
+
+        try:
+            pack = load_pack(Path(pack_path))
+        except Exception as exc:
+            return self._err("inspect_pack", GatewayErrorCode.INVALID_INPUT, f"Failed to load pack: {exc}")
+        return self._ok(
+            "inspect_pack",
+            {
+                "pack_id": pack.pack_id,
+                "version": pack.version,
+                "title": pack.title,
+                "description": pack.description,
+                "domains": pack.domains,
+                "categories": pack.categories,
+                "requirement_ids": [r.id for r in pack.requirements],
+                "profile_ids": [p.id for p in pack.profiles],
+                "self_check_count": len(pack.self_checks),
+            },
+        )
+
+    def validate_pack(self, pack_path: str, require_self_checks: bool = True) -> GatewayResponse:
+        from ..catalog.packs import load_pack, validate_pack
+
+        try:
+            pack = load_pack(Path(pack_path))
+        except Exception as exc:
+            return self._err("validate_pack", GatewayErrorCode.INVALID_INPUT, f"Failed to load pack: {exc}")
+        report = validate_pack(
+            pack,
+            base_catalog=self.qualification_service.catalog,
+            require_self_checks=require_self_checks,
+        )
+        return self._ok("validate_pack", report.model_dump(mode="json"))
+
+    def self_verify_pack(self, pack_path: str) -> GatewayResponse:
+        from ..catalog.packs import load_pack, self_verify_pack
+
+        try:
+            pack = load_pack(Path(pack_path))
+        except Exception as exc:
+            return self._err("self_verify_pack", GatewayErrorCode.INVALID_INPUT, f"Failed to load pack: {exc}")
+        report = self_verify_pack(pack)
+        return self._ok("self_verify_pack", report.model_dump(mode="json"))
+
+    def preview_pack(self, pack_path: str) -> GatewayResponse:
+        from ..catalog.packs import load_pack, preview_pack_applicability
+
+        try:
+            pack = load_pack(Path(pack_path))
+        except Exception as exc:
+            return self._err("preview_pack", GatewayErrorCode.INVALID_INPUT, f"Failed to load pack: {exc}")
+        products_meta: List[Dict[str, Any]] = []
+        for proj in self.project_service.list_all():
+            try:
+                cls = self.qualification_service.get_classification(proj.id)
+                products_meta.append(
+                    {
+                        "project_id": str(proj.id),
+                        "name": proj.name,
+                        "domains": cls.domains,
+                        "categories": cls.categories,
+                    }
+                )
+            except Exception:
+                continue
+        preview = preview_pack_applicability(pack, products_meta)
+        return self._ok("preview_pack", preview)
+
