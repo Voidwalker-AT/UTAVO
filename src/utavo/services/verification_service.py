@@ -160,9 +160,10 @@ class VerificationService:
         suite_ids: Optional[List[UUID]] = None,
         policy: VerificationPolicy = VerificationPolicy.QUALIFICATION_FIRST,
         seed: int = DEFAULT_SEED,
+        pack_paths: Optional[List[str]] = None,
     ) -> ConsolidatedVerificationPlan:
         project = self.project_service.get_by_id(project_id)
-        qplan = self.qualification_service.resolve_plan(project_id, seed=seed)
+        qplan = self.qualification_service.resolve_plan(project_id, seed=seed, pack_paths=pack_paths)
         suites = self._select_suites(project_id, suite_ids=suite_ids)
 
         blocking: List[str] = []
@@ -216,6 +217,7 @@ class VerificationService:
         policy: VerificationPolicy = VerificationPolicy.QUALIFICATION_FIRST,
         timeout_seconds: float = 30.0,
         seed: int = DEFAULT_SEED,
+        pack_paths: Optional[List[str]] = None,
     ) -> ConsolidatedVerificationRun:
         run_uuid = uuid4()
         started_at = datetime.now()
@@ -223,7 +225,7 @@ class VerificationService:
         project = self.project_service.get_by_id(project_id)
         source_id = capture_source_identity(project.path.resolve())
         cplan = self.resolve_consolidated_plan(
-            project_id, suite_ids=suite_ids, policy=policy, seed=seed
+            project_id, suite_ids=suite_ids, policy=policy, seed=seed, pack_paths=pack_paths
         )
         qplan = cplan.qualification_plan
         selected_ids = [str(s.suite_id) for s in cplan.selected_suites]
@@ -314,6 +316,7 @@ class VerificationService:
             expected_plan_id=qplan.plan_id,
             timeout_seconds=timeout_seconds,
             seed=seed,
+            pack_paths=pack_paths,
         )
         cap_verdict = _summarize_capability_verdict(qrun.results)
         evidence_refs: Dict[str, Any] = {

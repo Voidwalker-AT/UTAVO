@@ -187,13 +187,16 @@ def show_plan(
     project_id: str = typer.Argument(..., help="Registered project UUID"),
     seed: Optional[int] = typer.Option(None, "--seed", help="Explicit verification seed bound to plan_id"),
     random_seed: bool = typer.Option(False, "--random-seed", help="Generate a fresh per-run verification seed bound to plan_id"),
+    pack: Optional[List[str]] = typer.Option(
+        None, "--pack", help="Path to an approved specialized qualification pack JSON (repeatable)"
+    ),
     json_output: bool = typer.Option(False, "--json", "-j", help="Output as JSON"),
 ) -> None:
     """Resolve and inspect the deterministic qualification plan prior to approval."""
     svc = _get_service(ctx)
     chosen_seed = secrets.randbelow(2**31 - 1) + 1 if random_seed else (seed if seed is not None else 20260412)
     try:
-        plan = svc.resolve_plan(UUID(project_id), seed=chosen_seed)
+        plan = svc.resolve_plan(UUID(project_id), seed=chosen_seed, pack_paths=pack)
     except (ProjectNotFoundError, CatalogError, ValueError) as e:
         err_console.print(f"[red]Error:[/red] {e}")
         raise typer.Exit(code=1) from e
@@ -254,6 +257,9 @@ def run_qualification(
         "--seed",
         help="Verification seed matching the inspected qualification plan",
     ),
+    pack: Optional[List[str]] = typer.Option(
+        None, "--pack", help="Path to an approved specialized qualification pack JSON (repeatable)"
+    ),
     json_output: bool = typer.Option(False, "--json", "-j", help="Output as JSON"),
 ) -> None:
     """Execute the resolved qualification plan through ULVO."""
@@ -265,6 +271,7 @@ def run_qualification(
             expected_plan_id=plan_id,
             timeout_seconds=timeout,
             seed=seed,
+            pack_paths=pack,
         )
     except (ProjectNotFoundError, CatalogError, ValueError) as e:
         err_console.print(f"[red]Error:[/red] {e}")

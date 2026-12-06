@@ -42,6 +42,9 @@ def verify_plan(
         help="Verification execution policy (qualification_first or diagnostic_continue)",
     ),
     seed: int = typer.Option(DEFAULT_SEED, "--seed", help="Deterministic verification seed"),
+    pack: Optional[List[str]] = typer.Option(
+        None, "--pack", help="Path to an approved specialized qualification pack JSON (repeatable)"
+    ),
     as_json: bool = typer.Option(False, "--json", "-j", help="Output as JSON"),
 ) -> None:
     """Inspect the consolidated verification plan prior to approval."""
@@ -52,6 +55,7 @@ def verify_plan(
             suite_ids=_parse_suite_ids(suite_id),
             policy=policy,
             seed=seed,
+            pack_paths=pack,
         )
     except Exception as exc:
         typer.echo(f"Error: {exc}", err=True)
@@ -91,6 +95,9 @@ def verify_run(
     ),
     timeout: float = typer.Option(30.0, "--timeout", help="Per-invocation timeout in seconds"),
     seed: int = typer.Option(DEFAULT_SEED, "--seed", help="Deterministic verification seed"),
+    pack: Optional[List[str]] = typer.Option(
+        None, "--pack", help="Path to an approved specialized qualification pack JSON (repeatable)"
+    ),
     as_json: bool = typer.Option(False, "--json", "-j", help="Output as JSON"),
 ) -> None:
     """Execute the approved consolidated product verification plan."""
@@ -104,6 +111,7 @@ def verify_run(
             policy=policy,
             timeout_seconds=timeout,
             seed=seed,
+            pack_paths=pack,
         )
     except Exception as exc:
         typer.echo(f"Error: {exc}", err=True)

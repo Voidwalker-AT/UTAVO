@@ -361,12 +361,13 @@ class AgentGateway:
         policy: VerificationPolicy = VerificationPolicy.QUALIFICATION_FIRST,
         seed: int = DEFAULT_SEED,
         detail: DetailLevel = DetailLevel.COMPACT,
+        pack_paths: Optional[List[str]] = None,
     ) -> GatewayResponse:
         try:
             pid = UUID(project_id)
             s_uuids = [UUID(s) for s in suite_ids] if suite_ids is not None else None
             cplan = self.verification_service.resolve_consolidated_plan(
-                pid, suite_ids=s_uuids, policy=policy, seed=seed
+                pid, suite_ids=s_uuids, policy=policy, seed=seed, pack_paths=pack_paths
             )
         except Exception as exc:
             code = GatewayErrorCode.NOT_FOUND if isinstance(exc, (ProjectNotFoundError, ValueError)) else GatewayErrorCode.INVALID_INPUT
@@ -424,9 +425,10 @@ class AgentGateway:
         suite_ids: Optional[List[str]] = None,
         policy: VerificationPolicy = VerificationPolicy.QUALIFICATION_FIRST,
         seed: int = DEFAULT_SEED,
+        pack_paths: Optional[List[str]] = None,
     ) -> GatewayResponse:
         resp = self.resolve_verification_plan(
-            project_id, suite_ids=suite_ids, policy=policy, seed=seed, detail=DetailLevel.STANDARD
+            project_id, suite_ids=suite_ids, policy=policy, seed=seed, detail=DetailLevel.STANDARD, pack_paths=pack_paths
         )
         if not resp.ok or not isinstance(resp.result, dict):
             return self._err("inspect_plan", resp.error_code, resp.message)
@@ -449,6 +451,7 @@ class AgentGateway:
         timeout_seconds: float = 30.0,
         seed: int = DEFAULT_SEED,
         detail: DetailLevel = DetailLevel.COMPACT,
+        pack_paths: Optional[List[str]] = None,
     ) -> GatewayResponse:
         if not approved:
             return self._err(
@@ -467,7 +470,7 @@ class AgentGateway:
             pid = UUID(project_id)
             s_uuids = [UUID(s) for s in suite_ids] if suite_ids is not None else None
             cplan = self.verification_service.resolve_consolidated_plan(
-                pid, suite_ids=s_uuids, policy=policy, seed=seed
+                pid, suite_ids=s_uuids, policy=policy, seed=seed, pack_paths=pack_paths
             )
         except Exception as exc:
             return self._err("execute_approved_plan", GatewayErrorCode.NOT_FOUND, str(exc))
@@ -491,6 +494,7 @@ class AgentGateway:
             policy=policy,
             timeout_seconds=timeout_seconds,
             seed=seed,
+            pack_paths=pack_paths,
         )
         return self._format_verification_run("execute_approved_plan", vrun, detail)
 
