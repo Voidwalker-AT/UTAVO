@@ -132,6 +132,62 @@ CREATE TABLE IF NOT EXISTS qualification_runs (
     notes TEXT,
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS verification_runs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    project_name TEXT,
+    source_identity TEXT NOT NULL DEFAULT '{}',
+    consolidated_plan_id TEXT NOT NULL,
+    policy TEXT NOT NULL DEFAULT 'qualification_first',
+    approved INTEGER NOT NULL DEFAULT 0,
+    seed INTEGER NOT NULL DEFAULT 20260412,
+    profile_ids TEXT NOT NULL DEFAULT '[]',
+    catalog_version TEXT NOT NULL DEFAULT '',
+    catalog_hash TEXT NOT NULL DEFAULT '',
+    selected_suite_ids TEXT NOT NULL DEFAULT '[]',
+    qualification_verdict TEXT NOT NULL,
+    qualification_run_id TEXT,
+    capability_verdict TEXT NOT NULL DEFAULT 'not_applicable',
+    l4_verdict TEXT NOT NULL DEFAULT 'none_selected',
+    l4_run_ids TEXT NOT NULL DEFAULT '[]',
+    overall_verdict TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    duration_ms REAL NOT NULL DEFAULT 0.0,
+    evidence_refs TEXT NOT NULL DEFAULT '{}',
+    notes TEXT,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS retest_runs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    project_name TEXT,
+    source_verification_run_id TEXT,
+    retest_plan_id TEXT NOT NULL,
+    source_identity TEXT NOT NULL DEFAULT '{}',
+    policy TEXT NOT NULL DEFAULT 'qualification_first',
+    approved INTEGER NOT NULL DEFAULT 0,
+    seed INTEGER NOT NULL DEFAULT 20260412,
+    catalog_version TEXT NOT NULL DEFAULT '',
+    catalog_hash TEXT NOT NULL DEFAULT '',
+    profile_ids TEXT NOT NULL DEFAULT '[]',
+    tested_requirement_ids TEXT NOT NULL DEFAULT '[]',
+    prerequisite_closure_ids TEXT NOT NULL DEFAULT '[]',
+    untested_requirement_ids TEXT NOT NULL DEFAULT '[]',
+    selected_suite_ids TEXT NOT NULL DEFAULT '[]',
+    qualification_run_id TEXT,
+    l4_run_ids TEXT NOT NULL DEFAULT '[]',
+    partial_verdict TEXT NOT NULL,
+    full_verification_required INTEGER NOT NULL DEFAULT 1,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    duration_ms REAL NOT NULL DEFAULT 0.0,
+    evidence_refs TEXT NOT NULL DEFAULT '{}',
+    notes TEXT,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
 """
 
 INDEXES_SQL = """
@@ -144,6 +200,10 @@ CREATE INDEX IF NOT EXISTS idx_test_runs_project_id ON test_runs(project_id);
 CREATE INDEX IF NOT EXISTS idx_test_runs_started_at ON test_runs(started_at);
 CREATE INDEX IF NOT EXISTS idx_qualification_runs_project_id ON qualification_runs(project_id);
 CREATE INDEX IF NOT EXISTS idx_qualification_runs_started_at ON qualification_runs(started_at);
+CREATE INDEX IF NOT EXISTS idx_verification_runs_project_id ON verification_runs(project_id);
+CREATE INDEX IF NOT EXISTS idx_verification_runs_started_at ON verification_runs(started_at);
+CREATE INDEX IF NOT EXISTS idx_retest_runs_project_id ON retest_runs(project_id);
+CREATE INDEX IF NOT EXISTS idx_retest_runs_started_at ON retest_runs(started_at);
 """
 
 

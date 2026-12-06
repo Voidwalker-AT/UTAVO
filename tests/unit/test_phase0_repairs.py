@@ -4,7 +4,6 @@ import hashlib
 import sqlite3
 import subprocess
 import sys
-import warnings
 from pathlib import Path
 from uuid import uuid4
 
@@ -162,7 +161,7 @@ class TestReadOnlyAndBoundaryEnforcement:
 
 
 class TestLegacyPreservationAndCompat:
-    """Verify legacy ProofStack DBs, env vars, and import shim keep working."""
+    """Verify legacy ProofStack SQLite DBs and env-var fallback preserve historical data."""
 
     def test_legacy_proofstack_db_preserved_instead_of_creating_empty_utavo_db(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -225,12 +224,3 @@ class TestLegacyPreservationAndCompat:
         monkeypatch.delenv("UTAVO_DB_PATH", raising=False)
         monkeypatch.setenv("PROOFSTACK_DB_PATH", str(custom))
         assert get_db_path_from_env() == custom
-
-    def test_proofstack_import_shim_resolves_to_utavo(self) -> None:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", DeprecationWarning)
-            import proofstack
-            from proofstack.persistence.database import Database as LegacyDatabase
-
-        assert LegacyDatabase is Database
-        assert proofstack.__version__ == "0.1.0"

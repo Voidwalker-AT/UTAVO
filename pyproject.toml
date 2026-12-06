@@ -45,11 +45,10 @@ test = [
 
 [project.scripts]
 utavo = "utavo.cli.main:app"
-proofstack = "utavo.cli.main:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["utavo*", "proofstack"]
+include = ["utavo*"]
 
 [tool.setuptools.package-data]
 "*" = ["*.md", "*.txt", "*.json", "*.toml", "*.yaml", "*.yml"]

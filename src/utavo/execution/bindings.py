@@ -59,6 +59,9 @@ PROFILE_REQUIRED_OPERATIONS: Dict[str, List[str]] = {
         "differentiate",
         "train",
     ],
+    "database.relational_database": [
+        "db_session",
+    ],
 }
 
 

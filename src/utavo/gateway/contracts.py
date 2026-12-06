@@ -1,0 +1,206 @@
+"""Versioned structured interaction contracts for the UTAVO Agent Gateway (UAG)."""
+
+from enum import Enum
+from typing import Any, Dict, List, Optional
+
+from pydantic import BaseModel, Field
+
+GATEWAY_PROTOCOL_VERSION = "1.0"
+
+
+class DetailLevel(str, Enum):
+    """Response verbosity levels optimized for AI-agent context efficiency."""
+
+    COMPACT = "compact"
+    STANDARD = "standard"
+    FULL = "full"
+
+
+class GatewayErrorCode(str, Enum):
+    """Predictable machine-readable error codes for agent consumers."""
+
+    OK = "ok"
+    NOT_FOUND = "not_found"
+    INVALID_INPUT = "invalid_input"
+    APPROVAL_REQUIRED = "approval_required"
+    PLAN_MISMATCH = "plan_mismatch"
+    EXECUTION_BLOCKED = "execution_blocked"
+    PATH_TRAVERSAL_REJECTED = "path_traversal_rejected"
+    EVIDENCE_NOT_FOUND = "evidence_not_found"
+    UNSUPPORTED_OPERATION = "unsupported_operation"
+    INTERNAL_ERROR = "internal_error"
+
+
+class GatewayResponse(BaseModel):
+    """Consistent structured envelope returned by every UAG operation."""
+
+    protocol_version: str = GATEWAY_PROTOCOL_VERSION
+    operation: str
+    ok: bool
+    error_code: GatewayErrorCode = GatewayErrorCode.OK
+    message: str = ""
+    catalog_version: Optional[str] = None
+    catalog_hash: Optional[str] = None
+    plan_id: Optional[str] = None
+    run_id: Optional[str] = None
+    detail_level: Optional[DetailLevel] = None
+    omitted_fields: List[str] = Field(default_factory=list)
+    retrieval_hint: Optional[str] = None
+    result: Optional[Any] = None
+
+
+# Machine-readable input/authority contracts exposed via discover_capabilities.
+OPERATION_SCHEMAS: Dict[str, Dict[str, Any]] = {
+    "discover_capabilities": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Discover supported protocol versions, operations, profiles, bindings, and approval rules.",
+        "inputs": {},
+    },
+    "find_project": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Find registered UTAVO projects by name/path substring or exact path.",
+        "inputs": {"query": "optional str", "path": "optional str", "limit": "int (default 25)"},
+    },
+    "inspect_project": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Inspect project classification, applicable profiles, registered L4 suites, and recent runs.",
+        "inputs": {"project_id": "uuid str", "detail": "compact|standard|full"},
+    },
+    "search_catalog": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Search central qualification profiles and requirements by domain, category, level, or keyword.",
+        "inputs": {
+            "domain": "optional str",
+            "category": "optional str",
+            "level": "optional L0|L1|L2|L3",
+            "query": "optional str",
+            "limit": "int (default 50)",
+        },
+    },
+    "resolve_verification_plan": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Resolve an approval-bound consolidated verification plan (qualification + L4 suites).",
+        "inputs": {
+            "project_id": "uuid str",
+            "suite_ids": "optional list[uuid str]",
+            "policy": "qualification_first|diagnostic_continue",
+            "seed": "int (default 20260412)",
+            "detail": "compact|standard|full",
+        },
+    },
+    "inspect_plan": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Inspect approval requirements, blocking issues, prerequisites, and exact plan_id before execution.",
+        "inputs": {
+            "project_id": "uuid str",
+            "suite_ids": "optional list[uuid str]",
+            "policy": "qualification_first|diagnostic_continue",
+            "seed": "int (default 20260412)",
+        },
+    },
+    "execute_approved_plan": {
+        "access": "execute",
+        "requires_approval": True,
+        "summary": "Execute an explicitly approved consolidated verification plan bound to an exact consolidated_plan_id.",
+        "inputs": {
+            "project_id": "uuid str",
+            "plan_id": "exact consolidated_plan_id str",
+            "approved": "bool (must be true)",
+            "suite_ids": "optional list[uuid str]",
+            "policy": "qualification_first|diagnostic_continue",
+            "timeout_seconds": "float (default 30.0)",
+            "seed": "int (default 20260412)",
+            "detail": "compact|standard|full",
+        },
+    },
+    "get_run": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Retrieve a persisted verification, qualification, or L4 run at compact, standard, or full detail.",
+        "inputs": {
+            "run_id": "uuid str",
+            "run_kind": "verification|qualification|l4 (default verification)",
+            "detail": "compact|standard|full",
+        },
+    },
+    "get_failures": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Deterministically extract classified failures (excluding non-applicable requirements) with bounded pagination and L4 run-level failure visibility.",
+        "inputs": {
+            "run_id": "uuid str",
+            "run_kind": "verification|qualification|l4|retest (default verification)",
+            "offset": "int >= 0 (default 0)",
+            "limit": "int in [1, 200] (default 50)",
+        },
+    },
+    "get_evidence": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Safely retrieve bounded evidence excerpts via seek/read with optional lossless Base64 pagination or list valid artifact IDs for a persisted run.",
+        "inputs": {
+            "run_id": "uuid str",
+            "artifact_id": "list|receipt|cases:<req_id>|stdout:<req_id>|stderr:<req_id>|ulvo_meta:<req_id>|l4_stdout|l4_stderr|l4_junit",
+            "run_kind": "qualification|l4|verification|retest (default qualification)",
+            "offset": "int >= 0 (default 0)",
+            "max_bytes": "int in [1, 65536] (default 4096)",
+            "encoding": "utf-8|base64 (default utf-8; use base64 for lossless raw-byte reconstruction across chunk boundaries)",
+        },
+    },
+    "compare_runs": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Compare two historical verification, qualification, or L4 runs with explicit comparability semantics and verdict transitions.",
+        "inputs": {
+            "baseline_run_id": "uuid str",
+            "candidate_run_id": "uuid str",
+            "run_kind": "verification|qualification|l4 (default verification)",
+            "detail": "compact|standard|full",
+        },
+    },
+    "resolve_retest_plan": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Resolve an approval-bound targeted retest plan for failed or explicitly selected requirements/suites with mandatory prerequisite closure.",
+        "inputs": {
+            "project_id": "uuid str",
+            "source_run_id": "optional verification run uuid str",
+            "requirement_ids": "optional list[str]",
+            "suite_ids": "optional list[uuid str]",
+            "failed_only": "bool (default true)",
+            "policy": "qualification_first|diagnostic_continue",
+            "seed": "int (default 20260412)",
+            "detail": "compact|standard|full",
+        },
+    },
+    "execute_retest": {
+        "access": "execute",
+        "requires_approval": True,
+        "summary": "Execute an explicitly approved targeted retest plan. Produces partial verification verdicts only; never auto-upgrades to full acceptance.",
+        "inputs": {
+            "project_id": "uuid str",
+            "retest_plan_id": "exact retest_plan_id str",
+            "approved": "bool (must be true)",
+            "source_run_id": "optional verification run uuid str",
+            "requirement_ids": "optional list[str]",
+            "suite_ids": "optional list[uuid str]",
+            "failed_only": "bool (default true)",
+            "policy": "qualification_first|diagnostic_continue",
+            "timeout_seconds": "float (default 30.0)",
+            "seed": "int (default 20260412)",
+            "detail": "compact|standard|full",
+        },
+    },
+    "get_verification_status": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Inspect latest full verification vs latest targeted retest, source revision alignment, and deterministic next-action hint.",
+        "inputs": {"project_id": "uuid str"},
+    },
+}

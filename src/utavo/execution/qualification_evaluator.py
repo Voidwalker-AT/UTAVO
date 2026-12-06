@@ -19,9 +19,19 @@ from ..models.qualification import (
     RequirementResult,
     RequirementVerdict,
 )
+from .db_relational_reference import evaluate_db_case_observations
 from .dl_gradient_reference import evaluate_gradient_case_observations
 from .dl_numerical_reference import PROTOCOL_VERSION, evaluate_dl_case_observations
 from .dl_training_reference import evaluate_training_case_observations
+
+# Explicit static prefix-to-evaluator dispatch (zero arbitrary plugin loading).
+CHECK_PREFIX_EVALUATORS = (
+    ("dl.tensor.", evaluate_dl_case_observations),
+    ("dl.inference.", evaluate_dl_case_observations),
+    ("dl.gradient.", evaluate_gradient_case_observations),
+    ("dl.training.", evaluate_training_case_observations),
+    ("db.relational.", evaluate_db_case_observations),
+)
 
 _HELP_KEYWORDS = (
     "usage",
@@ -208,71 +218,33 @@ def evaluate_observation(
             return _make(RequirementVerdict.PASSED, "Deep learning product root exists and is a directory.")
         return _make(RequirementVerdict.FAILED, "Deep learning product root does not exist or is not a directory.")
 
-    if obs.check_kind.startswith(("dl.tensor.", "dl.inference.")):
-        case_obs = obs.extra.get("case_observations", [])
-        authoritative_seed = expected_seed if expected_seed is not None else obs.extra.get("seed")
-        status_str, summary_msg, evaluated_cases = evaluate_dl_case_observations(
-            obs.check_kind, case_obs, seed=authoritative_seed
-        )
-        verdict_map = {
-            "passed": RequirementVerdict.PASSED,
-            "failed": RequirementVerdict.FAILED,
-            "error": RequirementVerdict.ERROR,
-        }
-        return _make(
-            verdict_map.get(status_str, RequirementVerdict.ERROR),
-            summary_msg,
-            details={
-                "protocol_version": PROTOCOL_VERSION,
-                "seed": authoritative_seed,
-                "cases_file": obs.extra.get("cases_file"),
-                "cases": evaluated_cases,
-            },
-        )
+    if obs.check_kind == "db.root_exists":
+        if obs.exit_code == 0:
+            return _make(RequirementVerdict.PASSED, "Database product root exists and is a directory.")
+        return _make(RequirementVerdict.FAILED, "Database product root does not exist or is not a directory.")
 
-    if obs.check_kind.startswith("dl.gradient."):
-        case_obs = obs.extra.get("case_observations", [])
-        authoritative_seed = expected_seed if expected_seed is not None else obs.extra.get("seed")
-        status_str, summary_msg, evaluated_cases = evaluate_gradient_case_observations(
-            obs.check_kind, case_obs, seed=authoritative_seed
-        )
-        verdict_map = {
-            "passed": RequirementVerdict.PASSED,
-            "failed": RequirementVerdict.FAILED,
-            "error": RequirementVerdict.ERROR,
-        }
-        return _make(
-            verdict_map.get(status_str, RequirementVerdict.ERROR),
-            summary_msg,
-            details={
-                "protocol_version": PROTOCOL_VERSION,
-                "seed": authoritative_seed,
-                "cases_file": obs.extra.get("cases_file"),
-                "cases": evaluated_cases,
-            },
-        )
-
-    if obs.check_kind.startswith("dl.training."):
-        case_obs = obs.extra.get("case_observations", [])
-        authoritative_seed = expected_seed if expected_seed is not None else obs.extra.get("seed")
-        status_str, summary_msg, evaluated_cases = evaluate_training_case_observations(
-            obs.check_kind, case_obs, seed=authoritative_seed
-        )
-        verdict_map = {
-            "passed": RequirementVerdict.PASSED,
-            "failed": RequirementVerdict.FAILED,
-            "error": RequirementVerdict.ERROR,
-        }
-        return _make(
-            verdict_map.get(status_str, RequirementVerdict.ERROR),
-            summary_msg,
-            details={
-                "protocol_version": PROTOCOL_VERSION,
-                "seed": authoritative_seed,
-                "cases_file": obs.extra.get("cases_file"),
-                "cases": evaluated_cases,
-            },
-        )
+    for prefix, evaluator_fn in CHECK_PREFIX_EVALUATORS:
+        if obs.check_kind.startswith(prefix):
+            case_obs = obs.extra.get("case_observations", [])
+            authoritative_seed = expected_seed if expected_seed is not None else obs.extra.get("seed")
+            status_str, summary_msg, evaluated_cases = evaluator_fn(
+                obs.check_kind, case_obs, seed=authoritative_seed
+            )
+            verdict_map = {
+                "passed": RequirementVerdict.PASSED,
+                "failed": RequirementVerdict.FAILED,
+                "error": RequirementVerdict.ERROR,
+            }
+            return _make(
+                verdict_map.get(status_str, RequirementVerdict.ERROR),
+                summary_msg,
+                details={
+                    "protocol_version": PROTOCOL_VERSION,
+                    "seed": authoritative_seed,
+                    "cases_file": obs.extra.get("cases_file"),
+                    "cases": evaluated_cases,
+                },
+            )
 
     return _make(RequirementVerdict.UNSUPPORTED, f"Unsupported check_kind '{obs.check_kind}'.")
 

@@ -1,0 +1,1406 @@
+"""Transport-independent UTAVO Agent Gateway (UAG) service.
+
+Reuses core UTAVO services (`ProjectService`, `QualificationService`, `VerificationService`,
+`TestingService`) and persistence without creating any parallel engine, registry, or DB.
+"""
+
+import base64
+import hashlib
+import re
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from uuid import UUID
+
+from ..execution.bindings import SUPPORTED_BINDING_TYPES
+from ..execution.constants import DEFAULT_SEED
+from ..execution.ulvo_runner import capture_source_identity
+from ..models.qualification import RequirementVerdict
+from ..models.testing import RunStatus, TestItemStatus
+from ..models.verification import (
+    OverallVerificationVerdict,
+    PartialVerificationVerdict,
+    VerificationPolicy,
+)
+from ..persistence.database import Database
+from ..services.comparison_service import ComparisonService
+from ..services.project_service import ProjectNotFoundError, ProjectService
+from ..services.qualification_service import QualificationService
+from ..services.testing_service import TestingService
+from ..services.verification_service import VerificationService
+from .contracts import (
+    GATEWAY_PROTOCOL_VERSION,
+    OPERATION_SCHEMAS,
+    DetailLevel,
+    GatewayErrorCode,
+    GatewayResponse,
+)
+
+_MAX_EVIDENCE_BYTES = 65536
+_UNSAFE_ARTIFACT_CHARS = ("..", "/", "\\", "\x00")
+
+
+def _safe_req_filename(req_id: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", req_id)
+
+
+def _is_within_dir(candidate: Path, base_dir: Path) -> bool:
+    try:
+        resolved_base = base_dir.resolve()
+        resolved_cand = candidate.resolve()
+        return resolved_cand.is_relative_to(resolved_base)
+    except (OSError, ValueError):
+        return False
+
+
+class AgentGateway:
+    """Bounded, deterministic, AI-native interaction layer over UTAVO core services."""
+
+    def __init__(
+        self,
+        database: Database,
+        project_service: Optional[ProjectService] = None,
+        qualification_service: Optional[QualificationService] = None,
+        testing_service: Optional[TestingService] = None,
+        verification_service: Optional[VerificationService] = None,
+        evidence_root: Optional[Path] = None,
+        ulvo_bin: Optional[str] = None,
+    ):
+        self.db = database
+        self.project_service = project_service or ProjectService(database)
+        self.qualification_service = qualification_service or QualificationService(
+            database,
+            project_service=self.project_service,
+            evidence_root=evidence_root,
+            ulvo_bin=ulvo_bin,
+        )
+        self.testing_service = testing_service or TestingService(
+            database,
+            project_service=self.project_service,
+            evidence_root=evidence_root,
+        )
+        self.verification_service = verification_service or VerificationService(
+            database,
+            project_service=self.project_service,
+            qualification_service=self.qualification_service,
+            testing_service=self.testing_service,
+            evidence_root=evidence_root,
+            ulvo_bin=ulvo_bin,
+        )
+        self.comparison_service = ComparisonService(
+            qualification_service=self.qualification_service,
+            testing_service=self.testing_service,
+            verification_service=self.verification_service,
+        )
+
+    def _catalog_meta(self) -> Dict[str, str]:
+        cat = self.qualification_service.catalog
+        return {"catalog_version": cat.version, "catalog_hash": cat.content_hash}
+
+    def _ok(self, operation: str, result: Any, **kwargs: Any) -> GatewayResponse:
+        return GatewayResponse(
+            operation=operation,
+            ok=True,
+            error_code=GatewayErrorCode.OK,
+            **self._catalog_meta(),
+            result=result,
+            **kwargs,
+        )
+
+    def _err(
+        self, operation: str, code: GatewayErrorCode, message: str, **kwargs: Any
+    ) -> GatewayResponse:
+        return GatewayResponse(
+            operation=operation,
+            ok=False,
+            error_code=code,
+            message=message,
+            **self._catalog_meta(),
+            **kwargs,
+        )
+
+    # ------------------------------------------------------------------
+    # 1. Capability Discovery
+    # ------------------------------------------------------------------
+
+    def discover_capabilities(self) -> GatewayResponse:
+        cat = self.qualification_service.catalog
+        profiles = [
+            {
+                "id": p.id,
+                "version": p.version,
+                "domain": p.domain,
+                "category": p.category,
+                "mandatory_count": len(p.mandatory_requirement_ids),
+                "prerequisite_requirement_ids": list(p.prerequisite_requirement_ids),
+            }
+            for p in cat.list_profiles()
+        ]
+        payload = {
+            "gateway_protocol_versions": [GATEWAY_PROTOCOL_VERSION],
+            "catalog_version": cat.version,
+            "catalog_hash": cat.content_hash,
+            "operations": sorted(OPERATION_SCHEMAS.keys()),
+            "operation_schemas": OPERATION_SCHEMAS,
+            "profiles": profiles,
+            "supported_binding_types": sorted(SUPPORTED_BINDING_TYPES),
+            "execution_mechanisms": [
+                "ulvo_cli",
+                "ulvo_dl_numerical",
+                "ulvo_db_relational",
+                "ulvo_pytest",
+            ],
+            "approval_requirements": {
+                "read_only_operations_require_approval": False,
+                "execution_requires_explicit_approval": True,
+                "execution_requires_exact_consolidated_plan_id": True,
+                "l4_suites_require_suite_approval": True,
+                "trust_note": (
+                    "Passing approved=true over a local CLI/SDK call confirms explicit plan-ID "
+                    "binding; it is not cryptographic proof of human identity."
+                ),
+            },
+            "implemented_capabilities": [
+                "centralized_qualification_catalog",
+                "multi_domain_classification",
+                "consolidated_product_verification",
+                "qualification_first_and_diagnostic_continue_policies",
+                "python_callable_and_structured_protocol_bindings",
+                "paginated_classified_failure_extraction",
+                "bounded_seek_read_evidence_retrieval",
+                "lossless_base64_evidence_pagination",
+                "qualification_and_consolidated_run_comparison",
+                "targeted_retest_planning_and_partial_execution",
+                "verification_status_and_deterministic_next_hints",
+                "cli_json_agent_transport",
+            ],
+            "unsupported_capabilities": [
+                "mcp_server_transport_not_yet_implemented",
+                "arbitrary_shell_or_python_execution",
+                "unrestricted_filesystem_access",
+                "gpu_cuda_qualification",
+                "pytorch_tensorflow_framework_bindings",
+                "ai_agent_benchmark_evaluation",
+                "os_level_container_sandboxing",
+            ],
+        }
+        return self._ok("discover_capabilities", payload, message="Capabilities discovered.")
+
+    # ------------------------------------------------------------------
+    # 2. Project Discovery & Inspection
+    # ------------------------------------------------------------------
+
+    def find_project(
+        self,
+        query: Optional[str] = None,
+        path: Optional[str] = None,
+        limit: int = 25,
+    ) -> GatewayResponse:
+        if limit < 1 or limit > 200:
+            return self._err("find_project", GatewayErrorCode.INVALID_INPUT, "limit must be in [1, 200].")
+        projects = self.project_service.list_all()
+        if path:
+            target = str(Path(path).resolve()).lower()
+            projects = [p for p in projects if str(p.path.resolve()).lower() == target]
+        if query:
+            q = query.lower()
+            projects = [
+                p
+                for p in projects
+                if q in (p.name or "").lower() or q in str(p.path).lower() or q in str(p.id).lower()
+            ]
+        total = len(projects)
+        sliced = projects[:limit]
+        items = [
+            {
+                "id": str(p.id),
+                "name": p.name,
+                "path": str(p.path),
+                "registered_at": p.registered_at.isoformat(),
+            }
+            for p in sliced
+        ]
+        omitted = ["additional_projects"] if total > limit else []
+        return self._ok(
+            "find_project",
+            {"total_matches": total, "returned": len(items), "projects": items},
+            omitted_fields=omitted,
+            retrieval_hint="Increase limit or refine query/path." if omitted else None,
+        )
+
+    def inspect_project(
+        self, project_id: str, detail: DetailLevel = DetailLevel.COMPACT
+    ) -> GatewayResponse:
+        try:
+            pid = UUID(project_id)
+            proj = self.project_service.get_by_id(pid)
+        except (ValueError, ProjectNotFoundError) as exc:
+            return self._err("inspect_project", GatewayErrorCode.NOT_FOUND, str(exc))
+
+        try:
+            cls = self.qualification_service.get_classification(pid)
+            cls_data: Optional[Dict[str, Any]] = {
+                "domains": cls.domains,
+                "categories": cls.categories,
+                "capabilities": cls.capabilities,
+                "profile_ids": cls.profile_ids,
+                "has_binding": "binding" in (cls.contract or {}),
+            }
+            if detail == DetailLevel.FULL:
+                cls_data["contract"] = cls.contract
+        except ValueError:
+            cls_data = None
+
+        suites = [
+            {
+                "suite_id": str(s.id),
+                "name": s.name,
+                "target_path": s.target_path,
+                "approved": s.approved,
+            }
+            for s in self.testing_service.list_suites(project_id=pid)
+        ]
+        recent_v = self.verification_service.list_runs(project_id=pid)[:5]
+        recent_runs = [
+            {
+                "run_id": str(r.id),
+                "overall_verdict": r.overall_verdict.value,
+                "qualification_verdict": r.qualification_verdict.value,
+                "l4_verdict": r.l4_verdict.value,
+                "policy": r.policy.value,
+                "started_at": r.started_at.isoformat(),
+            }
+            for r in recent_v
+        ]
+        omitted = ["classification.contract"] if (cls_data and detail != DetailLevel.FULL) else []
+        return self._ok(
+            "inspect_project",
+            {
+                "project": {"id": str(proj.id), "name": proj.name, "path": str(proj.path)},
+                "classification": cls_data,
+                "suites": suites,
+                "recent_verification_runs": recent_runs,
+            },
+            detail_level=detail,
+            omitted_fields=omitted,
+            retrieval_hint="Use detail=full to include raw classification contract." if omitted else None,
+        )
+
+    # ------------------------------------------------------------------
+    # 3. Catalog Search
+    # ------------------------------------------------------------------
+
+    def search_catalog(
+        self,
+        domain: Optional[str] = None,
+        category: Optional[str] = None,
+        level: Optional[str] = None,
+        query: Optional[str] = None,
+        limit: int = 50,
+    ) -> GatewayResponse:
+        if limit < 1 or limit > 200:
+            return self._err("search_catalog", GatewayErrorCode.INVALID_INPUT, "limit must be in [1, 200].")
+        cat = self.qualification_service.catalog
+        profs = cat.list_profiles()
+        if domain:
+            profs = [p for p in profs if p.domain == domain]
+        if category:
+            profs = [p for p in profs if p.category == category]
+        reqs = cat.list_requirements(level=level, domain=domain, category=category)
+        if query:
+            q = query.lower()
+            profs = [p for p in profs if q in p.id.lower() or q in p.title.lower() or q in p.description.lower()]
+            reqs = [r for r in reqs if q in r.id.lower() or q in r.title.lower() or q in r.description.lower()]
+
+        total_reqs = len(reqs)
+        sliced_reqs = reqs[:limit]
+        omitted = ["additional_requirements"] if total_reqs > limit else []
+        return self._ok(
+            "search_catalog",
+            {
+                "profiles": [
+                    {
+                        "id": p.id,
+                        "version": p.version,
+                        "domain": p.domain,
+                        "category": p.category,
+                        "mandatory_count": len(p.mandatory_requirement_ids),
+                        "prerequisites": list(p.prerequisite_requirement_ids),
+                    }
+                    for p in profs
+                ],
+                "total_requirements": total_reqs,
+                "requirements": [
+                    {
+                        "id": r.id,
+                        "version": r.version,
+                        "level": r.level.value,
+                        "mandatory": r.mandatory,
+                        "adapter_type": r.adapter_type,
+                        "check_kind": r.check_kind,
+                        "title": r.title,
+                    }
+                    for r in sliced_reqs
+                ],
+            },
+            omitted_fields=omitted,
+            retrieval_hint="Increase limit or narrow domain/category/query." if omitted else None,
+        )
+
+    # ------------------------------------------------------------------
+    # 4. Plan Resolution, Inspection & Approved Execution
+    # ------------------------------------------------------------------
+
+    def resolve_verification_plan(
+        self,
+        project_id: str,
+        suite_ids: Optional[List[str]] = None,
+        policy: VerificationPolicy = VerificationPolicy.QUALIFICATION_FIRST,
+        seed: int = DEFAULT_SEED,
+        detail: DetailLevel = DetailLevel.COMPACT,
+    ) -> GatewayResponse:
+        try:
+            pid = UUID(project_id)
+            s_uuids = [UUID(s) for s in suite_ids] if suite_ids is not None else None
+            cplan = self.verification_service.resolve_consolidated_plan(
+                pid, suite_ids=s_uuids, policy=policy, seed=seed
+            )
+        except Exception as exc:
+            code = GatewayErrorCode.NOT_FOUND if isinstance(exc, (ProjectNotFoundError, ValueError)) else GatewayErrorCode.INVALID_INPUT
+            return self._err("resolve_verification_plan", code, str(exc))
+
+        qplan = cplan.qualification_plan
+        if detail == DetailLevel.FULL:
+            res = cplan.model_dump(mode="json")
+            omitted: List[str] = []
+            hint = None
+        elif detail == DetailLevel.STANDARD:
+            res = {
+                "consolidated_plan_id": cplan.consolidated_plan_id,
+                "qualification_plan_id": qplan.plan_id,
+                "project_id": str(cplan.project_id),
+                "policy": cplan.policy.value,
+                "seed": cplan.seed,
+                "resolved_profile_ids": qplan.resolved_profile_ids,
+                "applicable_requirement_ids": [r.requirement_id for r in qplan.applicable_requirements],
+                "prerequisites": cplan.prerequisites,
+                "selected_suites": [s.model_dump(mode="json") for s in cplan.selected_suites],
+                "blocking_issues": cplan.blocking_issues,
+                "verification_scope": cplan.verification_scope,
+            }
+            omitted = ["qualification_plan.non_applicable_requirements", "qualification_plan.applicable_requirements_full"]
+            hint = "Use detail=full to inspect full requirement objects and non-applicable entries."
+        else:
+            res = {
+                "consolidated_plan_id": cplan.consolidated_plan_id,
+                "project_id": str(cplan.project_id),
+                "policy": cplan.policy.value,
+                "seed": cplan.seed,
+                "resolved_profile_ids": qplan.resolved_profile_ids,
+                "applicable_requirement_count": len(qplan.applicable_requirements),
+                "prerequisite_count": len(cplan.prerequisites),
+                "selected_suite_count": len(cplan.selected_suites),
+                "ready_for_approval": len(cplan.blocking_issues) == 0,
+                "blocking_issues": cplan.blocking_issues,
+            }
+            omitted = ["applicable_requirement_ids", "selected_suites", "non_applicable_requirements"]
+            hint = "Use inspect_plan or detail=standard to view requirement IDs and suite details."
+
+        return self._ok(
+            "resolve_verification_plan",
+            res,
+            plan_id=cplan.consolidated_plan_id,
+            detail_level=detail,
+            omitted_fields=omitted,
+            retrieval_hint=hint,
+        )
+
+    def inspect_plan(
+        self,
+        project_id: str,
+        suite_ids: Optional[List[str]] = None,
+        policy: VerificationPolicy = VerificationPolicy.QUALIFICATION_FIRST,
+        seed: int = DEFAULT_SEED,
+    ) -> GatewayResponse:
+        resp = self.resolve_verification_plan(
+            project_id, suite_ids=suite_ids, policy=policy, seed=seed, detail=DetailLevel.STANDARD
+        )
+        if not resp.ok or not isinstance(resp.result, dict):
+            return self._err("inspect_plan", resp.error_code, resp.message)
+        blocking = resp.result.get("blocking_issues", [])
+        resp.operation = "inspect_plan"
+        resp.result["approval_contract"] = {
+            "requires_explicit_approved_flag": True,
+            "required_plan_id": resp.plan_id,
+            "can_execute_if_approved": len(blocking) == 0,
+        }
+        return resp
+
+    def execute_approved_plan(
+        self,
+        project_id: str,
+        plan_id: Optional[str],
+        approved: bool = False,
+        suite_ids: Optional[List[str]] = None,
+        policy: VerificationPolicy = VerificationPolicy.QUALIFICATION_FIRST,
+        timeout_seconds: float = 30.0,
+        seed: int = DEFAULT_SEED,
+        detail: DetailLevel = DetailLevel.COMPACT,
+    ) -> GatewayResponse:
+        if not approved:
+            return self._err(
+                "execute_approved_plan",
+                GatewayErrorCode.APPROVAL_REQUIRED,
+                "Execution refused: explicit approved=true and exact consolidated_plan_id are required.",
+                plan_id=plan_id,
+            )
+        if not plan_id:
+            return self._err(
+                "execute_approved_plan",
+                GatewayErrorCode.APPROVAL_REQUIRED,
+                "Execution refused: missing required consolidated_plan_id.",
+            )
+        try:
+            pid = UUID(project_id)
+            s_uuids = [UUID(s) for s in suite_ids] if suite_ids is not None else None
+            cplan = self.verification_service.resolve_consolidated_plan(
+                pid, suite_ids=s_uuids, policy=policy, seed=seed
+            )
+        except Exception as exc:
+            return self._err("execute_approved_plan", GatewayErrorCode.NOT_FOUND, str(exc))
+
+        if plan_id != cplan.consolidated_plan_id:
+            return self._err(
+                "execute_approved_plan",
+                GatewayErrorCode.PLAN_MISMATCH,
+                (
+                    f"Approval plan mismatch: supplied plan_id={plan_id!r} does not match "
+                    f"current consolidated_plan_id={cplan.consolidated_plan_id!r}."
+                ),
+                plan_id=cplan.consolidated_plan_id,
+            )
+
+        vrun = self.verification_service.execute_verification(
+            pid,
+            approved=True,
+            expected_plan_id=plan_id,
+            suite_ids=s_uuids,
+            policy=policy,
+            timeout_seconds=timeout_seconds,
+            seed=seed,
+        )
+        return self._format_verification_run("execute_approved_plan", vrun, detail)
+
+    # ------------------------------------------------------------------
+    # 5. Run Retrieval (Compact / Standard / Full)
+    # ------------------------------------------------------------------
+
+    def _format_verification_run(
+        self, operation: str, vrun: Any, detail: DetailLevel
+    ) -> GatewayResponse:
+        failed_req_ids: List[str] = []
+        blocked_req_ids: List[str] = []
+        passed_reqs = 0
+        total_reqs = 0
+        if vrun.qualification_run_id:
+            qrun = self.qualification_service.get_run(vrun.qualification_run_id)
+            total_reqs = len(qrun.results)
+            for r in qrun.results:
+                if r.verdict == RequirementVerdict.PASSED:
+                    passed_reqs += 1
+                elif r.verdict in (RequirementVerdict.FAILED, RequirementVerdict.ERROR):
+                    failed_req_ids.append(r.requirement_id)
+                elif r.verdict in (
+                    RequirementVerdict.BLOCKED,
+                    RequirementVerdict.UNSUPPORTED,
+                    RequirementVerdict.NOT_EXECUTED,
+                ):
+                    blocked_req_ids.append(r.requirement_id)
+
+        if detail == DetailLevel.FULL:
+            payload = vrun.model_dump(mode="json")
+            if vrun.qualification_run_id:
+                payload["qualification_run"] = self.qualification_service.get_run(
+                    vrun.qualification_run_id
+                ).model_dump(mode="json")
+            payload["l4_runs"] = [
+                self.testing_service.get_run(UUID(rid)).model_dump(mode="json")
+                for rid in vrun.l4_run_ids
+            ]
+            omitted: List[str] = []
+            hint = None
+        elif detail == DetailLevel.STANDARD:
+            payload = vrun.model_dump(mode="json")
+            payload["requirement_counts"] = {
+                "total": total_reqs,
+                "passed": passed_reqs,
+                "failed": len(failed_req_ids),
+                "blocked": len(blocked_req_ids),
+            }
+            payload["failed_requirement_ids"] = failed_req_ids
+            payload["blocked_requirement_ids"] = blocked_req_ids
+            omitted = ["qualification_run.observations", "qualification_run.results", "l4_runs.items"]
+            hint = "Use get_failures for failed items or detail=full for complete run records."
+        else:
+            payload = {
+                "run_id": str(vrun.id),
+                "consolidated_plan_id": vrun.consolidated_plan_id,
+                "overall_verdict": vrun.overall_verdict.value,
+                "qualification_verdict": vrun.qualification_verdict.value,
+                "capability_verdict": vrun.capability_verdict,
+                "l4_verdict": vrun.l4_verdict.value,
+                "policy": vrun.policy.value,
+                "qualification_run_id": str(vrun.qualification_run_id) if vrun.qualification_run_id else None,
+                "l4_run_ids": list(vrun.l4_run_ids),
+                "requirement_counts": {
+                    "total": total_reqs,
+                    "passed": passed_reqs,
+                    "failed": len(failed_req_ids),
+                    "blocked": len(blocked_req_ids),
+                },
+                "failed_requirement_ids": failed_req_ids,
+                "blocked_requirement_ids": blocked_req_ids,
+                "notes": vrun.notes,
+            }
+            omitted = ["source_identity", "evidence_refs", "qualification_run", "l4_runs"]
+            hint = "Use get_failures(run_id) for failure diagnostics or get_evidence(qual_run_id, 'list') for raw artifacts."
+
+        return self._ok(
+            operation,
+            payload,
+            plan_id=vrun.consolidated_plan_id,
+            run_id=str(vrun.id),
+            detail_level=detail,
+            omitted_fields=omitted,
+            retrieval_hint=hint,
+        )
+
+    def get_run(
+        self,
+        run_id: str,
+        run_kind: str = "verification",
+        detail: DetailLevel = DetailLevel.COMPACT,
+    ) -> GatewayResponse:
+        try:
+            rid = UUID(run_id)
+        except ValueError:
+            return self._err("get_run", GatewayErrorCode.INVALID_INPUT, f"Invalid UUID: {run_id!r}")
+
+        if run_kind == "verification":
+            try:
+                vrun = self.verification_service.get_run(rid)
+            except ValueError as exc:
+                return self._err("get_run", GatewayErrorCode.NOT_FOUND, str(exc))
+            return self._format_verification_run("get_run", vrun, detail)
+
+        if run_kind == "qualification":
+            try:
+                qrun = self.qualification_service.get_run(rid)
+            except ValueError as exc:
+                return self._err("get_run", GatewayErrorCode.NOT_FOUND, str(exc))
+            if detail == DetailLevel.FULL:
+                return self._ok("get_run", qrun.model_dump(mode="json"), plan_id=qrun.plan_id, run_id=str(qrun.id), detail_level=detail)
+            failed = [r.requirement_id for r in qrun.results if r.verdict in (RequirementVerdict.FAILED, RequirementVerdict.ERROR)]
+            blocked = [r.requirement_id for r in qrun.results if r.verdict in (RequirementVerdict.BLOCKED, RequirementVerdict.UNSUPPORTED, RequirementVerdict.NOT_EXECUTED)]
+            compact = {
+                "run_id": str(qrun.id),
+                "plan_id": qrun.plan_id,
+                "verdict": qrun.verdict.value,
+                "profile_ids": qrun.profile_ids,
+                "total_requirements": len(qrun.results),
+                "passed_count": sum(1 for r in qrun.results if r.verdict == RequirementVerdict.PASSED),
+                "failed_requirement_ids": failed,
+                "blocked_requirement_ids": blocked,
+                "notes": qrun.notes,
+            }
+            return self._ok(
+                "get_run",
+                compact,
+                plan_id=qrun.plan_id,
+                run_id=str(qrun.id),
+                detail_level=detail,
+                omitted_fields=["observations", "results", "provenance"],
+                retrieval_hint="Use get_failures(run_id, run_kind='qualification') or detail=full.",
+            )
+
+        if run_kind == "l4":
+            try:
+                trun = self.testing_service.get_run(rid)
+            except ValueError as exc:
+                return self._err("get_run", GatewayErrorCode.NOT_FOUND, str(exc))
+            if detail == DetailLevel.FULL:
+                return self._ok("get_run", trun.model_dump(mode="json"), run_id=str(trun.id), detail_level=detail)
+            compact = {
+                "run_id": str(trun.id),
+                "suite_id": str(trun.suite_id),
+                "status": trun.status.value,
+                "total": trun.total,
+                "passed": trun.passed,
+                "failed": trun.failed,
+                "errors": trun.errors,
+                "skipped": trun.skipped,
+            }
+            return self._ok(
+                "get_run",
+                compact,
+                run_id=str(trun.id),
+                detail_level=detail,
+                omitted_fields=["items", "ulvo_meta"],
+                retrieval_hint="Use get_failures(run_id, run_kind='l4') or detail=full.",
+            )
+
+        if run_kind == "retest":
+            try:
+                rrun = self.verification_service.get_retest_run(rid)
+            except ValueError as exc:
+                return self._err("get_run", GatewayErrorCode.NOT_FOUND, str(exc))
+            return self._format_retest_run("get_run", rrun, detail)
+
+        return self._err("get_run", GatewayErrorCode.INVALID_INPUT, f"Unsupported run_kind: {run_kind!r}")
+
+    # ------------------------------------------------------------------
+    # 6. Targeted Deterministic Failure Retrieval (Classified & Paginated)
+    # ------------------------------------------------------------------
+
+    def get_failures(
+        self,
+        run_id: str,
+        run_kind: str = "verification",
+        offset: int = 0,
+        limit: int = 50,
+    ) -> GatewayResponse:
+        if offset < 0 or limit < 1 or limit > 200:
+            return self._err(
+                "get_failures",
+                GatewayErrorCode.INVALID_INPUT,
+                "offset must be >= 0 and limit must be in [1, 200].",
+            )
+        try:
+            rid = UUID(run_id)
+        except ValueError:
+            return self._err("get_failures", GatewayErrorCode.INVALID_INPUT, f"Invalid UUID: {run_id!r}")
+
+        failures: List[Dict[str, Any]] = []
+        source_identity: Optional[Dict[str, Any]] = None
+        qual_run_id: Optional[UUID] = None
+        l4_run_ids: List[UUID] = []
+        not_applicable_excluded = 0
+
+        if run_kind == "verification":
+            try:
+                vrun = self.verification_service.get_run(rid)
+            except ValueError as exc:
+                return self._err("get_failures", GatewayErrorCode.NOT_FOUND, str(exc))
+            source_identity = vrun.source_identity
+            qual_run_id = vrun.qualification_run_id
+            l4_run_ids = [UUID(x) for x in vrun.l4_run_ids]
+        elif run_kind == "retest":
+            try:
+                rrun = self.verification_service.get_retest_run(rid)
+            except ValueError as exc:
+                return self._err("get_failures", GatewayErrorCode.NOT_FOUND, str(exc))
+            source_identity = rrun.source_identity
+            qual_run_id = rrun.qualification_run_id
+            l4_run_ids = [UUID(x) for x in rrun.l4_run_ids]
+        elif run_kind == "qualification":
+            qual_run_id = rid
+        elif run_kind == "l4":
+            l4_run_ids = [rid]
+        else:
+            return self._err("get_failures", GatewayErrorCode.INVALID_INPUT, f"Unsupported run_kind: {run_kind!r}")
+
+        verdict_to_category = {
+            RequirementVerdict.FAILED: "requirement_failure",
+            RequirementVerdict.ERROR: "execution_error",
+            RequirementVerdict.BLOCKED: "blocked_prerequisite",
+            RequirementVerdict.UNSUPPORTED: "unsupported_requirement",
+            RequirementVerdict.NOT_EXECUTED: "unexecuted_requirement",
+        }
+
+        if qual_run_id is not None:
+            try:
+                qrun = self.qualification_service.get_run(qual_run_id)
+            except ValueError as exc:
+                return self._err("get_failures", GatewayErrorCode.NOT_FOUND, str(exc))
+            if source_identity is None and qrun.provenance:
+                source_identity = qrun.provenance.source_identity
+            for r in qrun.results:
+                if r.verdict == RequirementVerdict.PASSED:
+                    continue
+                if r.verdict == RequirementVerdict.NOT_APPLICABLE:
+                    not_applicable_excluded += 1
+                    continue
+                failed_cases = []
+                for c in (r.details or {}).get("cases", []):
+                    if c.get("status") != "passed":
+                        entry: Dict[str, Any] = {
+                            "case_id": c.get("case_id"),
+                            "status": c.get("status"),
+                            "reason": c.get("reason"),
+                        }
+                        for fld in (
+                            "expected_output",
+                            "observed_output",
+                            "expected_gradients",
+                            "observed_gradients",
+                            "expected_final_loss",
+                            "observed_final_loss",
+                            "expected_steps",
+                            "observed_results",
+                            "max_abs_diff",
+                        ):
+                            if fld in c and c[fld] is not None:
+                                entry[fld] = c[fld]
+                        failed_cases.append(entry)
+                failures.append(
+                    {
+                        "kind": "qualification_requirement",
+                        "category": verdict_to_category.get(r.verdict, "requirement_failure"),
+                        "run_id": str(qrun.id),
+                        "requirement_id": r.requirement_id,
+                        "verdict": r.verdict.value,
+                        "message": r.message,
+                        "exit_code": r.exit_code,
+                        "failed_cases": failed_cases,
+                        "evidence_ref": f"cases:{r.requirement_id}" if (r.details or {}).get("cases_file") else f"stdout:{r.requirement_id}",
+                    }
+                )
+
+        for l4_id in l4_run_ids:
+            try:
+                trun = self.testing_service.get_run(l4_id)
+            except ValueError as exc:
+                return self._err("get_failures", GatewayErrorCode.NOT_FOUND, str(exc))
+            item_failures_for_run = 0
+            for item in trun.items:
+                if item.status in (TestItemStatus.FAILED, TestItemStatus.ERROR):
+                    item_failures_for_run += 1
+                    failures.append(
+                        {
+                            "kind": "l4_test_item",
+                            "category": "l4_test_failure",
+                            "run_id": str(trun.id),
+                            "suite_id": str(trun.suite_id),
+                            "test_name": item.name,
+                            "verdict": item.status.value,
+                            "message": item.message,
+                            "evidence_ref": "l4_stdout",
+                        }
+                    )
+            if item_failures_for_run == 0 and trun.status in (
+                RunStatus.FAILED,
+                RunStatus.ERROR,
+                RunStatus.BLOCKED,
+                RunStatus.NO_TESTS,
+            ):
+                failures.append(
+                    {
+                        "kind": "l4_run_failure",
+                        "category": "l4_run_level_failure",
+                        "run_id": str(trun.id),
+                        "suite_id": str(trun.suite_id),
+                        "verdict": trun.status.value,
+                        "message": (
+                            trun.notes
+                            or f"L4 run ended with status '{trun.status.value}' without individual failed test items."
+                        ),
+                        "evidence_ref": "l4_stderr" if trun.stderr_path else "l4_stdout",
+                    }
+                )
+
+        # Deterministic stable ordering across pages
+        failures.sort(
+            key=lambda f: (
+                f["kind"],
+                f.get("run_id", ""),
+                f.get("requirement_id") or f.get("test_name") or f.get("suite_id") or "",
+            )
+        )
+
+        category_counts: Dict[str, int] = {}
+        for f in failures:
+            cat_name = f["category"]
+            category_counts[cat_name] = category_counts.get(cat_name, 0) + 1
+
+        total = len(failures)
+        sliced = failures[offset : offset + limit]
+        has_more = (offset + len(sliced)) < total
+        next_offset = (offset + len(sliced)) if has_more else None
+        omitted = ["additional_failures"] if has_more else []
+        hint = (
+            f"Pass offset={next_offset} to retrieve the next page of failures."
+            if has_more
+            else ("Use get_evidence(run_id, artifact_id) with an item's evidence_ref." if sliced else None)
+        )
+        return self._ok(
+            "get_failures",
+            {
+                "run_id": run_id,
+                "run_kind": run_kind,
+                "offset": offset,
+                "limit": limit,
+                "total_failures": total,
+                "returned": len(sliced),
+                "has_more": has_more,
+                "next_offset": next_offset,
+                "not_applicable_excluded": not_applicable_excluded,
+                "category_counts": category_counts,
+                "source_identity": source_identity,
+                "failures": sliced,
+            },
+            run_id=run_id,
+            omitted_fields=omitted,
+            retrieval_hint=hint,
+        )
+
+    # ------------------------------------------------------------------
+    # 7. Safe Bounded Evidence Access (Seek/Read + Lossless Base64)
+    # ------------------------------------------------------------------
+
+    def get_evidence(
+        self,
+        run_id: str,
+        artifact_id: str = "list",
+        run_kind: str = "qualification",
+        offset: int = 0,
+        max_bytes: int = 4096,
+        encoding: str = "utf-8",
+    ) -> GatewayResponse:
+        if offset < 0 or max_bytes < 1 or max_bytes > _MAX_EVIDENCE_BYTES:
+            return self._err(
+                "get_evidence",
+                GatewayErrorCode.INVALID_INPUT,
+                f"offset must be >= 0 and max_bytes in [1, {_MAX_EVIDENCE_BYTES}].",
+            )
+        if encoding not in ("utf-8", "base64"):
+            return self._err(
+                "get_evidence",
+                GatewayErrorCode.INVALID_INPUT,
+                f"Unsupported encoding {encoding!r}. Supported: 'utf-8', 'base64'.",
+            )
+        if not isinstance(artifact_id, str) or not artifact_id.strip():
+            return self._err("get_evidence", GatewayErrorCode.INVALID_INPUT, "artifact_id must be a non-empty string.")
+        if any(tok in artifact_id for tok in _UNSAFE_ARTIFACT_CHARS):
+            return self._err(
+                "get_evidence",
+                GatewayErrorCode.PATH_TRAVERSAL_REJECTED,
+                f"Rejected unsafe artifact_id containing path traversal or separator characters: {artifact_id!r}",
+            )
+
+        try:
+            rid = UUID(run_id)
+        except ValueError:
+            return self._err("get_evidence", GatewayErrorCode.INVALID_INPUT, f"Invalid UUID: {run_id!r}")
+
+        artifacts: Dict[str, Path] = {}
+        base_dir: Optional[Path] = None
+
+        if run_kind == "verification":
+            try:
+                vrun = self.verification_service.get_run(rid)
+            except ValueError as exc:
+                return self._err("get_evidence", GatewayErrorCode.NOT_FOUND, str(exc))
+            if vrun.qualification_run_id is None:
+                return self._err("get_evidence", GatewayErrorCode.EVIDENCE_NOT_FOUND, "No qualification evidence recorded for this verification run.")
+            rid = vrun.qualification_run_id
+            run_kind = "qualification"
+        elif run_kind == "retest":
+            try:
+                rrun = self.verification_service.get_retest_run(rid)
+            except ValueError as exc:
+                return self._err("get_evidence", GatewayErrorCode.NOT_FOUND, str(exc))
+            if rrun.qualification_run_id is None:
+                return self._err("get_evidence", GatewayErrorCode.EVIDENCE_NOT_FOUND, "No qualification evidence recorded for this retest run.")
+            rid = rrun.qualification_run_id
+            run_kind = "qualification"
+
+        if run_kind == "qualification":
+            try:
+                qrun = self.qualification_service.get_run(rid)
+            except ValueError as exc:
+                return self._err("get_evidence", GatewayErrorCode.NOT_FOUND, str(exc))
+            if not qrun.evidence_dir:
+                return self._err("get_evidence", GatewayErrorCode.EVIDENCE_NOT_FOUND, "Qualification run has no evidence_dir.")
+            base_dir = Path(qrun.evidence_dir)
+            receipt_p = base_dir / "qualification_receipt.json"
+            if receipt_p.is_file():
+                artifacts["receipt"] = receipt_p
+            for r in qrun.results:
+                if (r.details or {}).get("cases_file"):
+                    artifacts[f"cases:{r.requirement_id}"] = Path(r.details["cases_file"])
+                if r.stdout_path:
+                    artifacts[f"stdout:{r.requirement_id}"] = Path(r.stdout_path)
+                if r.stderr_path:
+                    artifacts[f"stderr:{r.requirement_id}"] = Path(r.stderr_path)
+                if r.ulvo_meta_path:
+                    artifacts[f"ulvo_meta:{r.requirement_id}"] = Path(r.ulvo_meta_path)
+        elif run_kind == "l4":
+            try:
+                trun = self.testing_service.get_run(rid)
+            except ValueError as exc:
+                return self._err("get_evidence", GatewayErrorCode.NOT_FOUND, str(exc))
+            if not trun.evidence_dir:
+                return self._err("get_evidence", GatewayErrorCode.EVIDENCE_NOT_FOUND, "L4 run has no evidence_dir.")
+            base_dir = Path(trun.evidence_dir)
+            if trun.stdout_path:
+                artifacts["l4_stdout"] = Path(trun.stdout_path)
+            if trun.stderr_path:
+                artifacts["l4_stderr"] = Path(trun.stderr_path)
+            if trun.junit_xml_path:
+                artifacts["l4_junit"] = Path(trun.junit_xml_path)
+        else:
+            return self._err("get_evidence", GatewayErrorCode.INVALID_INPUT, f"Unsupported run_kind: {run_kind!r}")
+
+        assert base_dir is not None
+        safe_artifacts = {
+            aid: p for aid, p in artifacts.items() if p.is_file() and _is_within_dir(p, base_dir)
+        }
+
+        if artifact_id == "list":
+            avail = []
+            for aid, p in sorted(safe_artifacts.items()):
+                try:
+                    sz = p.stat().st_size
+                except OSError:
+                    continue
+                avail.append({"artifact_id": aid, "size_bytes": sz})
+            return self._ok(
+                "get_evidence",
+                {
+                    "run_id": str(rid),
+                    "run_kind": run_kind,
+                    "available_artifacts": avail,
+                },
+                run_id=str(rid),
+            )
+
+        if artifact_id not in safe_artifacts:
+            return self._err(
+                "get_evidence",
+                GatewayErrorCode.EVIDENCE_NOT_FOUND,
+                f"Artifact {artifact_id!r} not found for {run_kind} run {rid}. Use artifact_id='list' to enumerate.",
+                run_id=str(rid),
+            )
+
+        target_path = safe_artifacts[artifact_id]
+        try:
+            total_bytes = target_path.stat().st_size
+            with open(target_path, "rb") as fh:
+                if offset > 0:
+                    fh.seek(offset)
+                chunk = fh.read(max_bytes)
+        except FileNotFoundError:
+            return self._err(
+                "get_evidence",
+                GatewayErrorCode.EVIDENCE_NOT_FOUND,
+                f"Artifact file disappeared before read: {artifact_id!r}",
+                run_id=str(rid),
+            )
+        except OSError as exc:
+            return self._err(
+                "get_evidence",
+                GatewayErrorCode.INTERNAL_ERROR,
+                f"Failed to read artifact {artifact_id!r}: {exc}",
+                run_id=str(rid),
+            )
+
+        truncated = (offset + len(chunk)) < total_bytes
+        next_offset = (offset + len(chunk)) if truncated else None
+        chunk_sha = hashlib.sha256(chunk).hexdigest()
+        decoded_preview = chunk.decode("utf-8", errors="replace")
+
+        payload: Dict[str, Any] = {
+            "run_id": str(rid),
+            "run_kind": run_kind,
+            "artifact_id": artifact_id,
+            "encoding": encoding,
+            "offset": offset,
+            "bytes_returned": len(chunk),
+            "total_bytes": total_bytes,
+            "truncated": truncated,
+            "next_offset": next_offset,
+            "chunk_sha256": chunk_sha,
+        }
+        if encoding == "base64":
+            payload["lossless"] = True
+            payload["content_base64"] = base64.b64encode(chunk).decode("ascii")
+            payload["text_preview"] = decoded_preview
+            hint = f"Pass offset={next_offset} with encoding='base64' to reconstruct remaining raw bytes." if truncated else None
+        else:
+            has_replacement = "\ufffd" in decoded_preview
+            payload["lossless"] = False
+            payload["content"] = decoded_preview
+            payload["boundary_warning"] = has_replacement
+            if has_replacement:
+                hint = (
+                    "Multibyte UTF-8 sequence split across chunk boundary or non-UTF-8 bytes present; "
+                    "use encoding='base64' for lossless raw-byte reconstruction."
+                )
+            elif truncated:
+                hint = f"Pass offset={next_offset} to continue reading."
+            else:
+                hint = None
+
+        return self._ok(
+            "get_evidence",
+            payload,
+            run_id=str(rid),
+            omitted_fields=["remaining_bytes"] if truncated else [],
+            retrieval_hint=hint,
+        )
+
+    # ------------------------------------------------------------------
+    # 8. Historical Run Comparison (Qualification / Consolidated / L4)
+    # ------------------------------------------------------------------
+
+    def compare_runs(
+        self,
+        baseline_run_id: str,
+        candidate_run_id: str,
+        run_kind: str = "verification",
+        detail: DetailLevel = DetailLevel.COMPACT,
+    ) -> GatewayResponse:
+        try:
+            bid = UUID(baseline_run_id)
+            cid = UUID(candidate_run_id)
+        except ValueError as exc:
+            return self._err("compare_runs", GatewayErrorCode.INVALID_INPUT, f"Invalid UUID: {exc}")
+
+        if run_kind == "verification":
+            try:
+                comp = self.comparison_service.compare_consolidated_runs(bid, cid)
+            except ValueError as exc:
+                return self._err("compare_runs", GatewayErrorCode.NOT_FOUND, str(exc))
+            if detail == DetailLevel.FULL:
+                return self._ok("compare_runs", comp.model_dump(mode="json"), detail_level=detail)
+            compact = {
+                "baseline_run_id": str(comp.baseline_run_id),
+                "candidate_run_id": str(comp.candidate_run_id),
+                "comparability": comp.comparability.value,
+                "overall_verdict_transition": comp.overall_verdict_transition,
+                "qualification_verdict_transition": comp.qualification_verdict_transition,
+                "l4_verdict_transition": comp.l4_verdict_transition,
+                "newly_failed_requirements": comp.newly_failed_requirements,
+                "repaired_requirements": comp.repaired_requirements,
+                "newly_failed_l4_tests": comp.newly_failed_l4_tests,
+                "repaired_l4_tests": comp.repaired_l4_tests,
+                "blocked_or_incomparable_items": comp.blocked_or_incomparable_items,
+                "finding_categories": sorted({f.category.value for f in comp.findings}),
+            }
+            if detail == DetailLevel.STANDARD:
+                compact["findings"] = [f.model_dump(mode="json") for f in comp.findings]
+                compact["changed_selected_suites"] = comp.changed_selected_suites
+                compact["policy_changed"] = comp.policy_changed
+                omitted = ["qualification_comparison.requirement_diffs", "l4_comparisons"]
+            else:
+                omitted = ["findings", "qualification_comparison.requirement_diffs", "l4_comparisons"]
+            return self._ok(
+                "compare_runs",
+                compact,
+                detail_level=detail,
+                omitted_fields=omitted,
+                retrieval_hint="Use detail=full for per-requirement transitions, messages, and full provenance findings.",
+            )
+
+        if run_kind == "qualification":
+            try:
+                qcomp = self.comparison_service.compare_qualification_runs(bid, cid)
+            except ValueError as exc:
+                return self._err("compare_runs", GatewayErrorCode.NOT_FOUND, str(exc))
+            if detail == DetailLevel.FULL:
+                return self._ok("compare_runs", qcomp.model_dump(mode="json"), detail_level=detail)
+            compact = {
+                "baseline_run_id": str(qcomp.baseline_run_id),
+                "candidate_run_id": str(qcomp.candidate_run_id),
+                "comparability": qcomp.comparability.value,
+                "verdict_transition": f"{qcomp.baseline_verdict}->{qcomp.candidate_verdict}",
+                "newly_failed": qcomp.newly_failed,
+                "repaired": qcomp.repaired,
+                "unchanged_failure": qcomp.unchanged_failure,
+                "blocked_or_unsupported": qcomp.blocked_or_unsupported,
+                "execution_errors": qcomp.execution_errors,
+                "incomparable_requirement_ids": qcomp.incomparable_requirement_ids,
+                "finding_categories": sorted({f.category.value for f in qcomp.findings}),
+            }
+            if detail == DetailLevel.STANDARD:
+                compact["findings"] = [f.model_dump(mode="json") for f in qcomp.findings]
+            return self._ok(
+                "compare_runs",
+                compact,
+                detail_level=detail,
+                omitted_fields=["requirement_diffs"] + (["findings"] if detail == DetailLevel.COMPACT else []),
+                retrieval_hint="Use detail=full for complete per-requirement diffs and messages.",
+            )
+
+        if run_kind == "l4":
+            try:
+                l4comp = self.testing_service.compare_runs(bid, cid)
+            except ValueError as exc:
+                return self._err("compare_runs", GatewayErrorCode.NOT_FOUND, str(exc))
+            return self._ok("compare_runs", l4comp.model_dump(mode="json"), detail_level=detail)
+
+        return self._err("compare_runs", GatewayErrorCode.INVALID_INPUT, f"Unsupported run_kind: {run_kind!r}")
+
+    # ------------------------------------------------------------------
+    # 9. Targeted Retest Planning, Execution & Verification Status
+    # ------------------------------------------------------------------
+
+    def _format_retest_run(
+        self, operation: str, rrun: Any, detail: DetailLevel
+    ) -> GatewayResponse:
+        if rrun.partial_verdict == PartialVerificationVerdict.TARGETED_PASSED_FULL_VERIFICATION_REQUIRED:
+            next_hint = (
+                "Targeted retest passed for selected scope only; full verification "
+                "(resolve_verification_plan -> execute_approved_plan) is still required for product acceptance."
+            )
+        elif rrun.partial_verdict == PartialVerificationVerdict.TARGETED_FAILED:
+            next_hint = f"Inspect failures via get_failures(run_id='{rrun.id}', run_kind='retest')."
+        else:
+            next_hint = "Inspect blocking issues or errors before re-running."
+
+        if detail == DetailLevel.FULL:
+            payload = rrun.model_dump(mode="json")
+            payload["next_action_hint"] = next_hint
+            omitted: List[str] = []
+        else:
+            payload = {
+                "run_id": str(rrun.id),
+                "retest_plan_id": rrun.retest_plan_id,
+                "source_verification_run_id": str(rrun.source_verification_run_id) if rrun.source_verification_run_id else None,
+                "partial_verdict": rrun.partial_verdict.value,
+                "full_verification_required": rrun.full_verification_required,
+                "tested_requirement_ids": rrun.tested_requirement_ids,
+                "prerequisite_closure_ids": rrun.prerequisite_closure_ids,
+                "untested_requirement_ids": rrun.untested_requirement_ids,
+                "selected_suite_ids": rrun.selected_suite_ids,
+                "qualification_run_id": str(rrun.qualification_run_id) if rrun.qualification_run_id else None,
+                "l4_run_ids": rrun.l4_run_ids,
+                "notes": rrun.notes,
+                "next_action_hint": next_hint,
+            }
+            omitted = ["source_identity", "evidence_refs"]
+        return self._ok(
+            operation,
+            payload,
+            plan_id=rrun.retest_plan_id,
+            run_id=str(rrun.id),
+            detail_level=detail,
+            omitted_fields=omitted,
+            retrieval_hint=next_hint,
+        )
+
+    def resolve_retest_plan(
+        self,
+        project_id: str,
+        source_run_id: Optional[str] = None,
+        requirement_ids: Optional[List[str]] = None,
+        suite_ids: Optional[List[str]] = None,
+        failed_only: bool = True,
+        policy: VerificationPolicy = VerificationPolicy.QUALIFICATION_FIRST,
+        seed: int = DEFAULT_SEED,
+        detail: DetailLevel = DetailLevel.COMPACT,
+    ) -> GatewayResponse:
+        try:
+            pid = UUID(project_id)
+            src_uuid = UUID(source_run_id) if source_run_id else None
+            s_uuids = [UUID(s) for s in suite_ids] if suite_ids is not None else None
+            rplan = self.verification_service.resolve_retest_plan(
+                pid,
+                source_run_id=src_uuid,
+                requirement_ids=requirement_ids,
+                suite_ids=s_uuids,
+                failed_only=failed_only,
+                policy=policy,
+                seed=seed,
+            )
+        except Exception as exc:
+            code = GatewayErrorCode.NOT_FOUND if isinstance(exc, (ProjectNotFoundError, ValueError)) else GatewayErrorCode.INVALID_INPUT
+            return self._err("resolve_retest_plan", code, str(exc))
+
+        if detail == DetailLevel.FULL:
+            res = rplan.model_dump(mode="json")
+            omitted: List[str] = []
+        else:
+            res = {
+                "retest_plan_id": rplan.retest_plan_id,
+                "project_id": str(rplan.project_id),
+                "source_verification_run_id": str(rplan.source_verification_run_id) if rplan.source_verification_run_id else None,
+                "requested_requirement_ids": rplan.requested_requirement_ids,
+                "prerequisite_closure_ids": rplan.prerequisite_closure_ids,
+                "effective_requirement_ids": rplan.effective_requirement_ids,
+                "untested_requirement_ids": rplan.untested_requirement_ids,
+                "selected_suite_ids": [str(s.suite_id) for s in rplan.selected_suites],
+                "ready_for_approval": len(rplan.blocking_issues) == 0,
+                "blocking_issues": rplan.blocking_issues,
+                "full_verification_still_required": True,
+                "execution_scope": rplan.execution_scope,
+            }
+            omitted = ["classification_summary", "binding_summary", "selected_suites"]
+        return self._ok(
+            "resolve_retest_plan",
+            res,
+            plan_id=rplan.retest_plan_id,
+            detail_level=detail,
+            omitted_fields=omitted,
+            retrieval_hint="Approve and pass retest_plan_id to execute_retest; note full verification remains required.",
+        )
+
+    def execute_retest(
+        self,
+        project_id: str,
+        retest_plan_id: Optional[str],
+        approved: bool = False,
+        source_run_id: Optional[str] = None,
+        requirement_ids: Optional[List[str]] = None,
+        suite_ids: Optional[List[str]] = None,
+        failed_only: bool = True,
+        policy: VerificationPolicy = VerificationPolicy.QUALIFICATION_FIRST,
+        timeout_seconds: float = 30.0,
+        seed: int = DEFAULT_SEED,
+        detail: DetailLevel = DetailLevel.COMPACT,
+    ) -> GatewayResponse:
+        if not approved:
+            return self._err(
+                "execute_retest",
+                GatewayErrorCode.APPROVAL_REQUIRED,
+                "Retest execution refused: explicit approved=true and exact retest_plan_id are required.",
+                plan_id=retest_plan_id,
+            )
+        if not retest_plan_id:
+            return self._err(
+                "execute_retest",
+                GatewayErrorCode.APPROVAL_REQUIRED,
+                "Retest execution refused: missing required retest_plan_id.",
+            )
+        try:
+            pid = UUID(project_id)
+            src_uuid = UUID(source_run_id) if source_run_id else None
+            s_uuids = [UUID(s) for s in suite_ids] if suite_ids is not None else None
+            rplan = self.verification_service.resolve_retest_plan(
+                pid,
+                source_run_id=src_uuid,
+                requirement_ids=requirement_ids,
+                suite_ids=s_uuids,
+                failed_only=failed_only,
+                policy=policy,
+                seed=seed,
+            )
+        except Exception as exc:
+            return self._err("execute_retest", GatewayErrorCode.NOT_FOUND, str(exc))
+
+        if retest_plan_id != rplan.retest_plan_id:
+            return self._err(
+                "execute_retest",
+                GatewayErrorCode.PLAN_MISMATCH,
+                (
+                    f"Retest plan mismatch: supplied retest_plan_id={retest_plan_id!r} does not match "
+                    f"current retest_plan_id={rplan.retest_plan_id!r}."
+                ),
+                plan_id=rplan.retest_plan_id,
+            )
+
+        rrun = self.verification_service.execute_retest(
+            pid,
+            approved=True,
+            expected_retest_plan_id=retest_plan_id,
+            source_run_id=src_uuid,
+            requirement_ids=requirement_ids,
+            suite_ids=s_uuids,
+            failed_only=failed_only,
+            policy=policy,
+            timeout_seconds=timeout_seconds,
+            seed=seed,
+        )
+        return self._format_retest_run("execute_retest", rrun, detail)
+
+    def get_verification_status(self, project_id: str) -> GatewayResponse:
+        try:
+            pid = UUID(project_id)
+            proj = self.project_service.get_by_id(pid)
+        except (ValueError, ProjectNotFoundError) as exc:
+            return self._err("get_verification_status", GatewayErrorCode.NOT_FOUND, str(exc))
+
+        current_src = capture_source_identity(proj.path.resolve())
+        full_runs = self.verification_service.list_runs(project_id=pid)
+        retest_runs = self.verification_service.list_retest_runs(project_id=pid)
+
+        latest_full = full_runs[0] if full_runs else None
+        latest_retest = retest_runs[0] if retest_runs else None
+
+        retest_newer_than_full = (
+            latest_retest is not None
+            and (latest_full is None or latest_retest.started_at > latest_full.started_at)
+        )
+        full_matches_current_src = (
+            latest_full is not None and latest_full.source_identity == current_src
+        )
+        product_accepted = (
+            latest_full is not None
+            and latest_full.overall_verdict == OverallVerificationVerdict.ACCEPTED
+            and full_matches_current_src
+            and not retest_newer_than_full
+        )
+        full_verification_required = not product_accepted
+
+        if latest_full is None:
+            next_hint = "No full verification run recorded. Run resolve_verification_plan -> execute_approved_plan."
+        elif retest_newer_than_full:
+            if latest_retest and latest_retest.partial_verdict == PartialVerificationVerdict.TARGETED_PASSED_FULL_VERIFICATION_REQUIRED:
+                next_hint = (
+                    "Latest activity is a passing targeted retest (partial scope only). "
+                    "Run full verification (resolve_verification_plan -> execute_approved_plan) to verify full acceptance."
+                )
+            else:
+                next_hint = (
+                    f"Latest targeted retest did not pass ({latest_retest.partial_verdict.value if latest_retest else 'unknown'}). "
+                    "Inspect failures via get_failures(run_kind='retest') before retesting."
+                )
+        elif latest_full.overall_verdict != OverallVerificationVerdict.ACCEPTED:
+            next_hint = (
+                f"Latest full verification ended with '{latest_full.overall_verdict.value}'. "
+                f"Inspect failures via get_failures(run_id='{latest_full.id}') and resolve a targeted retest after repair."
+            )
+        elif not full_matches_current_src:
+            next_hint = (
+                "Current source state differs from latest accepted full verification. "
+                "Re-run full verification before accepting current source."
+            )
+        else:
+            next_hint = "Latest full verification is ACCEPTED and matches current source identity."
+
+        return self._ok(
+            "get_verification_status",
+            {
+                "project_id": str(proj.id),
+                "project_name": proj.name,
+                "product_accepted": product_accepted,
+                "full_verification_required": full_verification_required,
+                "current_source_identity": current_src,
+                "latest_full_verification": (
+                    {
+                        "run_id": str(latest_full.id),
+                        "overall_verdict": latest_full.overall_verdict.value,
+                        "qualification_verdict": latest_full.qualification_verdict.value,
+                        "l4_verdict": latest_full.l4_verdict.value,
+                        "started_at": latest_full.started_at.isoformat(),
+                        "matches_current_source": full_matches_current_src,
+                    }
+                    if latest_full
+                    else None
+                ),
+                "latest_targeted_retest": (
+                    {
+                        "run_id": str(latest_retest.id),
+                        "partial_verdict": latest_retest.partial_verdict.value,
+                        "tested_count": len(latest_retest.tested_requirement_ids),
+                        "untested_count": len(latest_retest.untested_requirement_ids),
+                        "started_at": latest_retest.started_at.isoformat(),
+                    }
+                    if latest_retest
+                    else None
+                ),
+                "full_run_count": len(full_runs),
+                "retest_run_count": len(retest_runs),
+                "next_action_hint": next_hint,
+            },
+            retrieval_hint=next_hint,
+        )

@@ -1,7 +1,7 @@
 """Centralized testing service: definitions, project suites, ULVO runs, and run comparisons."""
 
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from uuid import UUID
 
 from ..execution.ulvo_pytest_adapter import UlvoPytestAdapter
@@ -112,10 +112,28 @@ class TestingService:
 
     # --- Execution & Run History ---
 
-    def execute_suite(self, suite_id: UUID) -> TestRun:
+    def execute_suite(
+        self,
+        suite_id: UUID,
+        expected_snapshot: Optional[Dict[str, Any]] = None,
+    ) -> TestRun:
         suite = self.get_suite(suite_id)
         project = self.project_service.get_by_id(suite.project_id)
         defn = self.get_definition(suite.definition_id)
+
+        if expected_snapshot is not None:
+            if (
+                suite.target_path != expected_snapshot.get("target_path")
+                or not suite.approved
+                or suite.approved != expected_snapshot.get("approved")
+                or str(suite.definition_id) != str(expected_snapshot.get("definition_id"))
+                or defn.adapter != expected_snapshot.get("adapter")
+                or defn.version != expected_snapshot.get("definition_version")
+            ):
+                raise ValueError(
+                    f"TOCTOU approval mismatch: suite '{suite.name}' ({suite.id}) "
+                    "or its test definition changed after plan approval."
+                )
 
         adapter = UlvoPytestAdapter(evidence_root=self.evidence_root)
         run = adapter.execute(project_root=project.path, suite=suite, definition=defn)

@@ -91,6 +91,8 @@ def main() -> int:
     optimizer = req.get("optimizer")
     steps = req.get("steps")
     frozen_parameters = req.get("frozen_parameters") or []
+    db_operations = req.get("operations")
+    scratch_db_path = req.get("scratch_db_path")
 
     mod_name = str(op_spec.get("module", ""))
     callable_path = str(op_spec.get("callable", ""))
@@ -227,6 +229,11 @@ def main() -> int:
                 "steps": steps,
                 "frozen_parameters": frozen_parameters,
             }
+        elif operation == "db_session":
+            call_kwargs = {
+                "operations": db_operations,
+                "scratch_db_path": scratch_db_path,
+            }
         else:
             call_kwargs = dict(inputs)
             if model is not None:
@@ -240,6 +247,8 @@ def main() -> int:
             call_args = (expression, inputs, wrt)
         elif operation == "train":
             call_args = (model, dataset, loss, optimizer, steps, frozen_parameters)
+        elif operation == "db_session":
+            call_args = (db_operations, scratch_db_path)
         else:
             return emit(
                 {
@@ -362,6 +371,34 @@ def main() -> int:
                 }
             )
         return emit({"status": "ok", **train_out})
+
+    if operation == "db_session":
+        if not isinstance(result, dict) or not isinstance(result.get("results"), list):
+            return emit(
+                {
+                    "status": "bridge_error",
+                    "error": {
+                        "code": "unsupported_return_type",
+                        "message": (
+                            "Target db_session callable must return a dict with a 'results' list; "
+                            f"got {type(result).__name__}."
+                        ),
+                    },
+                }
+            )
+        try:
+            json.dumps(result["results"])
+        except (TypeError, ValueError) as exc:
+            return emit(
+                {
+                    "status": "bridge_error",
+                    "error": {
+                        "code": "unsupported_return_type",
+                        "message": f"Target returned non-JSON-serializable db_session results: {exc}",
+                    },
+                }
+            )
+        return emit({"status": "ok", "results": result["results"]})
 
     converted = _to_json_tensor(result)
     try:

@@ -6,8 +6,10 @@ from uuid import UUID
 
 from ..catalog.loader import CentralCatalog, load_default_catalog
 from ..catalog.resolver import resolve_qualification_plan
-from ..execution.dl_numerical_reference import DEFAULT_SEED
+from ..execution.constants import DEFAULT_SEED
+from ..execution.qualification_evaluator import aggregate_qualification_verdict
 from ..execution.ulvo_cli_adapter import UlvoCliQualificationAdapter
+from ..execution.ulvo_db_relational_adapter import UlvoDbRelationalAdapter
 from ..execution.ulvo_dl_numerical_adapter import UlvoStructuredNumericalAdapter
 from ..models.qualification import (
     ProductClassification,
@@ -117,29 +119,187 @@ class QualificationService:
             self.catalog, classification, project_root=project.path, seed=seed
         )
 
-        adapter_types = {r.adapter_type for r in plan.applicable_requirements}
-        if "ulvo_dl_numerical" in adapter_types:
-            adapter: Any = UlvoStructuredNumericalAdapter(
+        # Explicit static adapter dispatch (supports single-domain and multi-domain plans)
+        adapter_factories = {
+            "ulvo_cli": lambda: UlvoCliQualificationAdapter(
+                evidence_root=self.evidence_root,
+                ulvo_bin=self.ulvo_bin,
+                timeout_seconds=timeout_seconds,
+            ),
+            "ulvo_dl_numerical": lambda: UlvoStructuredNumericalAdapter(
                 evidence_root=self.evidence_root,
                 ulvo_bin=self.ulvo_bin,
                 timeout_seconds=timeout_seconds,
                 seed=seed,
-            )
-        else:
-            adapter = UlvoCliQualificationAdapter(
+            ),
+            "ulvo_db_relational": lambda: UlvoDbRelationalAdapter(
                 evidence_root=self.evidence_root,
                 ulvo_bin=self.ulvo_bin,
                 timeout_seconds=timeout_seconds,
-            )
-        qrun = adapter.execute_plan(
-            project_root=project.path,
-            classification=classification,
-            plan=plan,
-            approved=approved,
-            expected_plan_id=expected_plan_id,
-            project_name=project.name,
+                seed=seed,
+            ),
+        }
+        domain_adapters = sorted(
+            {r.adapter_type for r in plan.applicable_requirements if r.adapter_type != "ulvo_runtime"}
         )
-        return self.run_repo.create(qrun)
+        known_domain_adapters = [a for a in domain_adapters if a in adapter_factories]
+
+        if len(known_domain_adapters) <= 1:
+            primary_key = known_domain_adapters[0] if known_domain_adapters else "ulvo_cli"
+            adapter: Any = adapter_factories[primary_key]()
+            qrun = adapter.execute_plan(
+                project_root=project.path,
+                classification=classification,
+                plan=plan,
+                approved=approved,
+                expected_plan_id=expected_plan_id,
+                project_name=project.name,
+            )
+            return self.run_repo.create(qrun)
+
+        # Multi-domain plan spanning 2+ adapters: execute each adapter on its slice
+        # while preserving the exact approved plan_id, then merge observations & verdicts.
+        merged_obs = []
+        merged_results = []
+        primary_run: Optional[QualificationRun] = None
+        seen_runtime = False
+        for idx, adapter_key in enumerate(known_domain_adapters):
+            sub_reqs = [
+                r
+                for r in plan.applicable_requirements
+                if r.adapter_type == adapter_key
+                or (r.adapter_type == "ulvo_runtime" and not seen_runtime)
+                or (idx == 0 and r.adapter_type not in adapter_factories and r.adapter_type != "ulvo_runtime")
+            ]
+            if any(r.adapter_type == "ulvo_runtime" for r in sub_reqs):
+                seen_runtime = True
+            sub_plan = plan.model_copy(update={"applicable_requirements": sub_reqs})
+            sub_run = adapter_factories[adapter_key]().execute_plan(
+                project_root=project.path,
+                classification=classification,
+                plan=sub_plan,
+                approved=approved,
+                expected_plan_id=expected_plan_id,
+                project_name=project.name,
+            )
+            if primary_run is None:
+                primary_run = sub_run
+            merged_obs.extend(sub_run.observations)
+            merged_results.extend(sub_run.results)
+
+        assert primary_run is not None
+        merged_verdict = aggregate_qualification_verdict(merged_results, plan.conflicts)
+        combined = primary_run.model_copy(
+            update={
+                "verdict": merged_verdict,
+                "observations": merged_obs,
+                "results": merged_results,
+            }
+        )
+        return self.run_repo.create(combined)
+
+    def execute_targeted_subset(
+        self,
+        project_id: UUID,
+        effective_requirement_ids: List[str],
+        approved: bool = False,
+        timeout_seconds: float = 30.0,
+        seed: int = DEFAULT_SEED,
+    ) -> QualificationRun:
+        """Execute a targeted subset of requirements (with mandatory prerequisites already closed).
+
+        Always records `run_kind='targeted_retest'` and never claims full product qualification.
+        """
+        project = self.project_service.get_by_id(project_id)
+        classification = self.get_classification(project_id)
+        full_plan = resolve_qualification_plan(
+            self.catalog, classification, project_root=project.path, seed=seed
+        )
+        eff_set = set(effective_requirement_ids)
+        subset_reqs = [r for r in full_plan.applicable_requirements if r.requirement_id in eff_set]
+        sub_plan = full_plan.model_copy(update={"applicable_requirements": subset_reqs})
+
+        adapter_factories = {
+            "ulvo_cli": lambda: UlvoCliQualificationAdapter(
+                evidence_root=self.evidence_root,
+                ulvo_bin=self.ulvo_bin,
+                timeout_seconds=timeout_seconds,
+            ),
+            "ulvo_dl_numerical": lambda: UlvoStructuredNumericalAdapter(
+                evidence_root=self.evidence_root,
+                ulvo_bin=self.ulvo_bin,
+                timeout_seconds=timeout_seconds,
+                seed=seed,
+            ),
+            "ulvo_db_relational": lambda: UlvoDbRelationalAdapter(
+                evidence_root=self.evidence_root,
+                ulvo_bin=self.ulvo_bin,
+                timeout_seconds=timeout_seconds,
+                seed=seed,
+            ),
+        }
+        domain_adapters = sorted(
+            {r.adapter_type for r in subset_reqs if r.adapter_type != "ulvo_runtime"}
+        )
+        known_domain_adapters = [a for a in domain_adapters if a in adapter_factories]
+
+        if len(known_domain_adapters) <= 1:
+            primary_key = known_domain_adapters[0] if known_domain_adapters else "ulvo_cli"
+            qrun = adapter_factories[primary_key]().execute_plan(
+                project_root=project.path,
+                classification=classification,
+                plan=sub_plan,
+                approved=approved,
+                expected_plan_id=sub_plan.plan_id,
+                project_name=project.name,
+            )
+        else:
+            merged_obs = []
+            merged_results = []
+            primary_run: Optional[QualificationRun] = None
+            seen_runtime = False
+            for idx, adapter_key in enumerate(known_domain_adapters):
+                slice_reqs = [
+                    r
+                    for r in subset_reqs
+                    if r.adapter_type == adapter_key
+                    or (r.adapter_type == "ulvo_runtime" and not seen_runtime)
+                    or (idx == 0 and r.adapter_type not in adapter_factories and r.adapter_type != "ulvo_runtime")
+                ]
+                if any(r.adapter_type == "ulvo_runtime" for r in slice_reqs):
+                    seen_runtime = True
+                slice_plan = sub_plan.model_copy(update={"applicable_requirements": slice_reqs})
+                srun = adapter_factories[adapter_key]().execute_plan(
+                    project_root=project.path,
+                    classification=classification,
+                    plan=slice_plan,
+                    approved=approved,
+                    expected_plan_id=slice_plan.plan_id,
+                    project_name=project.name,
+                )
+                if primary_run is None:
+                    primary_run = srun
+                merged_obs.extend(srun.observations)
+                merged_results.extend(srun.results)
+            assert primary_run is not None
+            qrun = primary_run.model_copy(
+                update={
+                    "verdict": aggregate_qualification_verdict(merged_results, sub_plan.conflicts),
+                    "observations": merged_obs,
+                    "results": merged_results,
+                }
+            )
+
+        tagged = qrun.model_copy(
+            update={
+                "run_kind": "targeted_retest",
+                "notes": (
+                    (qrun.notes + " | " if qrun.notes else "")
+                    + "PARTIAL TARGETED RETEST — NOT A FULL QUALIFICATION. Full verification is still required."
+                ),
+            }
+        )
+        return self.run_repo.create(tagged)
 
     # --- Qualification History ---
 

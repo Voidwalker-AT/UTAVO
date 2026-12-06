@@ -1,0 +1,33 @@
+# AGENTS.md — Using UTAVO via the Agent Gateway
+
+UTAVO is a centralized, domain-independent verification orchestrator. Coding agents should interact with UTAVO through the structured `utavo agent` JSON CLI (or `utavo.gateway.AgentGateway` in Python) rather than parsing human text output or scanning the repository.
+
+## Fast Start
+
+1. **Discover capabilities & schemas**:
+   `utavo agent capabilities`
+2. **Locate and inspect a registered project**:
+   `utavo agent find-project --query <name>`
+   `utavo agent inspect-project <project_id> --detail compact`
+3. **Resolve and inspect a consolidated plan**:
+   `utavo agent inspect-plan <project_id>`
+4. **Execute only with explicit approval and exact `consolidated_plan_id`**:
+   `utavo agent execute <project_id> --approve --plan-id <consolidated_plan_id> --detail compact`
+5. **Inspect classified failures (paginated) and bounded evidence**:
+   `utavo agent get-failures <run_id> --offset 0 --limit 25`
+   `utavo agent get-evidence <qual_run_id> --artifact-id list`
+   `utavo agent get-evidence <qual_run_id> --artifact-id <artifact_id> --offset 0 --max-bytes 4096 --encoding utf-8`
+   For lossless raw-byte reconstruction across multibyte UTF-8 chunk boundaries, pass `--encoding base64` and concatenate decoded `content_base64` chunks.
+6. **Targeted retest after repair (partial scope only — never full acceptance)**:
+   `utavo agent retest-plan <project_id> --source-run-id <failed_run_id> --detail compact`
+   `utavo agent retest-execute <project_id> --retest-plan-id <retest_plan_id> --approve --source-run-id <failed_run_id> --detail compact`
+7. **Full verification, historical comparison & status**:
+   Re-run `utavo agent plan` + `utavo agent execute --approve` for full verification, then:
+   `utavo agent compare-runs <baseline_run_id> <candidate_run_id> --run-kind verification --detail compact`
+   `utavo agent status <project_id>`
+
+## Rules
+- Never assume approval; always inspect `consolidated_plan_id` / `retest_plan_id` and `blocking_issues` first.
+- A passing targeted retest returns `targeted_passed_full_verification_required` and never replaces full verification.
+- Use `--detail compact` by default to minimize context usage; escalate to `get-failures`, `compare-runs`, or `get-evidence` only as needed.
+- UTAVO retains independent authority over verification requirements, execution via ULVO, and verdicts. See `docs/architecture/011-agent-gateway-and-integration.md` and `docs/architecture/012-verification-history-and-agent-feedback-loop.md` for full contracts.
