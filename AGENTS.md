@@ -1,6 +1,12 @@
 # AGENTS.md — Using UTAVO via the Agent Gateway
 
-UTAVO is a centralized, domain-independent verification orchestrator. Coding agents should interact with UTAVO through the structured `utavo agent` JSON CLI (or `utavo.gateway.AgentGateway` in Python) rather than parsing human text output or scanning the repository.
+UTAVO is a centralized, domain-independent verification orchestrator. Coding agents should interact with UTAVO through the native local stdio MCP server (`utavo mcp serve`), the structured `utavo agent` JSON CLI, or `utavo.gateway.AgentGateway` in Python rather than parsing human text output or scanning the repository.
+
+## MCP Server (Local Stdio)
+- Read-only + planning mode (default): `utavo mcp serve`
+- Plan-bound execution enabled: `utavo mcp serve --allow-execution`
+- Machine-readable capability manifest: `utavo mcp manifest`
+See `docs/architecture/013-mcp-server-and-interoperability.md` for JSON-RPC 2.0 details and local authority rules.
 
 ## Fast Start
 

@@ -172,9 +172,9 @@ class AgentGateway:
                 "targeted_retest_planning_and_partial_execution",
                 "verification_status_and_deterministic_next_hints",
                 "cli_json_agent_transport",
+                "local_stdio_mcp_server",
             ],
             "unsupported_capabilities": [
-                "mcp_server_transport_not_yet_implemented",
                 "arbitrary_shell_or_python_execution",
                 "unrestricted_filesystem_access",
                 "gpu_cuda_qualification",

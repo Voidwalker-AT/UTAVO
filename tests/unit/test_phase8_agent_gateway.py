@@ -118,7 +118,7 @@ def test_agent_gateway_capabilities_search_and_approval_enforcement(tmp_path: Pa
     assert cap.catalog_hash is not None
     assert len(cap.result["profiles"]) == 6
     assert len(cap.result["operations"]) >= 10
-    assert "mcp_server_transport_not_yet_implemented" in cap.result["unsupported_capabilities"]
+    assert "local_stdio_mcp_server" in cap.result["implemented_capabilities"]
     assert cap.result["approval_requirements"]["execution_requires_exact_consolidated_plan_id"] is True
 
     # 2. Catalog search

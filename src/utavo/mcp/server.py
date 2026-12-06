@@ -1,0 +1,526 @@
+"""Standards-compliant local stdio JSON-RPC 2.0 MCP server over UTAVO Agent Gateway.
+
+Design invariants:
+- Zero parallel testing engine: every tool call dispatches directly to `AgentGateway`.
+- Local stdio only (no public HTTP ports, no arbitrary shell, no unrestricted filesystem access).
+- Local authority boundary: `allow_execution` defaults to False (read-only + planning mode).
+  Even when an MCP client passes `approved=True`, execution is rejected unless the local user
+  explicitly launched the server with `allow_execution=True` (`utavo mcp serve --allow-execution`)
+  AND the exact `consolidated_plan_id` / `retest_plan_id` matches.
+- Strict stdout purity: only newline-delimited JSON-RPC 2.0 frames are written to stdout.
+"""
+
+import json
+import sys
+from typing import Any, Callable, Dict, List, Optional, TextIO
+
+from ..execution.constants import DEFAULT_SEED
+from ..gateway.contracts import DetailLevel, GatewayErrorCode, GatewayResponse
+from ..gateway.service import AgentGateway
+from ..models.verification import VerificationPolicy
+
+MCP_PROTOCOL_VERSION = "2024-11-05"
+SERVER_NAME = "utavo-mcp"
+SERVER_VERSION = "0.1.0"
+
+_EXECUTION_TOOLS = {"execute_approved_plan", "execute_retest"}
+
+
+def _tool_definitions() -> List[Dict[str, Any]]:
+    """Machine-readable MCP tool definitions with JSON Schema input validation."""
+    detail_prop = {"type": "string", "enum": ["compact", "standard", "full"], "default": "compact"}
+    policy_prop = {
+        "type": "string",
+        "enum": ["qualification_first", "diagnostic_continue"],
+        "default": "qualification_first",
+    }
+    return [
+        {
+            "name": "discover_capabilities",
+            "description": "Discover UTAVO protocol versions, operations, profiles, bindings, and approval rules.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "find_project",
+            "description": "Find registered UTAVO projects by name/path substring or exact path.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "path": {"type": "string"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 25},
+                },
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "inspect_project",
+            "description": "Inspect a registered project's classification, suites, and recent runs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"project_id": {"type": "string"}, "detail": detail_prop},
+                "required": ["project_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "search_catalog",
+            "description": "Search central qualification profiles and requirements by domain, category, level, or keyword.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "domain": {"type": "string"},
+                    "category": {"type": "string"},
+                    "level": {"type": "string", "enum": ["L0", "L1", "L2", "L3"]},
+                    "query": {"type": "string"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+                },
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "resolve_verification_plan",
+            "description": "Resolve an approval-bound consolidated verification plan (qualification + L4 suites).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "suite_ids": {"type": "array", "items": {"type": "string"}},
+                    "policy": policy_prop,
+                    "seed": {"type": "integer", "default": DEFAULT_SEED},
+                    "detail": detail_prop,
+                },
+                "required": ["project_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "inspect_plan",
+            "description": "Inspect approval requirements, blocking issues, and exact consolidated_plan_id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "suite_ids": {"type": "array", "items": {"type": "string"}},
+                    "policy": policy_prop,
+                    "seed": {"type": "integer", "default": DEFAULT_SEED},
+                },
+                "required": ["project_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "execute_approved_plan",
+            "description": "Execute an explicitly approved consolidated verification plan (requires local --allow-execution and exact plan_id).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "plan_id": {"type": "string"},
+                    "approved": {"type": "boolean"},
+                    "suite_ids": {"type": "array", "items": {"type": "string"}},
+                    "policy": policy_prop,
+                    "timeout_seconds": {"type": "number", "default": 30.0},
+                    "seed": {"type": "integer", "default": DEFAULT_SEED},
+                    "detail": detail_prop,
+                },
+                "required": ["project_id", "plan_id", "approved"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "get_run",
+            "description": "Retrieve a persisted verification, qualification, L4, or retest run.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_id": {"type": "string"},
+                    "run_kind": {"type": "string", "enum": ["verification", "qualification", "l4", "retest"], "default": "verification"},
+                    "detail": detail_prop,
+                },
+                "required": ["run_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "get_failures",
+            "description": "Deterministically retrieve classified failed/blocked requirements and L4 failures with pagination.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_id": {"type": "string"},
+                    "run_kind": {"type": "string", "enum": ["verification", "qualification", "l4", "retest"], "default": "verification"},
+                    "offset": {"type": "integer", "minimum": 0, "default": 0},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+                },
+                "required": ["run_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "get_evidence",
+            "description": "Retrieve bounded evidence excerpts via seek/read (utf-8 or lossless base64) or list valid artifacts.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_id": {"type": "string"},
+                    "artifact_id": {"type": "string", "default": "list"},
+                    "run_kind": {"type": "string", "enum": ["qualification", "l4", "verification", "retest"], "default": "qualification"},
+                    "offset": {"type": "integer", "minimum": 0, "default": 0},
+                    "max_bytes": {"type": "integer", "minimum": 1, "maximum": 65536, "default": 4096},
+                    "encoding": {"type": "string", "enum": ["utf-8", "base64"], "default": "utf-8"},
+                },
+                "required": ["run_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "compare_runs",
+            "description": "Compare two historical verification, qualification, or L4 runs with explicit comparability semantics.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "baseline_run_id": {"type": "string"},
+                    "candidate_run_id": {"type": "string"},
+                    "run_kind": {"type": "string", "enum": ["verification", "qualification", "l4"], "default": "verification"},
+                    "detail": detail_prop,
+                },
+                "required": ["baseline_run_id", "candidate_run_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "resolve_retest_plan",
+            "description": "Resolve an approval-bound targeted retest plan with mandatory prerequisite closure.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "source_run_id": {"type": "string"},
+                    "requirement_ids": {"type": "array", "items": {"type": "string"}},
+                    "suite_ids": {"type": "array", "items": {"type": "string"}},
+                    "failed_only": {"type": "boolean", "default": True},
+                    "policy": policy_prop,
+                    "seed": {"type": "integer", "default": DEFAULT_SEED},
+                    "detail": detail_prop,
+                },
+                "required": ["project_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "execute_retest",
+            "description": "Execute an approved targeted retest (partial verdict only; requires local --allow-execution and exact retest_plan_id).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "retest_plan_id": {"type": "string"},
+                    "approved": {"type": "boolean"},
+                    "source_run_id": {"type": "string"},
+                    "requirement_ids": {"type": "array", "items": {"type": "string"}},
+                    "suite_ids": {"type": "array", "items": {"type": "string"}},
+                    "failed_only": {"type": "boolean", "default": True},
+                    "policy": policy_prop,
+                    "timeout_seconds": {"type": "number", "default": 30.0},
+                    "seed": {"type": "integer", "default": DEFAULT_SEED},
+                    "detail": detail_prop,
+                },
+                "required": ["project_id", "retest_plan_id", "approved"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "get_verification_status",
+            "description": "Inspect latest full verification vs latest targeted retest and deterministic next-action hint.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"project_id": {"type": "string"}},
+                "required": ["project_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+    ]
+
+
+class UtavoMcpServer:
+    """Local stdio JSON-RPC 2.0 MCP server delegating exclusively to `AgentGateway`."""
+
+    def __init__(self, gateway: AgentGateway, allow_execution: bool = False):
+        self.gateway = gateway
+        self.allow_execution = allow_execution
+        self._tools: Dict[str, Dict[str, Any]] = {t["name"]: t for t in _tool_definitions()}
+
+    def register_extra_tool(
+        self,
+        definition: Dict[str, Any],
+        handler: Callable[[Dict[str, Any]], GatewayResponse],
+        *,
+        is_execution: bool = False,
+    ) -> None:
+        """Allow later milestones (packs, claims, onboarding, reporting) to expose tools cleanly."""
+        name = definition["name"]
+        self._tools[name] = definition
+        self._extra_handlers[name] = (handler, is_execution)
+
+    @property
+    def _extra_handlers(self) -> Dict[str, Any]:
+        if not hasattr(self, "_extra_map"):
+            self._extra_map: Dict[str, Any] = {}
+        return self._extra_map
+
+    def list_tools(self) -> List[Dict[str, Any]]:
+        return list(self._tools.values())
+
+    def capability_manifest(self) -> Dict[str, Any]:
+        return {
+            "server_name": SERVER_NAME,
+            "server_version": SERVER_VERSION,
+            "mcp_protocol_version": MCP_PROTOCOL_VERSION,
+            "transport": "stdio",
+            "allow_execution": self.allow_execution,
+            "tool_count": len(self._tools),
+            "tools": [t["name"] for t in self.list_tools()],
+        }
+
+    def _parse_detail(self, raw: Any) -> DetailLevel:
+        if raw is None:
+            return DetailLevel.COMPACT
+        return DetailLevel(str(raw))
+
+    def _parse_policy(self, raw: Any) -> VerificationPolicy:
+        if raw is None:
+            return VerificationPolicy.QUALIFICATION_FIRST
+        return VerificationPolicy(str(raw))
+
+    def call_tool(self, name: str, arguments: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        args = arguments if isinstance(arguments, dict) else {}
+        if name not in self._tools:
+            resp = self.gateway._err(
+                name, GatewayErrorCode.UNSUPPORTED_OPERATION, f"Unknown MCP tool: {name!r}"
+            )
+            return self._wrap_tool_result(resp)
+
+        # Enforce local authority boundary for mutating/executing tools
+        is_exec = name in _EXECUTION_TOOLS or (
+            name in self._extra_handlers and self._extra_handlers[name][1]
+        )
+        if is_exec and not self.allow_execution:
+            resp = self.gateway._err(
+                name,
+                GatewayErrorCode.APPROVAL_REQUIRED,
+                (
+                    "Local MCP execution is disabled (read-only/planning mode). "
+                    "An MCP client passing approved=true is not independent proof of local authorization. "
+                    "Restart with 'utavo mcp serve --allow-execution' to permit plan-bound execution."
+                ),
+            )
+            return self._wrap_tool_result(resp)
+
+        try:
+            resp = self._dispatch(name, args)
+        except (KeyError, TypeError, ValueError) as exc:
+            resp = self.gateway._err(
+                name, GatewayErrorCode.INVALID_INPUT, f"Invalid tool arguments for {name!r}: {exc}"
+            )
+        except Exception as exc:
+            resp = self.gateway._err(
+                name, GatewayErrorCode.INTERNAL_ERROR, f"Unexpected tool failure in {name!r}: {exc}"
+            )
+        return self._wrap_tool_result(resp)
+
+    def _dispatch(self, name: str, a: Dict[str, Any]) -> GatewayResponse:
+        if name in self._extra_handlers:
+            return self._extra_handlers[name][0](a)
+        gw = self.gateway
+        if name == "discover_capabilities":
+            return gw.discover_capabilities()
+        if name == "find_project":
+            return gw.find_project(query=a.get("query"), path=a.get("path"), limit=int(a.get("limit", 25)))
+        if name == "inspect_project":
+            return gw.inspect_project(str(a["project_id"]), detail=self._parse_detail(a.get("detail")))
+        if name == "search_catalog":
+            return gw.search_catalog(
+                domain=a.get("domain"),
+                category=a.get("category"),
+                level=a.get("level"),
+                query=a.get("query"),
+                limit=int(a.get("limit", 50)),
+            )
+        if name == "resolve_verification_plan":
+            return gw.resolve_verification_plan(
+                str(a["project_id"]),
+                suite_ids=a.get("suite_ids"),
+                policy=self._parse_policy(a.get("policy")),
+                seed=int(a.get("seed", DEFAULT_SEED)),
+                detail=self._parse_detail(a.get("detail")),
+            )
+        if name == "inspect_plan":
+            return gw.inspect_plan(
+                str(a["project_id"]),
+                suite_ids=a.get("suite_ids"),
+                policy=self._parse_policy(a.get("policy")),
+                seed=int(a.get("seed", DEFAULT_SEED)),
+            )
+        if name == "execute_approved_plan":
+            return gw.execute_approved_plan(
+                str(a["project_id"]),
+                plan_id=a.get("plan_id"),
+                approved=bool(a.get("approved", False)),
+                suite_ids=a.get("suite_ids"),
+                policy=self._parse_policy(a.get("policy")),
+                timeout_seconds=float(a.get("timeout_seconds", 30.0)),
+                seed=int(a.get("seed", DEFAULT_SEED)),
+                detail=self._parse_detail(a.get("detail")),
+            )
+        if name == "get_run":
+            return gw.get_run(
+                str(a["run_id"]),
+                run_kind=str(a.get("run_kind", "verification")),
+                detail=self._parse_detail(a.get("detail")),
+            )
+        if name == "get_failures":
+            return gw.get_failures(
+                str(a["run_id"]),
+                run_kind=str(a.get("run_kind", "verification")),
+                offset=int(a.get("offset", 0)),
+                limit=int(a.get("limit", 50)),
+            )
+        if name == "get_evidence":
+            return gw.get_evidence(
+                str(a["run_id"]),
+                artifact_id=str(a.get("artifact_id", "list")),
+                run_kind=str(a.get("run_kind", "qualification")),
+                offset=int(a.get("offset", 0)),
+                max_bytes=int(a.get("max_bytes", 4096)),
+                encoding=str(a.get("encoding", "utf-8")),
+            )
+        if name == "compare_runs":
+            return gw.compare_runs(
+                str(a["baseline_run_id"]),
+                str(a["candidate_run_id"]),
+                run_kind=str(a.get("run_kind", "verification")),
+                detail=self._parse_detail(a.get("detail")),
+            )
+        if name == "resolve_retest_plan":
+            return gw.resolve_retest_plan(
+                str(a["project_id"]),
+                source_run_id=a.get("source_run_id"),
+                requirement_ids=a.get("requirement_ids"),
+                suite_ids=a.get("suite_ids"),
+                failed_only=bool(a.get("failed_only", True)),
+                policy=self._parse_policy(a.get("policy")),
+                seed=int(a.get("seed", DEFAULT_SEED)),
+                detail=self._parse_detail(a.get("detail")),
+            )
+        if name == "execute_retest":
+            return gw.execute_retest(
+                str(a["project_id"]),
+                retest_plan_id=a.get("retest_plan_id"),
+                approved=bool(a.get("approved", False)),
+                source_run_id=a.get("source_run_id"),
+                requirement_ids=a.get("requirement_ids"),
+                suite_ids=a.get("suite_ids"),
+                failed_only=bool(a.get("failed_only", True)),
+                policy=self._parse_policy(a.get("policy")),
+                timeout_seconds=float(a.get("timeout_seconds", 30.0)),
+                seed=int(a.get("seed", DEFAULT_SEED)),
+                detail=self._parse_detail(a.get("detail")),
+            )
+        if name == "get_verification_status":
+            return gw.get_verification_status(str(a["project_id"]))
+        return gw._err(name, GatewayErrorCode.UNSUPPORTED_OPERATION, f"Unhandled tool: {name!r}")
+
+    def _wrap_tool_result(self, resp: GatewayResponse) -> Dict[str, Any]:
+        dumped = resp.model_dump(mode="json")
+        return {
+            "content": [{"type": "text", "text": json.dumps(dumped, separators=(",", ":"))}],
+            "structuredContent": dumped,
+            "isError": not resp.ok,
+        }
+
+    def handle_message(self, raw_line: str) -> Optional[Dict[str, Any]]:
+        """Process one JSON-RPC 2.0 request/notification line; return response dict or None."""
+        try:
+            msg = json.loads(raw_line)
+        except json.JSONDecodeError as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": f"Parse error: {exc}"},
+            }
+        if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or "method" not in msg:
+            return {
+                "jsonrpc": "2.0",
+                "id": msg.get("id") if isinstance(msg, dict) else None,
+                "error": {"code": -32600, "message": "Invalid JSON-RPC 2.0 request."},
+            }
+
+        req_id = msg.get("id")
+        method = msg["method"]
+        params = msg.get("params") or {}
+
+        # Notifications have no 'id' and MUST NOT produce a response
+        if req_id is None:
+            return None
+
+        if method == "initialize":
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {"tools": {"listChanged": False}},
+                    "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+                },
+            }
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+        if method == "tools/list":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": self.list_tools()}}
+        if method == "tools/call":
+            if not isinstance(params, dict) or not isinstance(params.get("name"), str):
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32602, "message": "Invalid params: 'name' string is required."},
+                }
+            res = self.call_tool(params["name"], params.get("arguments"))
+            return {"jsonrpc": "2.0", "id": req_id, "result": res}
+
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32601, "message": f"Method not found: {method!r}"},
+        }
+
+    def serve_stdio(
+        self,
+        stdin: Optional[TextIO] = None,
+        stdout: Optional[TextIO] = None,
+    ) -> None:
+        """Run the newline-delimited JSON-RPC 2.0 stdio loop until EOF."""
+        in_stream = stdin or sys.stdin
+        out_stream = stdout or sys.stdout
+        for line in in_stream:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            response = self.handle_message(stripped)
+            if response is not None:
+                out_stream.write(json.dumps(response, separators=(",", ":")) + "\n")
+                out_stream.flush()
