@@ -100,18 +100,19 @@ def audit_ulvo_environments(ulvo_envs_dir: Path) -> Dict[str, Any]:
 
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Read-only Workspace Governance Audit")
-    parser.add_argument("--root", type=Path, default=Path(r"E:\Workspace"))
-    parser.add_argument("--ulvo-envs", type=Path, default=Path(r"E:\Workspace\Active\ULVO\vault\environments\python"))
+    parser.add_argument("--root", type=Path, default=Path.cwd(), help="Workspace root directory (default: cwd)")
+    parser.add_argument("--ulvo-envs", type=Path, default=None, help="Optional ULVO environments directory to audit")
     parser.add_argument("--max-depth", type=int, default=3)
     args = parser.parse_args(argv)
 
-    result = {
+    result: Dict[str, Any] = {
         "schema_version": "workspace.governance_audit.v1",
         "mode": "read_only",
-        "workspace_root": str(args.root),
+        "workspace_root": str(args.root.resolve()),
         "repositories": scan_repositories(args.root, max_depth=args.max_depth),
-        "ulvo_environments": audit_ulvo_environments(args.ulvo_envs),
     }
+    if args.ulvo_envs is not None:
+        result["ulvo_environments"] = audit_ulvo_environments(args.ulvo_envs)
     print(json.dumps(result, indent=2))
     return 0
 

@@ -205,28 +205,24 @@ def resolve_ulvo_lifecycle(
 ) -> Tuple[UlvoLifecycleMode, str]:
     """Resolve the explicit ULVO environment lifecycle mode and its provenance source.
 
+    No path-based heuristics are used: undeclared projects always default conservatively
+    to PERSISTENT so temporary worktrees or projects under TEMP are never silently deleted.
+
     Precedence:
       1. Explicit caller argument (`explicit_mode`)
-      2. Project-level `.utavo_lifecycle.json` marker (`{"lifecycle_mode": "persistent|reusable|disposable"}`)
-      3. Explicit environment variable (`UTAVO_ULVO_LIFECYCLE`, or legacy `UTAVO_ULVO_KEEP_ENV` / `UTAVO_ULVO_EPHEMERAL`)
-      4. Conservative fallback (`disposable` under OS temp dir, `persistent` elsewhere)
+      2. Explicit environment override (`UTAVO_ULVO_LIFECYCLE`, or legacy `UTAVO_ULVO_KEEP_ENV` / `UTAVO_ULVO_EPHEMERAL`)
+      3. Project-level `.utavo_lifecycle.json` marker (`{"lifecycle_mode": "persistent|reusable|disposable"}`)
+         — malformed or unsupported markers fail safe to PERSISTENT without crashing.
+      4. Conservative default (`PERSISTENT`, `"default_persistent"`)
     """
     if explicit_mode is not None:
         return explicit_mode, "explicit_argument"
 
-    marker = project_root / LIFECYCLE_MARKER_FILENAME
-    if marker.is_file():
-        try:
-            data = json.loads(marker.read_text(encoding="utf-8"))
-            raw_mode = str(data.get("lifecycle_mode", "")).strip().lower()
-            if raw_mode in {m.value for m in UlvoLifecycleMode}:
-                return UlvoLifecycleMode(raw_mode), "project_marker"
-        except (OSError, json.JSONDecodeError, ValueError):
-            pass
-
     env_mode = os.environ.get("UTAVO_ULVO_LIFECYCLE", "").strip().lower()
-    if env_mode in {m.value for m in UlvoLifecycleMode}:
-        return UlvoLifecycleMode(env_mode), "env_override"
+    if env_mode:
+        if env_mode in {m.value for m in UlvoLifecycleMode}:
+            return UlvoLifecycleMode(env_mode), "env_override"
+        return UlvoLifecycleMode.PERSISTENT, "malformed_env_safe_default"
 
     keep_override = os.environ.get("UTAVO_ULVO_KEEP_ENV", "").strip().lower()
     if keep_override in ("1", "true", "yes"):
@@ -235,13 +231,22 @@ def resolve_ulvo_lifecycle(
     if ephem_override in ("1", "true", "yes"):
         return UlvoLifecycleMode.DISPOSABLE, "legacy_env_ephemeral"
 
-    try:
-        resolved = project_root.resolve()
-        tmp_root = Path(tempfile.gettempdir()).resolve()
-        if resolved == tmp_root or tmp_root in resolved.parents:
-            return UlvoLifecycleMode.DISPOSABLE, "conservative_temp_fallback"
-    except OSError:
-        pass
+    marker = project_root / LIFECYCLE_MARKER_FILENAME
+    if marker.is_file():
+        try:
+            data = json.loads(marker.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return UlvoLifecycleMode.PERSISTENT, "malformed_marker_safe_default"
+            raw_val = data.get("lifecycle_mode")
+            if not isinstance(raw_val, str):
+                return UlvoLifecycleMode.PERSISTENT, "malformed_marker_safe_default"
+            raw_mode = raw_val.strip().lower()
+            if raw_mode in {m.value for m in UlvoLifecycleMode}:
+                return UlvoLifecycleMode(raw_mode), "project_marker"
+            return UlvoLifecycleMode.PERSISTENT, "malformed_marker_safe_default"
+        except (OSError, json.JSONDecodeError, ValueError):
+            return UlvoLifecycleMode.PERSISTENT, "malformed_marker_safe_default"
+
     return UlvoLifecycleMode.PERSISTENT, "default_persistent"
 
 

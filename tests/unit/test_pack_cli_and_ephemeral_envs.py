@@ -190,13 +190,14 @@ def test_agent_gateway_pack_paths_and_stale_rejection(tmp_path: Path):
 
 
 def test_ulvo_keep_env_flags_ephemeral_for_temp_and_persistent_for_workspace(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("UTAVO_ULVO_LIFECYCLE", raising=False)
     monkeypatch.delenv("UTAVO_ULVO_KEEP_ENV", raising=False)
     monkeypatch.delenv("UTAVO_ULVO_EPHEMERAL", raising=False)
 
-    # Temp directory paths (like pytest tmp_path) default to ephemeral (no --keep-env)
+    # Undeclared paths (even under TEMP) default conservatively to persistent (no path heuristics)
     tmp_proj = Path(tempfile.gettempdir()) / "utavo_ephemeral_probe_dir"
-    assert ulvo_keep_env_flags(tmp_proj) == []
-    assert ulvo_keep_env_flags(tmp_path) == []
+    assert ulvo_keep_env_flags(tmp_proj) == ["--keep-env"]
+    assert ulvo_keep_env_flags(tmp_path) == ["--keep-env"]
 
     # Persistent workspace project defaults to --keep-env
     ws_proj = Path(__file__).resolve().parents[2]

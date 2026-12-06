@@ -44,11 +44,27 @@ def test_explicit_lifecycle_policy_precedence_over_path_heuristics(tmp_path: Pat
     assert src_arg == "explicit_argument"
     assert ulvo_keep_env_flags(perm_in_temp, explicit_mode=UlvoLifecycleMode.REUSABLE) == ["--keep-env"]
 
-    # 4. Env var overrides conservative fallback
+    # 4. Env var cleanly overrides project marker (so benchmarks and operators control effective lifecycle)
+    monkeypatch.setenv("UTAVO_ULVO_LIFECYCLE", "persistent")
+    mode_ov, src_ov = resolve_ulvo_lifecycle(repo_fixture)
+    assert mode_ov == UlvoLifecycleMode.PERSISTENT
+    assert src_ov == "env_override"
+
+    # 5. Undeclared project under TEMP defaults conservatively to PERSISTENT (zero path heuristics!)
+    monkeypatch.delenv("UTAVO_ULVO_LIFECYCLE", raising=False)
     plain_tmp = Path(tempfile.gettempdir()) / "utavo_plain_temp_dir_test"
-    mode_env, src_env = resolve_ulvo_lifecycle(plain_tmp)
-    assert mode_env == UlvoLifecycleMode.DISPOSABLE
-    assert src_env == "env_override"
+    mode_def, src_def = resolve_ulvo_lifecycle(plain_tmp)
+    assert mode_def == UlvoLifecycleMode.PERSISTENT
+    assert src_def == "default_persistent"
+
+    # 6. Malformed .utavo_lifecycle.json (arrays, strings, numbers, null, invalid JSON, unknown mode) fail safe to PERSISTENT
+    for idx, bad_payload in enumerate(["[]", '"disposable"', "123", "null", '{"lifecycle_mode": "turbo"}', "{bad json"]):
+        bad_dir = tmp_path / f"bad_marker_{idx}"
+        bad_dir.mkdir()
+        (bad_dir / LIFECYCLE_MARKER_FILENAME).write_text(bad_payload, encoding="utf-8")
+        bm, bs = resolve_ulvo_lifecycle(bad_dir)
+        assert bm == UlvoLifecycleMode.PERSISTENT
+        assert bs == "malformed_marker_safe_default"
 
 
 def test_versioned_execution_receipt_rejects_spoofed_envelope_and_separates_fields():
