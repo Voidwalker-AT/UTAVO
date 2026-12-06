@@ -208,6 +208,7 @@ class UlvoHttpApiAdapter:
         start_cmd: Optional[List[str]] = binding.get("start_command")
 
         from .process_control import ManagedProcessHandle
+        from .ulvo_runner import ulvo_keep_env_flags
 
         service_handle: Optional[ManagedProcessHandle] = None
         observations: List[QualificationObservation] = []
@@ -215,7 +216,7 @@ class UlvoHttpApiAdapter:
         try:
             if start_cmd:
                 service_handle = ManagedProcessHandle(
-                    [ulvo_exe, "run", "--keep-env", str(root_resolved)] + list(start_cmd),
+                    [ulvo_exe, "run", *ulvo_keep_env_flags(root_resolved), str(root_resolved)] + list(start_cmd),
                     cwd=root_resolved,
                     allowed_working_dir=str(root_resolved),
                 )

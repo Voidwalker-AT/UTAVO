@@ -58,11 +58,12 @@ class UlvoLifecycleAdapter:
         timeout_s: float,
     ) -> Dict[str, Any]:
         from .process_control import ManagedProcessHandle
+        from .ulvo_runner import ulvo_keep_env_flags
 
         if ready_file.exists():
             ready_file.unlink()
         handle = ManagedProcessHandle(
-            [ulvo_exe, "run", "--keep-env", str(root_resolved)] + list(start_cmd),
+            [ulvo_exe, "run", *ulvo_keep_env_flags(root_resolved), str(root_resolved)] + list(start_cmd),
             cwd=root_resolved,
             allowed_working_dir=str(root_resolved),
         )
@@ -271,6 +272,7 @@ class UlvoLifecycleAdapter:
                 elif r.check_kind == "lifecycle.invalid_config":
                     from ..models.policy import ExecutionPolicy
                     from .process_control import run_bounded_command
+                    from .ulvo_runner import ulvo_keep_env_flags
 
                     pol_inv = ExecutionPolicy(
                         timeout_seconds=wait_s,
@@ -280,7 +282,7 @@ class UlvoLifecycleAdapter:
                         enforce_process_tree_cleanup=True,
                     )
                     p_inv = run_bounded_command(
-                        [ulvo_exe, "run", "--keep-env", str(root_resolved)] + invalid_cmd,
+                        [ulvo_exe, "run", *ulvo_keep_env_flags(root_resolved), str(root_resolved)] + invalid_cmd,
                         cwd=root_resolved,
                         policy=pol_inv,
                     )

@@ -185,6 +185,30 @@ def terminate_process_tree(proc: subprocess.Popen[str]) -> Dict[str, Any]:
     return info
 
 
+def ulvo_keep_env_flags(project_root: Path) -> List[str]:
+    """Return ['--keep-env'] for persistent workspace projects, or [] (ephemeral) for temp/ephemeral roots.
+
+    Prevents temporary/pytest fixture directories from leaking persistent environments
+    into the user's live ULVO vault while preserving warm environments for real projects.
+    """
+    keep_override = os.environ.get("UTAVO_ULVO_KEEP_ENV", "").strip().lower()
+    if keep_override in ("1", "true", "yes"):
+        return ["--keep-env"]
+    ephem_override = os.environ.get("UTAVO_ULVO_EPHEMERAL", "").strip().lower()
+    if ephem_override in ("1", "true", "yes"):
+        return []
+    import tempfile
+
+    try:
+        resolved = project_root.resolve()
+        tmp_root = Path(tempfile.gettempdir()).resolve()
+        if resolved == tmp_root or tmp_root in resolved.parents:
+            return []
+    except OSError:
+        pass
+    return ["--keep-env"]
+
+
 def run_ulvo_command(
     *,
     ulvo_bin: str,
@@ -201,7 +225,7 @@ def run_ulvo_command(
         str(ulvo_bin),
         "run",
         "--json",
-        "--keep-env",
+        *ulvo_keep_env_flags(resolved_root),
         str(resolved_root),
         *target_argv,
     ]

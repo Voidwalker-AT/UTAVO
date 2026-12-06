@@ -90,8 +90,10 @@ class UlvoSystemsUtilityAdapter:
             allowed_working_dir=str(root_resolved),
             enforce_process_tree_cleanup=True,
         )
+        from .ulvo_runner import ulvo_keep_env_flags
+
         bres = run_bounded_command(
-            [ulvo_exe, "run", "--keep-env", str(root_resolved)] + cmd,
+            [ulvo_exe, "run", *ulvo_keep_env_flags(root_resolved), str(root_resolved)] + cmd,
             cwd=root_resolved,
             policy=pol,
             env=env,

@@ -238,11 +238,13 @@ class UlvoPytestAdapter:
         stderr_path = evidence_dir / "stderr.log"
         ulvo_meta_path = evidence_dir / "ulvo_meta.json"
 
+        from .ulvo_runner import ulvo_keep_env_flags
+
         # Fixed argument vector — no shell interpolation
         cmd = [
             self.ulvo_bin,
             "run",
-            "--keep-env",
+            *ulvo_keep_env_flags(resolved_root),
             "--json",
             str(resolved_root),
             "python",
