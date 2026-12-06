@@ -5,6 +5,11 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from ..execution.bindings import (
+    PROFILE_REQUIRED_OPERATIONS,
+    load_python_callable_bridge,
+    validate_binding_contract,
+)
 from ..models.qualification import (
     PlannedRequirement,
     ProductClassification,
@@ -165,8 +170,13 @@ def resolve_qualification_plan(
         else:
             selected[req_id] = (mandatory, reason, source_profile)
 
+    prerequisite_ids: List[str] = []
     for pid in resolved_profile_ids:
         prof = catalog.get_profile(pid)
+        for req_id in prof.prerequisite_requirement_ids:
+            _add(req_id, True, f"Mandatory prerequisite in profile '{pid}'", pid)
+            if req_id not in prerequisite_ids:
+                prerequisite_ids.append(req_id)
         for req_id in prof.mandatory_requirement_ids:
             _add(req_id, True, f"Mandatory in profile '{pid}'", pid)
         for req_id in prof.optional_requirement_ids:
@@ -258,10 +268,13 @@ def resolve_qualification_plan(
 
     # Check required contract fields and adversarial identical benign/invalid args
     contract = classification.contract or {}
+    has_binding = "binding" in contract and contract.get("binding") is not None
     missing_fields: List[str] = []
     for pid in resolved_profile_ids:
         prof = catalog.get_profile(pid)
         for field in prof.required_contract_fields:
+            if field == "entrypoint" and has_binding and pid in PROFILE_REQUIRED_OPERATIONS:
+                continue
             if not contract.get(field) and field not in missing_fields:
                 missing_fields.append(field)
     if "cli.machine_readable_output" in capabilities and not contract.get("json_args"):
@@ -275,6 +288,27 @@ def resolve_qualification_plan(
         contract_issues.append(
             "Invalid CLI contract: 'benign_args' and 'invalid_args' are identical."
         )
+
+    plan_contract = dict(contract)
+    if has_binding:
+        required_ops: List[str] = []
+        for pid in resolved_profile_ids:
+            for op in PROFILE_REQUIRED_OPERATIONS.get(pid, []):
+                if op not in required_ops:
+                    required_ops.append(op)
+        normalized_binding, binding_issues = validate_binding_contract(
+            contract.get("binding"), required_operations=required_ops
+        )
+        if binding_issues:
+            contract_issues.extend(binding_issues)
+        else:
+            _, b_ver, b_hash = load_python_callable_bridge()
+            plan_contract = {
+                **contract,
+                "binding": normalized_binding,
+                "__bridge_version__": b_ver,
+                "__bridge_hash__": b_hash,
+            }
 
     scope_parts = [f"{pid}@{profile_versions[pid]}" for pid in resolved_profile_ids]
     cap_suffix = f" + capabilities[{', '.join(sorted(capabilities))}]" if capabilities else ""
@@ -291,7 +325,7 @@ def resolve_qualification_plan(
         capabilities=sorted(capabilities),
         resolved_profile_ids=resolved_profile_ids,
         profile_versions=profile_versions,
-        contract=contract,
+        contract=plan_contract,
         catalog_version=catalog.version,
         catalog_hash=catalog.content_hash,
         applicable_requirements=applicable,
@@ -309,6 +343,7 @@ def resolve_qualification_plan(
         profile_versions=profile_versions,
         qualification_scope=qualification_scope,
         applicable_requirements=applicable,
+        prerequisite_requirement_ids=sorted(prerequisite_ids),
         non_applicable_requirements=non_applicable,
         deduplicated_requirement_ids=sorted(duplicates),
         missing_contract_fields=sorted(missing_fields),

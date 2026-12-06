@@ -105,7 +105,11 @@ def load_catalog_from_dicts(raw_docs: List[dict]) -> CentralCatalog:
             profiles[prof.id] = prof
 
     for prof in profiles.values():
-        for req_id in prof.mandatory_requirement_ids + prof.optional_requirement_ids:
+        for req_id in (
+            prof.mandatory_requirement_ids
+            + prof.prerequisite_requirement_ids
+            + prof.optional_requirement_ids
+        ):
             if req_id not in requirements:
                 raise CatalogError(f"Profile '{prof.id}' references unknown requirement '{req_id}'")
         for cap, req_ids in prof.capability_requirement_ids.items():

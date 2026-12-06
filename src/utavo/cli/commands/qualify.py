@@ -121,6 +121,8 @@ def classify_product(
     invalid_arg: List[str] = typer.Option([], "--invalid-arg", help="Declared invalid invocation argument (repeatable)"),
     json_arg: List[str] = typer.Option([], "--json-arg", help="Declared JSON invocation argument (repeatable)"),
     adapter_arg: List[str] = typer.Option([], "--adapter-arg", help="Optional extra argument for structured verification adapter (repeatable)"),
+    binding_file: Optional[Path] = typer.Option(None, "--binding-file", help="Path to declarative JSON product binding file (e.g. python_callable)"),
+    binding_json: Optional[str] = typer.Option(None, "--binding-json", help="Inline declarative JSON product binding"),
     json_output: bool = typer.Option(False, "--json", "-j", help="Output as JSON"),
 ) -> None:
     """Register or update a product's domains, categories, capabilities, and verification contract."""
@@ -144,6 +146,18 @@ def classify_product(
         contract["json_args"] = list(json_arg)
     if adapter_arg:
         contract["adapter_args"] = list(adapter_arg)
+    if binding_file is not None:
+        try:
+            contract["binding"] = json.loads(binding_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as e:
+            err_console.print(f"[red]Error:[/red] Failed to read binding file '{binding_file}': {e}")
+            raise typer.Exit(code=1) from e
+    elif binding_json is not None:
+        try:
+            contract["binding"] = json.loads(binding_json)
+        except json.JSONDecodeError as e:
+            err_console.print(f"[red]Error:[/red] Invalid --binding-json: {e}")
+            raise typer.Exit(code=1) from e
 
     try:
         cls = svc.classify_project(

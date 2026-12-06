@@ -1,0 +1,258 @@
+{
+  "catalog_version": "1.0.0",
+  "requirements": [
+    {
+      "id": "dl.training.loss_correctness",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Mean squared error loss calculation correctness",
+      "description": "Independently verifies initial and post-step mean squared error (MSE) loss calculations on known hand-calculated and seeded deterministic datasets.",
+      "mandatory": true,
+      "domains": ["deep_learning"],
+      "categories": ["deep_learning.training_framework"],
+      "capabilities": [],
+      "check_kind": "dl.training.loss_correctness",
+      "acceptance_criteria": "Observed initial_loss, step_losses, and final_loss match UTAVO independent MSE reference within centrally controlled tolerance (atol=1e-5, rtol=1e-4).",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "metadata": {
+        "protocol_version": "1.0",
+        "operation": "train",
+        "loss": "mean_squared_error",
+        "atol": 1e-5,
+        "rtol": 1e-4
+      }
+    },
+    {
+      "id": "dl.training.gradient_correctness",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Training loss gradient correctness",
+      "description": "Independently verifies first-order gradients of MSE loss with respect to all model parameters against both exact analytical and central finite-difference references.",
+      "mandatory": true,
+      "domains": ["deep_learning"],
+      "categories": ["deep_learning.training_framework"],
+      "capabilities": [],
+      "check_kind": "dl.training.gradient_correctness",
+      "acceptance_criteria": "Observed first-step gradients match UTAVO exact analytical and central finite-difference references for single-parameter, bias, and multi-parameter models within tolerance.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "metadata": {
+        "protocol_version": "1.0",
+        "operation": "train",
+        "fd_step_h": 1e-6,
+        "atol": 1e-5,
+        "rtol": 1e-4
+      }
+    },
+    {
+      "id": "dl.training.sgd_update",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Vanilla SGD parameter update correctness",
+      "description": "Independently verifies single-step vanilla SGD descent updates theta_new = theta - lr * grad on known and seeded reference problems.",
+      "mandatory": true,
+      "domains": ["deep_learning"],
+      "categories": ["deep_learning.training_framework"],
+      "capabilities": [],
+      "check_kind": "dl.training.sgd_update",
+      "acceptance_criteria": "Observed updated_parameters, final_parameters, and post-step loss match independent SGD descent reference within tolerance; ascent or no-op updates fail.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "metadata": {
+        "protocol_version": "1.0",
+        "operation": "train",
+        "optimizer": "sgd",
+        "atol": 1e-5,
+        "rtol": 1e-4
+      }
+    },
+    {
+      "id": "dl.training.learning_rate_effect",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Learning-rate scaling sensitivity",
+      "description": "Independently verifies that varying the SGD learning rate scales the parameter update step proportionally to the specified learning rate.",
+      "mandatory": true,
+      "domains": ["deep_learning"],
+      "categories": ["deep_learning.training_framework"],
+      "capabilities": [],
+      "check_kind": "dl.training.learning_rate_effect",
+      "acceptance_criteria": "Two reference runs with distinct learning rates produce exact matching updates whose step magnitudes scale proportionally to their learning rates.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "metadata": {
+        "protocol_version": "1.0",
+        "operation": "train",
+        "atol": 1e-5,
+        "rtol": 1e-4
+      }
+    },
+    {
+      "id": "dl.training.zero_gradient_behavior",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Zero-gradient stationary parameter behavior",
+      "description": "Independently verifies that when predictions exactly match targets (zero loss and zero gradient), SGD produces zero gradients and leaves parameters unchanged.",
+      "mandatory": true,
+      "domains": ["deep_learning"],
+      "categories": ["deep_learning.training_framework"],
+      "capabilities": [],
+      "check_kind": "dl.training.zero_gradient_behavior",
+      "acceptance_criteria": "Observed loss is 0, gradients are 0, and updated/final parameters remain equal to initial parameters within tolerance.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "metadata": {
+        "protocol_version": "1.0",
+        "operation": "train",
+        "atol": 1e-5,
+        "rtol": 1e-4
+      }
+    },
+    {
+      "id": "dl.training.frozen_parameter_behavior",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Frozen parameter immutability during optimization",
+      "description": "Independently verifies that parameters listed in frozen_parameters remain unchanged across SGD steps while unfrozen parameters update normally.",
+      "mandatory": true,
+      "domains": ["deep_learning"],
+      "categories": ["deep_learning.training_framework"],
+      "capabilities": [],
+      "check_kind": "dl.training.frozen_parameter_behavior",
+      "acceptance_criteria": "Frozen parameters remain identical to initial values across every recorded step while unfrozen parameters match independent SGD updates.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "metadata": {
+        "protocol_version": "1.0",
+        "operation": "train",
+        "atol": 1e-5,
+        "rtol": 1e-4
+      }
+    },
+    {
+      "id": "dl.training.multistep_correctness",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Multi-step SGD state propagation and trajectory correctness",
+      "description": "Independently verifies multi-step deterministic SGD execution including every intermediate parameter state and per-step loss.",
+      "mandatory": true,
+      "domains": ["deep_learning"],
+      "categories": ["deep_learning.training_framework"],
+      "capabilities": [],
+      "check_kind": "dl.training.multistep_correctness",
+      "acceptance_criteria": "Every step in step_parameters (length=steps) and step_losses (length=steps+1), plus final_parameters and final_loss, matches the independent reference trajectory within tolerance.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "metadata": {
+        "protocol_version": "1.0",
+        "operation": "train",
+        "atol": 1e-5,
+        "rtol": 1e-4
+      }
+    },
+    {
+      "id": "dl.training.controlled_convergence",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Controlled convex MSE convergence under stable learning rate",
+      "description": "Independently verifies genuine learning behavior on well-conditioned convex linear MSE objectives with bounded stable learning rates.",
+      "mandatory": true,
+      "domains": ["deep_learning"],
+      "categories": ["deep_learning.training_framework"],
+      "capabilities": [],
+      "check_kind": "dl.training.controlled_convergence",
+      "acceptance_criteria": "Observed multi-step trajectory matches reference within tolerance and demonstrates strict monotonic loss reduction from initial_loss to final_loss.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "metadata": {
+        "protocol_version": "1.0",
+        "operation": "train",
+        "atol": 1e-5,
+        "rtol": 1e-4
+      }
+    },
+    {
+      "id": "dl.training.finite_state",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Finite non-boolean training state outputs",
+      "description": "Independently verifies that all reported losses, gradients, and parameter states are finite non-boolean numbers without NaN, Inf, or oversized integer overflows.",
+      "mandatory": true,
+      "domains": ["deep_learning"],
+      "categories": ["deep_learning.training_framework"],
+      "capabilities": [],
+      "check_kind": "dl.training.finite_state",
+      "acceptance_criteria": "All reported losses, gradients, and per-step/final parameters are finite non-boolean numeric values matching required parameter keys and trajectory lengths.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "metadata": {
+        "protocol_version": "1.0",
+        "operation": "train",
+        "atol": 1e-5,
+        "rtol": 1e-4
+      }
+    },
+    {
+      "id": "dl.training.repeatability",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Deterministic training repeatability",
+      "description": "Independently verifies that two identical multi-step training invocations produce repeatable losses and parameter trajectories within tolerance.",
+      "mandatory": true,
+      "domains": ["deep_learning"],
+      "categories": ["deep_learning.training_framework"],
+      "capabilities": [],
+      "check_kind": "dl.training.repeatability",
+      "acceptance_criteria": "Repeated identical multi-step training requests match both the independent reference and each other within tolerance.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "metadata": {
+        "protocol_version": "1.0",
+        "operation": "train",
+        "atol": 1e-5,
+        "rtol": 1e-4
+      }
+    }
+  ],
+  "profiles": [
+    {
+      "id": "deep_learning.training_framework",
+      "version": "1.0.0",
+      "domain": "deep_learning",
+      "category": "deep_learning.training_framework",
+      "title": "Deep Learning Training Framework Qualification Profile (CPU Deterministic SGD Baseline)",
+      "description": "Bounded CPU-based deterministic training qualification for small linear/affine MSE models with vanilla SGD, explicitly composed with mandatory forward-inference and first-order differentiation prerequisites via UTAVO structured protocol v1.0 or python_callable bindings inside an approved ULVO environment.",
+      "prerequisite_requirement_ids": [
+        "dl.inference.forward_correctness",
+        "dl.gradient.scalar_correctness",
+        "dl.gradient.chain_rule"
+      ],
+      "mandatory_requirement_ids": [
+        "universal.ulvo_runtime_resolvable",
+        "deep_learning.project_root_valid",
+        "dl.training.loss_correctness",
+        "dl.training.gradient_correctness",
+        "dl.training.sgd_update",
+        "dl.training.learning_rate_effect",
+        "dl.training.zero_gradient_behavior",
+        "dl.training.frozen_parameter_behavior",
+        "dl.training.multistep_correctness",
+        "dl.training.controlled_convergence",
+        "dl.training.finite_state",
+        "dl.training.repeatability"
+      ],
+      "optional_requirement_ids": [],
+      "capability_requirement_ids": {},
+      "required_contract_fields": ["entrypoint"],
+      "metadata": {
+        "protocol_version": "1.0",
+        "supported_models": ["linear"],
+        "supported_losses": ["mean_squared_error"],
+        "supported_optimizers": ["sgd"],
+        "loss_reduction": "mean",
+        "execution_target": "cpu_deterministic"
+      }
+    }
+  ]
+}

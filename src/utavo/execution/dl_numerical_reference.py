@@ -734,8 +734,30 @@ def evaluate_dl_case_observations(
         ]
         if ignored_self_report:
             base_eval["ignored_target_fields"] = ignored_self_report
+        if isinstance(parsed.get("bridge_meta"), dict):
+            base_eval["bridge_meta"] = parsed["bridge_meta"]
 
         status_field = parsed.get("status")
+        if status_field == "bridge_error":
+            any_failed = True
+            raw_err = parsed.get("error")
+            base_eval["status"] = "failed"
+            if isinstance(raw_err, dict):
+                base_eval["observed_error"] = raw_err
+                base_eval["reason"] = (
+                    f"Bridge/invocation failure ({raw_err.get('code', 'bridge_error')}): "
+                    f"{raw_err.get('message', 'Target binding failed to execute cleanly.')}"
+                )
+            elif raw_err is None:
+                base_eval["reason"] = "Bridge/invocation failure (bridge_error): missing error details."
+            else:
+                base_eval["observed_error"] = raw_err
+                base_eval["reason"] = (
+                    f"Malformed bridge_error 'error' field (expected object, got {type(raw_err).__name__})."
+                )
+            evaluated.append(base_eval)
+            continue
+
         if expect_error:
             err_obj = parsed.get("error")
             if exit_code not in ALLOWED_REJECTION_EXIT_CODES:

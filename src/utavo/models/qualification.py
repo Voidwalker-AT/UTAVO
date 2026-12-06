@@ -71,6 +71,7 @@ class QualificationProfile(BaseModel):
     title: str
     description: str
     mandatory_requirement_ids: List[str] = Field(default_factory=list)
+    prerequisite_requirement_ids: List[str] = Field(default_factory=list)
     optional_requirement_ids: List[str] = Field(default_factory=list)
     capability_requirement_ids: Dict[str, List[str]] = Field(default_factory=dict)
     required_contract_fields: List[str] = Field(default_factory=list)
@@ -118,6 +119,7 @@ class QualificationPlan(BaseModel):
     profile_versions: Dict[str, str] = Field(default_factory=dict)
     qualification_scope: str = ""
     applicable_requirements: List[PlannedRequirement] = Field(default_factory=list)
+    prerequisite_requirement_ids: List[str] = Field(default_factory=list)
     non_applicable_requirements: List[PlannedRequirement] = Field(default_factory=list)
     deduplicated_requirement_ids: List[str] = Field(default_factory=list)
     missing_contract_fields: List[str] = Field(default_factory=list)
@@ -186,6 +188,10 @@ class QualificationProvenance(BaseModel):
     seed: Optional[int] = None
     adapter_name: str = "ulvo_cli"
     protocol_version: Optional[str] = None
+    binding_summary: Optional[Dict[str, Any]] = None
+    bridge_version: Optional[str] = None
+    bridge_hash: Optional[str] = None
+    prerequisite_requirement_ids: List[str] = Field(default_factory=list)
     resolved_requirements: List[Dict[str, Any]] = Field(default_factory=list)
 
 

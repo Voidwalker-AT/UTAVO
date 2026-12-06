@@ -1,0 +1,254 @@
+{
+  "catalog_version": "1.0.0",
+  "requirements": [
+    {
+      "id": "dl.gradient.scalar_correctness",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Scalar Automatic Differentiation Correctness",
+      "description": "First-order derivatives of scalar polynomial and elementary differentiable expressions match UTAVO's independent analytical and central finite-difference references.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.automatic_differentiation_engine"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.gradient.scalar_correctness",
+      "acceptance_criteria": "Observed function values and scalar derivatives match independent references within atol=1e-5 and rtol=1e-4.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.automatic_differentiation_engine",
+        "operation": "differentiate",
+        "atol": 1e-5,
+        "rtol": 1e-4,
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.gradient.vector_correctness",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Multivariable Partial Derivative Correctness",
+      "description": "Partial derivatives of multivariable differentiable expressions match independent analytical and central finite-difference references.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.automatic_differentiation_engine"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.gradient.vector_correctness",
+      "acceptance_criteria": "All requested partial derivatives match independent references within atol=1e-5 and rtol=1e-4.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.automatic_differentiation_engine",
+        "operation": "differentiate",
+        "atol": 1e-5,
+        "rtol": 1e-4,
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.gradient.chain_rule",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Chain-Rule Composition Correctness",
+      "description": "Nested compositions of addition, subtraction, multiplication, and bounded integer powers propagate derivatives accurately via the chain rule.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.automatic_differentiation_engine"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.gradient.chain_rule",
+      "acceptance_criteria": "Observed values and composed derivatives match independent references within central tolerances.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.automatic_differentiation_engine",
+        "operation": "differentiate",
+        "atol": 1e-5,
+        "rtol": 1e-4,
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.gradient.accumulation",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Multi-Path Gradient Accumulation Correctness",
+      "description": "When an input variable participates in multiple computational paths (fan-out), all path contributions are summed rather than overwritten.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.automatic_differentiation_engine"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.gradient.accumulation",
+      "acceptance_criteria": "Accumulated partial derivatives match independent references within central tolerances.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.automatic_differentiation_engine",
+        "operation": "differentiate",
+        "atol": 1e-5,
+        "rtol": 1e-4,
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.gradient.shape_correctness",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Gradient Structure & Variable Key Correctness",
+      "description": "Returned gradient mapping contains exact scalar numeric entries for every variable in differentiate_with_respect_to and no unexpected keys.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.automatic_differentiation_engine"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.gradient.shape_correctness",
+      "acceptance_criteria": "Gradient mapping keys match differentiate_with_respect_to exactly and every value is a finite scalar number.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.automatic_differentiation_engine",
+        "operation": "differentiate",
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.gradient.finite_output",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Finite Function Value & Gradient Guarantee",
+      "description": "Differentiating finite bounded expressions at finite inputs produces exclusively finite non-boolean numeric values and gradients.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.automatic_differentiation_engine"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.gradient.finite_output",
+      "acceptance_criteria": "Observed value and all gradients are finite non-boolean numbers (no NaN, Inf, or oversized integers).",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.automatic_differentiation_engine",
+        "operation": "differentiate",
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.gradient.zero_derivative",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Zero Derivative Correctness (Constants & Independent Variables)",
+      "description": "Constant expressions and variables absent from an expression produce exact zero partial derivatives.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.automatic_differentiation_engine"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.gradient.zero_derivative",
+      "acceptance_criteria": "Constant and independent-variable partial derivatives equal 0.0 within central tolerance.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.automatic_differentiation_engine",
+        "operation": "differentiate",
+        "atol": 1e-5,
+        "rtol": 1e-4,
+        "protocol_version": "1.0"
+      }
+    },
+    {
+      "id": "dl.gradient.repeatability",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Deterministic Gradient Repeatability",
+      "description": "Repeated differentiation invocations on identical seeded expressions and inputs produce consistent values and gradients within central tolerance.",
+      "mandatory": true,
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.automatic_differentiation_engine"
+      ],
+      "capabilities": [],
+      "check_kind": "dl.gradient.repeatability",
+      "acceptance_criteria": "Two independent invocations on identical inputs match reference and each other within tolerance.",
+      "adapter_type": "ulvo_dl_numerical",
+      "conflicts_with": [],
+      "test_definition_ref": null,
+      "metadata": {
+        "category": "deep_learning.automatic_differentiation_engine",
+        "operation": "differentiate",
+        "atol": 1e-5,
+        "rtol": 1e-4,
+        "protocol_version": "1.0"
+      }
+    }
+  ],
+  "profiles": [
+    {
+      "id": "deep_learning.automatic_differentiation_engine",
+      "version": "1.0.0",
+      "domain": "deep_learning",
+      "category": "deep_learning.automatic_differentiation_engine",
+      "title": "Deep Learning Automatic Differentiation Engine Qualification Profile (First-Order CPU Baseline)",
+      "description": "Bounded CPU-based first-order automatic differentiation qualification for scalar and small multivariable expressions via UTAVO structured protocol v1.0 or python_callable bindings inside an approved ULVO environment.",
+      "mandatory_requirement_ids": [
+        "universal.ulvo_runtime_resolvable",
+        "deep_learning.project_root_valid",
+        "dl.gradient.scalar_correctness",
+        "dl.gradient.vector_correctness",
+        "dl.gradient.chain_rule",
+        "dl.gradient.accumulation",
+        "dl.gradient.shape_correctness",
+        "dl.gradient.finite_output",
+        "dl.gradient.zero_derivative",
+        "dl.gradient.repeatability"
+      ],
+      "optional_requirement_ids": [],
+      "capability_requirement_ids": {},
+      "required_contract_fields": [
+        "entrypoint"
+      ],
+      "metadata": {
+        "protocol_version": "1.0",
+        "supported_expression_ops": [
+          "add",
+          "subtract",
+          "multiply",
+          "pow"
+        ],
+        "order": "first_order"
+      }
+    }
+  ]
+}
