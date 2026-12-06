@@ -266,3 +266,75 @@ def run_bounded_command(
         process_tree_cleanup_mechanism=mechanism,
         process_tree_terminated=tree_terminated,
     )
+
+
+class ManagedProcessHandle:
+    """Shared long-running owned process handle with Windows Job Object / POSIX process-group cleanup."""
+
+    def __init__(
+        self,
+        cmd: List[str],
+        cwd: Path,
+        env: Optional[Dict[str, str]] = None,
+        allowed_working_dir: Optional[str] = None,
+    ) -> None:
+        resolved_cwd = validate_execution_scope(cwd, allowed_working_dir)
+        popen_kwargs: Dict[str, object] = {
+            "cwd": str(resolved_cwd),
+            "env": env,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "text": True,
+        }
+        if os.name != "nt":
+            popen_kwargs["start_new_session"] = True
+        self.proc: subprocess.Popen[str] = subprocess.Popen(cmd, **popen_kwargs)  # type: ignore[arg-type]
+        self._job: Optional[_WindowsJobObject] = None
+        self.cleanup_mechanism = "direct_terminate"
+        if os.name == "nt":
+            job = _WindowsJobObject()
+            if job.handle and job.assign(int(self.proc._handle)):  # type: ignore[attr-defined]
+                self._job = job
+                self.cleanup_mechanism = "windows_job_object"
+            else:
+                job.close()
+        else:
+            self.cleanup_mechanism = "posix_process_group"
+
+    @property
+    def pid(self) -> int:
+        return self.proc.pid
+
+    def poll(self) -> Optional[int]:
+        return self.proc.poll()
+
+    def terminate(self, timeout_s: float = 5.0) -> Tuple[bool, Optional[int]]:
+        if self.proc.poll() is None:
+            if self._job is not None:
+                self._job.terminate_and_close()
+                self._job = None
+            elif os.name != "nt":
+                try:
+                    os.killpg(os.getpgid(self.proc.pid), signal.SIGTERM)
+                except OSError:
+                    self.proc.terminate()
+            else:
+                self.proc.terminate()
+            try:
+                self.proc.wait(timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                if os.name != "nt":
+                    try:
+                        os.killpg(os.getpgid(self.proc.pid), signal.SIGKILL)
+                    except OSError:
+                        self.proc.kill()
+                else:
+                    self.proc.kill()
+                try:
+                    self.proc.wait(timeout=timeout_s)
+                except subprocess.TimeoutExpired:
+                    pass
+        if self._job is not None:
+            self._job.terminate_and_close()
+            self._job = None
+        return self.proc.poll() is not None, self.proc.returncode

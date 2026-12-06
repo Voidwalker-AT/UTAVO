@@ -43,17 +43,10 @@ class UlvoLifecycleAdapter:
         self.timeout_seconds = timeout_seconds
         self.seed = seed
 
-    def _terminate_owned(self, proc: Optional[subprocess.Popen[str]], timeout_s: float = 5.0) -> Tuple_ok_code:
-        if proc is None:
+    def _terminate_owned(self, handle: Any, timeout_s: float = 5.0) -> Tuple_ok_code:
+        if handle is None:
             return True, None
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=timeout_s)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=timeout_s)
-        return proc.poll() is not None, proc.returncode
+        return handle.terminate(timeout_s=timeout_s)
 
     def _start_and_wait_ready(
         self,
@@ -64,15 +57,16 @@ class UlvoLifecycleAdapter:
         ready_marker: str,
         timeout_s: float,
     ) -> Dict[str, Any]:
+        from .process_control import ManagedProcessHandle
+
         if ready_file.exists():
             ready_file.unlink()
-        proc = subprocess.Popen(
+        handle = ManagedProcessHandle(
             [ulvo_exe, "run", "--keep-env", str(root_resolved)] + list(start_cmd),
-            cwd=str(root_resolved),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            cwd=root_resolved,
+            allowed_working_dir=str(root_resolved),
         )
+        proc = handle.proc
         deadline = time.monotonic() + timeout_s
         ready = False
         content = ""
@@ -85,17 +79,24 @@ class UlvoLifecycleAdapter:
                 if any(ln.strip() == ready_marker for ln in content.splitlines()):
                     ready = True
                     break
-            if proc.poll() is not None:
+            if handle.poll() is not None:
                 break
             time.sleep(0.1)
         err_msg = ""
-        if not ready and proc.poll() is not None:
+        if not ready and handle.poll() is not None:
             try:
                 _out, _err = proc.communicate(timeout=1.0)
                 err_msg = f"exited early rc={proc.returncode} stderr={(_err or '').strip()[:300]} stdout={(_out or '').strip()[:300]}"
             except Exception:
                 err_msg = f"exited early rc={proc.returncode}"
-        return {"proc": proc, "pid": proc.pid, "ready": ready, "content": content, "error": err_msg}
+        return {
+            "proc": handle,
+            "pid": handle.pid,
+            "ready": ready,
+            "content": content,
+            "error": err_msg,
+            "cleanup_mechanism": handle.cleanup_mechanism,
+        }
 
     def execute_plan(
         self,

@@ -207,22 +207,22 @@ class UlvoHttpApiAdapter:
         redirect_path = str(binding.get("redirect_test_path", health_path))
         start_cmd: Optional[List[str]] = binding.get("start_command")
 
-        service_proc: Optional[subprocess.Popen[str]] = None
+        from .process_control import ManagedProcessHandle
+
+        service_handle: Optional[ManagedProcessHandle] = None
         observations: List[QualificationObservation] = []
         results: List[RequirementResult] = []
         try:
             if start_cmd:
-                service_proc = subprocess.Popen(
+                service_handle = ManagedProcessHandle(
                     [ulvo_exe, "run", "--keep-env", str(root_resolved)] + list(start_cmd),
-                    cwd=str(root_resolved),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
+                    cwd=root_resolved,
+                    allowed_working_dir=str(root_resolved),
                 )
                 # Bounded readiness wait
                 deadline = time.monotonic() + min(self.timeout_seconds, 10.0)
                 while time.monotonic() < deadline:
-                    if service_proc.poll() is not None:
+                    if service_handle.poll() is not None:
                         break
                     probe = _http_request(base_url, "GET", health_path, timeout_s=1.0)
                     if "status" in probe:
@@ -307,13 +307,8 @@ class UlvoHttpApiAdapter:
                     )
                 )
         finally:
-            if service_proc is not None and service_proc.poll() is None:
-                service_proc.terminate()
-                try:
-                    service_proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    service_proc.kill()
-                    service_proc.wait(timeout=5)
+            if service_handle is not None:
+                service_handle.terminate(timeout_s=5.0)
 
         agg = aggregate_qualification_verdict(results, plan.conflicts)
         qrun = QualificationRun(

@@ -254,15 +254,20 @@ class UlvoPytestAdapter:
             "--tb=short",
         ]
 
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            cwd=str(resolved_root),
-        )
+        from ..models.policy import ExecutionPolicy
+        from .process_control import run_bounded_command
 
-        runner_stdout, ulvo_envelope = parse_ulvo_mixed_stdout(proc.stdout)
-        stderr_text = proc.stderr
+        pol = ExecutionPolicy(
+            timeout_seconds=300.0,
+            max_stdout_bytes=4 * 1024 * 1024,
+            max_stderr_bytes=2 * 1024 * 1024,
+            allowed_working_dir=str(resolved_root),
+            enforce_process_tree_cleanup=True,
+        )
+        bres = run_bounded_command(cmd, cwd=resolved_root, policy=pol)
+
+        runner_stdout, ulvo_envelope = parse_ulvo_mixed_stdout(bres.stdout)
+        stderr_text = bres.stderr
 
         # Query post-run ULVO status for materialized python executable & spec hash
         status_info = self._run_ulvo_json(["project", "status", str(resolved_root), "--json"]) or {}
@@ -274,22 +279,28 @@ class UlvoPytestAdapter:
             "resolve": resolve_info,
             "status": status_info,
             "run_envelope": ulvo_envelope,
-            "process_exit_code": proc.returncode,
+            "process_exit_code": bres.exit_code,
+            "timed_out": bres.timed_out,
+            "stdout_truncated": bres.stdout_truncated,
+            "stderr_truncated": bres.stderr_truncated,
+            "process_tree_cleanup_mechanism": bres.process_tree_cleanup_mechanism,
         }
         ulvo_meta_path.write_text(json.dumps(ulvo_meta, indent=2), encoding="utf-8")
 
-        # Fail closed on exit code: never let a stdout-parsed envelope mask a non-zero OS exit code
+        # Fail closed on exit code / timeout: never let a stdout-parsed envelope mask a non-zero OS exit code
         env_exit = (
             int(ulvo_envelope["exit_code"])
             if ulvo_envelope and isinstance(ulvo_envelope.get("exit_code"), int)
             else None
         )
-        if proc.returncode != 0:
-            effective_exit = proc.returncode
+        if bres.timed_out:
+            effective_exit = -1
+        elif bres.exit_code is not None and bres.exit_code != 0:
+            effective_exit = bres.exit_code
         elif env_exit is not None:
             effective_exit = env_exit
         else:
-            effective_exit = proc.returncode
+            effective_exit = bres.exit_code if bres.exit_code is not None else -1
 
         items, junit_state = parse_junit_xml_with_status(junit_xml_path)
         passed = sum(1 for i in items if i.status == TestItemStatus.PASSED)
@@ -299,7 +310,7 @@ class UlvoPytestAdapter:
         total = len(items)
 
         notes: Optional[str] = None
-        if env_exit is not None and env_exit != proc.returncode:
+        if env_exit is not None and env_exit != bres.exit_code:
             ulvo_meta["exit_code_mismatch"] = {
                 "process_exit_code": proc.returncode,
                 "envelope_exit_code": env_exit,
