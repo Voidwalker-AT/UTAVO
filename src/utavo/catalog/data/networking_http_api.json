@@ -1,0 +1,128 @@
+{
+  "catalog_version": "1.0.0",
+  "requirements": [
+    {
+      "id": "http.api.availability",
+      "version": "1.0.0",
+      "level": "L1",
+      "title": "Loopback HTTP service availability and readiness",
+      "description": "Independently verifies that the declared loopback HTTP service starts/responds on its health endpoint with HTTP 200 within bounded timeout.",
+      "mandatory": true,
+      "domains": ["networking"],
+      "categories": ["networking.http_api"],
+      "capabilities": [],
+      "check_kind": "http.api.availability",
+      "acceptance_criteria": "Health endpoint on approved loopback host returns HTTP 200 without connection or timeout error.",
+      "adapter_type": "ulvo_http_api",
+      "conflicts_with": [],
+      "metadata": {"domain": "networking"}
+    },
+    {
+      "id": "http.api.valid_get_and_content_type",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Valid GET request status, JSON content-type, and body contract",
+      "description": "Independently verifies a valid GET request returns HTTP 200 with application/json Content-Type and parseable JSON body.",
+      "mandatory": true,
+      "domains": ["networking"],
+      "categories": ["networking.http_api"],
+      "capabilities": [],
+      "check_kind": "http.api.valid_get_and_content_type",
+      "acceptance_criteria": "Observed HTTP status is 200, Content-Type contains application/json, and body parses as valid JSON.",
+      "adapter_type": "ulvo_http_api",
+      "conflicts_with": [],
+      "metadata": {"domain": "networking"}
+    },
+    {
+      "id": "http.api.invalid_input_rejection",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Invalid input rejection (400/422)",
+      "description": "Independently sends centrally controlled malformed/invalid payloads and verifies client-error rejection (400 or 422) rather than 2xx acceptance or 5xx crash.",
+      "mandatory": true,
+      "domains": ["networking"],
+      "categories": ["networking.http_api"],
+      "capabilities": [],
+      "check_kind": "http.api.invalid_input_rejection",
+      "acceptance_criteria": "Malformed JSON and missing-required-field POST requests return HTTP 400 or 422.",
+      "adapter_type": "ulvo_http_api",
+      "conflicts_with": [],
+      "metadata": {"domain": "networking"}
+    },
+    {
+      "id": "http.api.missing_resource",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Missing resource returns HTTP 404",
+      "description": "Independently requests a non-existent resource path and verifies HTTP 404 Not Found.",
+      "mandatory": true,
+      "domains": ["networking"],
+      "categories": ["networking.http_api"],
+      "capabilities": [],
+      "check_kind": "http.api.missing_resource",
+      "acceptance_criteria": "Request to declared missing_path returns HTTP 404.",
+      "adapter_type": "ulvo_http_api",
+      "conflicts_with": [],
+      "metadata": {"domain": "networking"}
+    },
+    {
+      "id": "http.api.state_consistency",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Create-then-read state consistency",
+      "description": "Independently POSTs a centrally controlled seeded item and verifies via a separate GET request that the created item is persisted and observable.",
+      "mandatory": true,
+      "domains": ["networking"],
+      "categories": ["networking.http_api"],
+      "capabilities": [],
+      "check_kind": "http.api.state_consistency",
+      "acceptance_criteria": "POST returns 200/201 and subsequent independent GET contains the exact seeded item identifier and value.",
+      "adapter_type": "ulvo_http_api",
+      "conflicts_with": [],
+      "metadata": {"domain": "networking"}
+    },
+    {
+      "id": "http.api.redirect_and_timeout_safety",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Bounded response time and loopback redirect safety",
+      "description": "Verifies responses complete within bounded timeout and never issue redirects to non-loopback external destinations.",
+      "mandatory": true,
+      "domains": ["networking"],
+      "categories": ["networking.http_api"],
+      "capabilities": [],
+      "check_kind": "http.api.redirect_and_timeout_safety",
+      "acceptance_criteria": "No request times out unexpectedly and no HTTP 3xx Location header targets a non-loopback host.",
+      "adapter_type": "ulvo_http_api",
+      "conflicts_with": [],
+      "metadata": {"domain": "networking"}
+    }
+  ],
+  "profiles": [
+    {
+      "id": "networking.http_api",
+      "version": "1.0.0",
+      "domain": "networking",
+      "category": "networking.http_api",
+      "title": "Loopback HTTP API Service Qualification Profile",
+      "description": "Centralized qualification for disposable loopback HTTP API services verifying availability, status/JSON contracts, input validation, 404 handling, state consistency, and redirect/timeout safety.",
+      "mandatory_requirement_ids": [
+        "universal.ulvo_runtime_resolvable",
+        "http.api.availability",
+        "http.api.valid_get_and_content_type",
+        "http.api.invalid_input_rejection",
+        "http.api.missing_resource",
+        "http.api.state_consistency",
+        "http.api.redirect_and_timeout_safety"
+      ],
+      "prerequisite_requirement_ids": [
+        "universal.ulvo_runtime_resolvable",
+        "http.api.availability"
+      ],
+      "optional_requirement_ids": [],
+      "capability_requirement_ids": {},
+      "required_contract_fields": ["http_binding"],
+      "metadata": {"domain": "networking", "loopback_only": true}
+    }
+  ]
+}

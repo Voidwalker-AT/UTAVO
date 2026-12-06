@@ -116,7 +116,7 @@ def test_agent_gateway_capabilities_search_and_approval_enforcement(tmp_path: Pa
     assert cap.ok is True
     assert cap.protocol_version == "1.0"
     assert cap.catalog_hash is not None
-    assert len(cap.result["profiles"]) == 6
+    assert len(cap.result["profiles"]) >= 6
     assert len(cap.result["operations"]) >= 10
     assert "local_stdio_mcp_server" in cap.result["implemented_capabilities"]
     assert cap.result["approval_requirements"]["execution_requires_exact_consolidated_plan_id"] is True
