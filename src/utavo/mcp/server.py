@@ -279,6 +279,35 @@ def _tool_definitions() -> List[Dict[str, Any]]:
             },
             "annotations": {"readOnlyHint": True, "destructiveHint": False},
         },
+        {
+            "name": "verify_agent_claim",
+            "description": "Independently verify an AI coding agent's completion, fix, non-regression, or freshness claim against persisted UTAVO evidence.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "claim_type": {
+                        "type": "string",
+                        "enum": [
+                            "product_qualified",
+                            "requirement_passed",
+                            "failure_resolved",
+                            "no_regressions",
+                            "full_verification_accepted",
+                            "evidence_fresh_for_source",
+                        ],
+                    },
+                    "run_id": {"type": "string"},
+                    "baseline_run_id": {"type": "string"},
+                    "requirement_ids": {"type": "array", "items": {"type": "string"}},
+                    "agent_statement": {"type": "string"},
+                    "check_source_freshness": {"type": "boolean"},
+                },
+                "required": ["project_id", "claim_type"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
     ]
 
 
@@ -475,6 +504,16 @@ class UtavoMcpServer:
             )
         if name == "self_verify_test_pack":
             return gw.self_verify_pack(str(a["pack_path"]))
+        if name == "verify_agent_claim":
+            return gw.verify_agent_claim(
+                str(a["project_id"]),
+                str(a["claim_type"]),
+                run_id=a.get("run_id"),
+                baseline_run_id=a.get("baseline_run_id"),
+                requirement_ids=a.get("requirement_ids"),
+                agent_statement=str(a.get("agent_statement", "")),
+                check_source_freshness=bool(a.get("check_source_freshness", True)),
+            )
         return gw._err(name, GatewayErrorCode.UNSUPPORTED_OPERATION, f"Unhandled tool: {name!r}")
 
     def _wrap_tool_result(self, resp: GatewayResponse) -> Dict[str, Any]:

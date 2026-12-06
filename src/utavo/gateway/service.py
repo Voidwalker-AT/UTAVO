@@ -1481,3 +1481,45 @@ class AgentGateway:
         preview = preview_pack_applicability(pack, products_meta)
         return self._ok("preview_pack", preview)
 
+    # ------------------------------------------------------------------
+    # Independent AI-agent claim verification (Milestone 6)
+    # ------------------------------------------------------------------
+    def verify_agent_claim(
+        self,
+        project_id: str,
+        claim_type: str,
+        run_id: Optional[str] = None,
+        baseline_run_id: Optional[str] = None,
+        requirement_ids: Optional[List[str]] = None,
+        agent_statement: str = "",
+        check_source_freshness: bool = True,
+    ) -> GatewayResponse:
+        from ..models.claims import AgentClaimRequest, ClaimType
+        from ..services.claim_verification_service import ClaimVerificationService
+
+        try:
+            ct = ClaimType(claim_type)
+        except ValueError:
+            return self._err(
+                "verify_agent_claim",
+                GatewayErrorCode.INVALID_INPUT,
+                f"Unsupported claim_type: {claim_type!r}. Valid: {[c.value for c in ClaimType]}",
+            )
+        svc = ClaimVerificationService(
+            project_service=self.project_service,
+            qualification_service=self.qualification_service,
+            verification_service=self.verification_service,
+        )
+        res = svc.verify_claim(
+            AgentClaimRequest(
+                project_id=project_id,
+                claim_type=ct,
+                run_id=run_id,
+                baseline_run_id=baseline_run_id,
+                requirement_ids=list(requirement_ids or []),
+                agent_statement=agent_statement,
+                check_source_freshness=check_source_freshness,
+            )
+        )
+        return self._ok("verify_agent_claim", res.model_dump(mode="json"))
+
