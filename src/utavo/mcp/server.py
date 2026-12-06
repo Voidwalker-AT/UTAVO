@@ -308,6 +308,17 @@ def _tool_definitions() -> List[Dict[str, Any]]:
             },
             "annotations": {"readOnlyHint": True, "destructiveHint": False},
         },
+        {
+            "name": "suggest_product_onboarding",
+            "description": "Read-only static inspection of a project directory producing evidence-backed UTAVO classification and binding suggestions (never auto-applied).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"project_path": {"type": "string"}},
+                "required": ["project_path"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
     ]
 
 
@@ -514,6 +525,8 @@ class UtavoMcpServer:
                 agent_statement=str(a.get("agent_statement", "")),
                 check_source_freshness=bool(a.get("check_source_freshness", True)),
             )
+        if name == "suggest_product_onboarding":
+            return gw.suggest_onboarding(str(a["project_path"]))
         return gw._err(name, GatewayErrorCode.UNSUPPORTED_OPERATION, f"Unhandled tool: {name!r}")
 
     def _wrap_tool_result(self, resp: GatewayResponse) -> Dict[str, Any]:

@@ -1523,3 +1523,15 @@ class AgentGateway:
         )
         return self._ok("verify_agent_claim", res.model_dump(mode="json"))
 
+    # ------------------------------------------------------------------
+    # Evidence-backed universal product onboarding (Milestone 8)
+    # ------------------------------------------------------------------
+    def suggest_onboarding(self, project_path: str) -> GatewayResponse:
+        from ..discovery.onboarding import inspect_project_for_onboarding
+
+        try:
+            report = inspect_project_for_onboarding(Path(project_path))
+        except Exception as exc:
+            return self._err("suggest_onboarding", GatewayErrorCode.INVALID_INPUT, str(exc))
+        return self._ok("suggest_onboarding", report.model_dump(mode="json"))
+
