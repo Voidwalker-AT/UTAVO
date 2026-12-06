@@ -209,41 +209,42 @@ def run_ulvo_command(
     stderr_path = evidence_dir / f"{artifact_prefix}.stderr.log"
     meta_path = evidence_dir / f"{artifact_prefix}.ulvo_meta.json"
 
-    popen_kwargs: Dict[str, Any] = {
-        "cwd": str(resolved_root),
-        "stdin": subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.PIPE,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
-        "env": ulvo_env,
-        "shell": False,
-    }
-    if sys.platform != "win32":
-        popen_kwargs["start_new_session"] = True
+    from ..models.policy import ExecutionPolicy
+    from .process_control import run_bounded_command
 
     t0 = time.monotonic()
+    pol = ExecutionPolicy(
+        timeout_seconds=timeout_seconds,
+        max_stdout_bytes=2 * 1024 * 1024,
+        max_stderr_bytes=1 * 1024 * 1024,
+        enforce_process_tree_cleanup=True,
+    )
     try:
-        proc = subprocess.Popen(full_argv, **popen_kwargs)
-        try:
-            raw_stdout, raw_stderr = proc.communicate(
-                input=stdin_text, timeout=timeout_seconds
-            )
-        except subprocess.TimeoutExpired:
-            cleanup_info = terminate_process_tree(proc)
-            try:
-                raw_stdout, raw_stderr = proc.communicate(timeout=5.0)
-            except subprocess.TimeoutExpired:
-                raw_stdout, raw_stderr = "", ""
-            dur_ms = (time.monotonic() - t0) * 1000.0
-            stdout_path.write_text(raw_stdout or "", encoding="utf-8")
-            stderr_path.write_text(raw_stderr or "", encoding="utf-8")
+        bres = run_bounded_command(
+            full_argv,
+            cwd=resolved_root,
+            policy=pol,
+            env=ulvo_env,
+            stdin_text=stdin_text,
+        )
+        raw_stdout = bres.stdout
+        raw_stderr = bres.stderr
+        if bres.timed_out:
+            cleanup_info = {
+                "method": bres.process_tree_cleanup_mechanism,
+                "terminated": bres.process_tree_terminated,
+                "stdout_truncated": bres.stdout_truncated,
+                "stderr_truncated": bres.stderr_truncated,
+            }
+            stdout_path.write_text(raw_stdout, encoding="utf-8")
+            stderr_path.write_text(raw_stderr, encoding="utf-8")
             meta = {
                 "timed_out": True,
                 "timeout_seconds": timeout_seconds,
                 "command_argv": full_argv,
                 "tree_cleanup": cleanup_info,
+                "stdout_truncated": bres.stdout_truncated,
+                "stderr_truncated": bres.stderr_truncated,
             }
             meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
             return {
@@ -251,9 +252,11 @@ def run_ulvo_command(
                 "exit_code": None,
                 "process_exit_code": None,
                 "envelope_exit_code": None,
-                "duration_ms": dur_ms,
-                "stdout": raw_stdout or "",
-                "stderr": raw_stderr or "",
+                "duration_ms": bres.duration_ms,
+                "stdout": raw_stdout,
+                "stderr": raw_stderr,
+                "stdout_truncated": bres.stdout_truncated,
+                "stderr_truncated": bres.stderr_truncated,
                 "stdout_path": str(stdout_path),
                 "stderr_path": str(stderr_path),
                 "meta_path": str(meta_path),
@@ -265,6 +268,11 @@ def run_ulvo_command(
                 ),
                 "tree_cleanup": cleanup_info,
             }
+        # Mirror original proc.returncode variable for downstream envelope parsing
+        class _ProcProxy:
+            returncode = bres.exit_code
+
+        proc = _ProcProxy()  # type: ignore[assignment]
     except OSError as exc:
         dur_ms = (time.monotonic() - t0) * 1000.0
         meta = {"launch_error": str(exc), "command_argv": full_argv}

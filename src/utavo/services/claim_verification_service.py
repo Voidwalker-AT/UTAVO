@@ -21,11 +21,13 @@ from .verification_service import VerificationService
 def _source_matches(recorded: Optional[Dict[str, Any]], current: Dict[str, Any]) -> bool:
     if not recorded:
         return False
-    return (
-        recorded.get("kind") == current.get("kind")
-        and recorded.get("git_head") == current.get("git_head")
-        and recorded.get("git_dirty") == current.get("git_dirty")
-    )
+    # Clean Git HEAD match is required to claim source freshness; dirty Git trees or
+    # non-Git directories cannot distinguish two different edits without a content digest.
+    if current.get("kind") != "git_repository" or recorded.get("kind") != "git_repository":
+        return False
+    if recorded.get("git_dirty") is not False or current.get("git_dirty") is not False:
+        return False
+    return bool(recorded.get("git_head")) and recorded.get("git_head") == current.get("git_head")
 
 
 class ClaimVerificationService:

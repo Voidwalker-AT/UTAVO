@@ -38,6 +38,8 @@ class PackSelfCheckCase(BaseModel):
 
 
 class TestPackDefinition(BaseModel):
+    __test__ = False
+
     pack_id: str
     version: str = "1.0.0"
     title: str
@@ -202,10 +204,11 @@ def _evaluate_self_check_case(case: PackSelfCheckCase) -> Tuple[RequirementVerdi
     if ck.startswith("systems."):
         v, msg, _ = evaluate_systems_utility_observations(ck, case.observed)
         return v, msg
-    # Generic deterministic boolean check for custom pack requirements
-    if case.observed.get("ok") is True:
-        return RequirementVerdict.PASSED, str(case.observed.get("message", "Custom pack check passed."))
-    return RequirementVerdict.FAILED, str(case.observed.get("error", "Custom pack check failed."))
+    if ck.startswith("pack.custom."):
+        if case.observed.get("ok") is True:
+            return RequirementVerdict.PASSED, str(case.observed.get("message", "Custom pack check passed."))
+        return RequirementVerdict.FAILED, str(case.observed.get("error", "Custom pack check failed."))
+    return RequirementVerdict.UNSUPPORTED, f"Unknown or unregistered evaluator for check_kind: {ck!r}"
 
 
 def self_verify_pack(pack: TestPackDefinition) -> PackSelfVerifyReport:

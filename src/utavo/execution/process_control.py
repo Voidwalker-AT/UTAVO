@@ -159,6 +159,7 @@ def run_bounded_command(
     cwd: Path,
     policy: Optional[ExecutionPolicy] = None,
     env: Optional[Dict[str, str]] = None,
+    stdin_text: Optional[str] = None,
 ) -> BoundedProcessResult:
     """Execute a subprocess under strict timeout, output byte limits, scope check, and process-tree cleanup."""
     pol = policy or ExecutionPolicy()
@@ -170,6 +171,7 @@ def run_bounded_command(
     popen_kwargs: Dict[str, object] = {
         "cwd": str(resolved_cwd),
         "env": env,
+        "stdin": subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
     }
@@ -189,6 +191,25 @@ def run_bounded_command(
             job = None
     elif os.name != "nt" and pol.enforce_process_tree_cleanup:
         mechanism = "posix_process_group"
+
+    if stdin_text is not None and proc.stdin is not None:
+        def _feed_stdin(pipe, data: bytes) -> None:
+            try:
+                pipe.write(data)
+                pipe.flush()
+            except Exception:
+                pass
+            finally:
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
+
+        threading.Thread(
+            target=_feed_stdin,
+            args=(proc.stdin, stdin_text.encode("utf-8", errors="replace")),
+            daemon=True,
+        ).start()
 
     out_holder: List[Tuple[bytes, bool]] = []
     err_holder: List[Tuple[bytes, bool]] = []

@@ -82,7 +82,7 @@ class UlvoLifecycleAdapter:
                     content = ready_file.read_text(encoding="utf-8", errors="replace")
                 except OSError:
                     content = ""
-                if ready_marker in content:
+                if any(ln.strip() == ready_marker for ln in content.splitlines()):
                     ready = True
                     break
             if proc.poll() is not None:
@@ -268,17 +268,28 @@ class UlvoLifecycleAdapter:
                     active_proc = None
                     raw_obs = {"cleaned_up": cleaned, "shutdown_ok": cleaned, "exit_code": rc}
                 elif r.check_kind == "lifecycle.invalid_config":
-                    p_inv = subprocess.run(
+                    from ..models.policy import ExecutionPolicy
+                    from .process_control import run_bounded_command
+
+                    pol_inv = ExecutionPolicy(
+                        timeout_seconds=wait_s,
+                        max_stdout_bytes=65_536,
+                        max_stderr_bytes=65_536,
+                        allowed_working_dir=str(root_resolved),
+                        enforce_process_tree_cleanup=True,
+                    )
+                    p_inv = run_bounded_command(
                         [ulvo_exe, "run", "--keep-env", str(root_resolved)] + invalid_cmd,
-                        cwd=str(root_resolved),
-                        capture_output=True,
-                        text=True,
-                        timeout=wait_s,
+                        cwd=root_resolved,
+                        policy=pol_inv,
                     )
                     raw_obs = {
-                        "exit_code": p_inv.returncode,
+                        "exit_code": p_inv.exit_code,
+                        "timed_out": p_inv.timed_out,
                         "stdout": (p_inv.stdout or "")[:2048],
                         "stderr": (p_inv.stderr or "")[:2048],
+                        "stdout_truncated": p_inv.stdout_truncated,
+                        "stderr_truncated": p_inv.stderr_truncated,
                     }
                 elif r.check_kind == "lifecycle.restart_recovery":
                     if active_proc is not None:

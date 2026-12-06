@@ -181,12 +181,15 @@ class ReportingService:
 
         ev_dir_str: Optional[str] = report.get("evidence_dir")
         if ev_dir_str:
-            ev_dir = Path(ev_dir_str)
+            ev_dir = Path(ev_dir_str).resolve()
             if ev_dir.is_dir():
                 for p in sorted(ev_dir.rglob("*")):
-                    if p.is_file():
-                        rel = str(p.relative_to(ev_dir)).replace("\\", "/")
-                        entries[f"evidence/{rel}"] = p.read_bytes()
+                    if p.is_file() and not p.is_symlink():
+                        resolved_p = p.resolve()
+                        if not resolved_p.is_relative_to(ev_dir):
+                            continue
+                        rel = str(resolved_p.relative_to(ev_dir)).replace("\\", "/")
+                        entries[f"evidence/{rel}"] = resolved_p.read_bytes()
 
         manifest_lines = [
             f"{_sha256_bytes(data)}  {name}" for name, data in sorted(entries.items())

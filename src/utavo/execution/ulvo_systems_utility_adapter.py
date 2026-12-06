@@ -76,18 +76,36 @@ class UlvoSystemsUtilityAdapter:
         root_resolved: Path,
         cmd_template: List[str],
         work_dir: Path,
-    ) -> subprocess.CompletedProcess[str]:
+    ) -> Any:
+        from ..models.policy import ExecutionPolicy
+        from .process_control import run_bounded_command
+
         cmd = [str(arg).replace("{work_dir}", str(work_dir)) for arg in cmd_template]
         env = dict(os.environ)
         env["UTAVO_DISPOSABLE_DIR"] = str(work_dir)
-        return subprocess.run(
-            [ulvo_exe, "run", "--keep-env", str(root_resolved)] + cmd,
-            cwd=str(root_resolved),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=self.timeout_seconds,
+        pol = ExecutionPolicy(
+            timeout_seconds=self.timeout_seconds,
+            max_stdout_bytes=262_144,
+            max_stderr_bytes=262_144,
+            allowed_working_dir=str(root_resolved),
+            enforce_process_tree_cleanup=True,
         )
+        bres = run_bounded_command(
+            [ulvo_exe, "run", "--keep-env", str(root_resolved)] + cmd,
+            cwd=root_resolved,
+            policy=pol,
+            env=env,
+        )
+
+        class _CompatProc:
+            returncode = bres.exit_code
+            stdout = bres.stdout
+            stderr = bres.stderr
+            timed_out = bres.timed_out
+            stdout_truncated = bres.stdout_truncated
+            stderr_truncated = bres.stderr_truncated
+
+        return _CompatProc()
 
     def execute_plan(
         self,

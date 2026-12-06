@@ -17,6 +17,8 @@ def is_loopback_url(url: str) -> Tuple[bool, str]:
         return False, f"Malformed URL: {exc}"
     if parsed.scheme not in ("http", "https"):
         return False, f"Unsupported URL scheme {parsed.scheme!r}; only http/https allowed."
+    if parsed.username or parsed.password:
+        return False, "URL userinfo/credentials are not permitted."
     host = (parsed.hostname or "").lower()
     if host not in _LOOPBACK_HOSTS:
         return False, f"Non-loopback destination rejected: host={host!r} (only loopback hosts permitted)."
@@ -24,9 +26,11 @@ def is_loopback_url(url: str) -> Tuple[bool, str]:
 
 
 def validate_redirect_location(location: Optional[str]) -> Tuple[bool, str]:
-    """Reject any HTTP 3xx redirect pointing to a non-loopback host."""
+    """Reject any HTTP 3xx redirect pointing to a non-loopback host (including protocol-relative //host)."""
     if not location:
         return True, "no redirect"
+    if location.startswith("//"):
+        return False, f"Protocol-relative redirect rejected: {location!r}"
     if location.startswith("/"):
         return True, "relative redirect"
     return is_loopback_url(location)
