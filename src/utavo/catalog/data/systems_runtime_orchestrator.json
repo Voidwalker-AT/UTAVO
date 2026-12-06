@@ -1,0 +1,109 @@
+{
+  "catalog_version": "1.0.0",
+  "requirements": [
+    {
+      "id": "orchestrator.binary_and_version_identity",
+      "version": "1.0.0",
+      "level": "L1",
+      "title": "Runtime orchestrator binary and version identity",
+      "description": "Independently verifies the candidate orchestrator executable responds to --version with exit code 0 and non-empty version output.",
+      "mandatory": true,
+      "domains": ["systems"],
+      "categories": ["systems.runtime_orchestrator"],
+      "capabilities": [],
+      "check_kind": "orchestrator.binary_and_version_identity",
+      "acceptance_criteria": "Candidate binary exits 0 on --version with non-empty version string and recorded SHA-256.",
+      "adapter_type": "native_runtime_orchestrator",
+      "conflicts_with": [],
+      "metadata": {"domain": "systems"}
+    },
+    {
+      "id": "orchestrator.exit_code_fidelity",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Runtime orchestrator native exit-code fidelity",
+      "description": "Verifies child process exit codes (0 and non-zero) propagate faithfully through the orchestrator inside an isolated vault.",
+      "mandatory": true,
+      "domains": ["systems"],
+      "categories": ["systems.runtime_orchestrator"],
+      "capabilities": [],
+      "check_kind": "orchestrator.exit_code_fidelity",
+      "acceptance_criteria": "Zero-exit workload returns 0 and exit-7 workload returns non-zero (7) without masking failures.",
+      "adapter_type": "native_runtime_orchestrator",
+      "conflicts_with": [],
+      "metadata": {"domain": "systems"}
+    },
+    {
+      "id": "orchestrator.missing_manifest_fail_closed",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Runtime orchestrator fails closed on missing project manifest",
+      "description": "Verifies invoking the orchestrator on a directory lacking a connector manifest fails closed with non-zero exit code instead of silently falling back to host runtime.",
+      "mandatory": true,
+      "domains": ["systems"],
+      "categories": ["systems.runtime_orchestrator"],
+      "capabilities": [],
+      "check_kind": "orchestrator.missing_manifest_fail_closed",
+      "acceptance_criteria": "Missing manifest invocation exits non-zero and emits a diagnostic error.",
+      "adapter_type": "native_runtime_orchestrator",
+      "conflicts_with": [],
+      "metadata": {"domain": "systems"}
+    },
+    {
+      "id": "orchestrator.structured_json_receipt",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Runtime orchestrator structured JSON output contract",
+      "description": "Verifies --json status/inspection returns valid parseable JSON.",
+      "mandatory": true,
+      "domains": ["systems"],
+      "categories": ["systems.runtime_orchestrator"],
+      "capabilities": [],
+      "check_kind": "orchestrator.structured_json_receipt",
+      "acceptance_criteria": "Structured JSON command exits 0 and emits valid JSON object.",
+      "adapter_type": "native_runtime_orchestrator",
+      "conflicts_with": [],
+      "metadata": {"domain": "systems"}
+    },
+    {
+      "id": "orchestrator.reclamation_plan_readonly_safety",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Runtime orchestrator read-only reclamation dry-run safety",
+      "description": "Verifies dry-run storage/cache reclamation planning does not delete files inside an isolated vault.",
+      "mandatory": true,
+      "domains": ["systems"],
+      "categories": ["systems.runtime_orchestrator"],
+      "capabilities": [],
+      "check_kind": "orchestrator.reclamation_plan_readonly_safety",
+      "acceptance_criteria": "Dry-run reclamation planning exits 0 and preserves sentinel files in the isolated vault.",
+      "adapter_type": "native_runtime_orchestrator",
+      "conflicts_with": [],
+      "metadata": {"domain": "systems"}
+    }
+  ],
+  "profiles": [
+    {
+      "id": "systems.runtime_orchestrator",
+      "version": "1.0.0",
+      "domain": "systems",
+      "category": "systems.runtime_orchestrator",
+      "title": "Runtime & Environment Orchestrator Qualification Profile",
+      "description": "Independent native-harness qualification profile for runtime/environment orchestrators such as ULVO (avoids circular verification by executing candidate binary directly in isolated disposable vaults).",
+      "mandatory_requirement_ids": [
+        "orchestrator.binary_and_version_identity",
+        "orchestrator.exit_code_fidelity",
+        "orchestrator.missing_manifest_fail_closed",
+        "orchestrator.structured_json_receipt",
+        "orchestrator.reclamation_plan_readonly_safety"
+      ],
+      "prerequisite_requirement_ids": [
+        "orchestrator.binary_and_version_identity"
+      ],
+      "optional_requirement_ids": [],
+      "capability_requirement_ids": {},
+      "required_contract_fields": ["orchestrator_binding"],
+      "metadata": {"domain": "systems", "anti_circularity": "native_direct_harness"}
+    }
+  ]
+}

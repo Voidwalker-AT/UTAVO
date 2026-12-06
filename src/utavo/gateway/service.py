@@ -150,6 +150,7 @@ class AgentGateway:
                 "ulvo_http_api",
                 "ulvo_lifecycle",
                 "ulvo_systems_utility",
+                "native_runtime_orchestrator",
                 "ulvo_pytest",
             ],
             "approval_requirements": {
