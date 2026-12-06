@@ -1,0 +1,94 @@
+{
+  "catalog_version": "1.0.0",
+  "requirements": [
+    {
+      "id": "systems.utility.disposable_fs_safety",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "System utility disposable filesystem boundary safety",
+      "description": "Verifies system utility writes expected outputs strictly inside its assigned disposable working directory without escaping scope.",
+      "mandatory": true,
+      "domains": ["systems"],
+      "categories": ["systems.utility"],
+      "capabilities": [],
+      "check_kind": "systems.disposable_fs_safety",
+      "acceptance_criteria": "Utility exits 0 and creates expected output strictly within the disposable working directory.",
+      "adapter_type": "ulvo_systems_utility",
+      "conflicts_with": [],
+      "metadata": {"domain": "systems"}
+    },
+    {
+      "id": "systems.utility.deterministic_exit_codes",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "System utility deterministic exit codes and error diagnostics",
+      "description": "Verifies valid invocation exits 0 and invalid invocation exits non-zero with a clean diagnostic message (no unhandled traceback).",
+      "mandatory": true,
+      "domains": ["systems"],
+      "categories": ["systems.utility"],
+      "capabilities": [],
+      "check_kind": "systems.deterministic_exit_codes",
+      "acceptance_criteria": "Valid command returns 0; invalid command returns non-zero with diagnostic stderr and no unhandled traceback.",
+      "adapter_type": "ulvo_systems_utility",
+      "conflicts_with": [],
+      "metadata": {"domain": "systems"}
+    },
+    {
+      "id": "systems.utility.idempotent_repeat_execution",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "System utility idempotent repeat execution",
+      "description": "Verifies repeated execution of the utility on the same disposable directory produces consistent deterministic output.",
+      "mandatory": true,
+      "domains": ["systems"],
+      "categories": ["systems.utility"],
+      "capabilities": [],
+      "check_kind": "systems.idempotent_repeat_execution",
+      "acceptance_criteria": "Two consecutive executions succeed (exit 0) and produce identical output digests.",
+      "adapter_type": "ulvo_systems_utility",
+      "conflicts_with": [],
+      "metadata": {"domain": "systems"}
+    },
+    {
+      "id": "systems.utility.owned_child_cleanup",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "System utility owned child process cleanup",
+      "description": "Verifies any owned child process spawned by the utility exits cleanly before completion without leaving lingering child processes.",
+      "mandatory": true,
+      "domains": ["systems"],
+      "categories": ["systems.utility"],
+      "capabilities": [],
+      "check_kind": "systems.owned_child_cleanup",
+      "acceptance_criteria": "Utility completes cleanly and no tracked child PID remains alive after exit.",
+      "adapter_type": "ulvo_systems_utility",
+      "conflicts_with": [],
+      "metadata": {"domain": "systems"}
+    }
+  ],
+  "profiles": [
+    {
+      "id": "systems.utility",
+      "version": "1.0.0",
+      "domain": "systems",
+      "category": "systems.utility",
+      "title": "System Utility & Runtime Orchestrator Qualification Profile",
+      "description": "Bounded qualification for system utilities and runtime tools operating in disposable directories (filesystem safety, deterministic exit codes, idempotency, owned child process cleanup).",
+      "mandatory_requirement_ids": [
+        "universal.ulvo_runtime_resolvable",
+        "systems.utility.disposable_fs_safety",
+        "systems.utility.deterministic_exit_codes",
+        "systems.utility.idempotent_repeat_execution",
+        "systems.utility.owned_child_cleanup"
+      ],
+      "prerequisite_requirement_ids": [
+        "universal.ulvo_runtime_resolvable",
+        "systems.utility.disposable_fs_safety"
+      ],
+      "optional_requirement_ids": [],
+      "capability_requirement_ids": {},
+      "required_contract_fields": ["utility_binding"],
+      "metadata": {"domain": "systems", "scope": "disposable_workspace_only"}
+    }
+  ]
+}

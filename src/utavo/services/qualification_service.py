@@ -13,6 +13,7 @@ from ..execution.ulvo_db_relational_adapter import UlvoDbRelationalAdapter
 from ..execution.ulvo_dl_numerical_adapter import UlvoStructuredNumericalAdapter
 from ..execution.ulvo_http_api_adapter import UlvoHttpApiAdapter
 from ..execution.ulvo_lifecycle_adapter import UlvoLifecycleAdapter
+from ..execution.ulvo_systems_utility_adapter import UlvoSystemsUtilityAdapter
 from ..models.qualification import (
     ProductClassification,
     QualificationPlan,
@@ -152,6 +153,12 @@ class QualificationService:
                 timeout_seconds=timeout_seconds,
                 seed=seed,
             ),
+            "ulvo_systems_utility": lambda: UlvoSystemsUtilityAdapter(
+                evidence_root=self.evidence_root,
+                ulvo_bin=self.ulvo_bin,
+                timeout_seconds=timeout_seconds,
+                seed=seed,
+            ),
         }
         domain_adapters = sorted(
             {r.adapter_type for r in plan.applicable_requirements if r.adapter_type != "ulvo_runtime"}
@@ -258,6 +265,12 @@ class QualificationService:
                 seed=seed,
             ),
             "ulvo_lifecycle": lambda: UlvoLifecycleAdapter(
+                evidence_root=self.evidence_root,
+                ulvo_bin=self.ulvo_bin,
+                timeout_seconds=timeout_seconds,
+                seed=seed,
+            ),
+            "ulvo_systems_utility": lambda: UlvoSystemsUtilityAdapter(
                 evidence_root=self.evidence_root,
                 ulvo_bin=self.ulvo_bin,
                 timeout_seconds=timeout_seconds,
