@@ -1535,3 +1535,34 @@ class AgentGateway:
             return self._err("suggest_onboarding", GatewayErrorCode.INVALID_INPUT, str(exc))
         return self._ok("suggest_onboarding", report.model_dump(mode="json"))
 
+    # ------------------------------------------------------------------
+    # Consolidated reporting & self-verifying receipt export (Milestone 9)
+    # ------------------------------------------------------------------
+    def generate_verification_report(self, run_id: str, fmt: str = "json") -> GatewayResponse:
+        from ..services.reporting_service import ReportingService
+
+        try:
+            uid = UUID(run_id)
+            svc = ReportingService(self.project_service, self.qualification_service, self.verification_service)
+            rep = svc.build_consolidated_report(uid)
+            if fmt == "json":
+                return self._ok("generate_verification_report", rep, run_id=run_id)
+            if fmt == "markdown":
+                return self._ok("generate_verification_report", {"format": "markdown", "content": svc.render_markdown(rep)}, run_id=run_id)
+            if fmt == "html":
+                return self._ok("generate_verification_report", {"format": "html", "content": svc.render_html(rep)}, run_id=run_id)
+            return self._err("generate_verification_report", GatewayErrorCode.INVALID_INPUT, f"Unsupported format: {fmt!r}")
+        except Exception as exc:
+            return self._err("generate_verification_report", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+    def export_receipt_bundle(self, run_id: str, output_zip: str) -> GatewayResponse:
+        from ..services.reporting_service import ReportingService
+
+        try:
+            uid = UUID(run_id)
+            svc = ReportingService(self.project_service, self.qualification_service, self.verification_service)
+            info = svc.export_receipt_bundle(uid, Path(output_zip))
+            return self._ok("export_receipt_bundle", info, run_id=run_id)
+        except Exception as exc:
+            return self._err("export_receipt_bundle", GatewayErrorCode.INVALID_INPUT, str(exc))
+

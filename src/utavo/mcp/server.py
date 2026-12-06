@@ -319,6 +319,20 @@ def _tool_definitions() -> List[Dict[str, Any]]:
             },
             "annotations": {"readOnlyHint": True, "destructiveHint": False},
         },
+        {
+            "name": "get_verification_report",
+            "description": "Generate a consolidated verification report for a run in json, markdown, or html format.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_id": {"type": "string"},
+                    "format": {"type": "string", "enum": ["json", "markdown", "html"]},
+                },
+                "required": ["run_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
     ]
 
 
@@ -527,6 +541,8 @@ class UtavoMcpServer:
             )
         if name == "suggest_product_onboarding":
             return gw.suggest_onboarding(str(a["project_path"]))
+        if name == "get_verification_report":
+            return gw.generate_verification_report(str(a["run_id"]), fmt=str(a.get("format", "json")))
         return gw._err(name, GatewayErrorCode.UNSUPPORTED_OPERATION, f"Unhandled tool: {name!r}")
 
     def _wrap_tool_result(self, resp: GatewayResponse) -> Dict[str, Any]:
