@@ -15,11 +15,13 @@ from enum import Enum
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -45,7 +47,11 @@ def probe_ulvo_capabilities(ulvo_bin: str) -> Dict[str, bool]:
     cached = _ULVO_CAPABILITIES_CACHE.get(key)
     if cached is not None:
         return cached
-    caps = {"supports_receipt_file": False, "supports_session": False}
+    caps = {
+        "supports_receipt_file": False,
+        "supports_session": False,
+        "supports_execution_id": False,
+    }
     try:
         proc = subprocess.run(
             [key, "run", "--help"],
@@ -56,6 +62,7 @@ def probe_ulvo_capabilities(ulvo_bin: str) -> Dict[str, bool]:
         help_text = (proc.stdout or "") + "\n" + (proc.stderr or "")
         caps["supports_receipt_file"] = "--receipt-file" in help_text
         caps["supports_session"] = "--session" in help_text
+        caps["supports_execution_id"] = "--execution-id" in help_text
     except (OSError, subprocess.SubprocessError):
         pass
     _ULVO_CAPABILITIES_CACHE[key] = caps
@@ -326,10 +333,26 @@ def resolve_ulvo_lifecycle(
 def ulvo_keep_env_flags(
     project_root: Path,
     explicit_mode: Optional[UlvoLifecycleMode] = None,
+    *,
+    ulvo_bin: Optional[str] = None,
 ) -> List[str]:
-    """Return ['--keep-env'] for persistent/reusable lifecycles, or [] for disposable."""
-    mode, _ = resolve_ulvo_lifecycle(project_root, explicit_mode=explicit_mode)
+    """Return ['--keep-env'] for legacy persistent lifecycles, or [] for dynamic session-scoped execution.
+
+    When the active ULVO binary supports isolated dynamic sessions (`--session`), all UTAVO
+    adapters default to dynamic session-scoped execution (`[]`, zero permanent vault accumulation)
+    unless persistent mode is explicitly requested via `explicit_mode`, `UTAVO_ULVO_LIFECYCLE=persistent`,
+    or `UTAVO_ULVO_KEEP_ENV=1`.
+    """
+    resolved_bin = ulvo_bin or shutil.which("ulvo")
+    supports_sessions = bool(resolved_bin and probe_ulvo_capabilities(resolved_bin)["supports_session"])
+    mode, source = resolve_ulvo_lifecycle(
+        project_root,
+        explicit_mode=explicit_mode,
+        ulvo_supports_isolated_sessions=supports_sessions,
+    )
     if mode == UlvoLifecycleMode.DISPOSABLE:
+        return []
+    if supports_sessions and source == "default_persistent":
         return []
     return ["--keep-env"]
 
@@ -428,18 +451,29 @@ def run_ulvo_command(
         explicit_mode=lifecycle_mode,
         ulvo_supports_isolated_sessions=caps["supports_session"],
     )
+    use_dynamic_session = (
+        caps["supports_session"]
+        and (resolved_mode == UlvoLifecycleMode.DISPOSABLE or lifecycle_source == "default_persistent")
+    )
+    if use_dynamic_session and resolved_mode != UlvoLifecycleMode.DISPOSABLE:
+        resolved_mode = UlvoLifecycleMode.DISPOSABLE
+        lifecycle_source = "dynamic_session_default"
+
     stdout_path = evidence_dir / f"{artifact_prefix}.stdout.log"
     stderr_path = evidence_dir / f"{artifact_prefix}.stderr.log"
     meta_path = evidence_dir / f"{artifact_prefix}.ulvo_meta.json"
     native_receipt_path = evidence_dir / f"{artifact_prefix}.native_receipt.json"
+    expected_execution_id = uuid.uuid4().hex if caps["supports_execution_id"] else None
 
     extra_flags: List[str] = []
     if session_id and caps["supports_session"]:
         extra_flags.extend(["--session", session_id])
-    elif resolved_mode != UlvoLifecycleMode.DISPOSABLE:
+    elif not use_dynamic_session and resolved_mode != UlvoLifecycleMode.DISPOSABLE:
         extra_flags.append("--keep-env")
     if caps["supports_receipt_file"]:
         extra_flags.extend(["--receipt-file", str(native_receipt_path)])
+    if expected_execution_id:
+        extra_flags.extend(["--execution-id", expected_execution_id])
 
     full_argv = [
         str(ulvo_bin),
@@ -539,15 +573,26 @@ def run_ulvo_command(
     dur_ms = (time.monotonic() - t0) * 1000.0
     clean_stdout, envelope = parse_ulvo_mixed_stdout(raw_stdout or "")
 
-    # Load authoritative out-of-band native ULVO receipt if emitted
+    # Load and strictly validate authoritative out-of-band native ULVO receipt if emitted
     native_receipt: Optional[Dict[str, Any]] = None
+    receipt_validation_error: Optional[str] = None
     if native_receipt_path.is_file():
         try:
             loaded = json.loads(native_receipt_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict) and loaded.get("schema_version") == NATIVE_ULVO_RECEIPT_SCHEMA_VERSION:
+            if not isinstance(loaded, dict) or loaded.get("schema_version") != NATIVE_ULVO_RECEIPT_SCHEMA_VERSION:
+                receipt_validation_error = "invalid_native_receipt_schema"
+            elif expected_execution_id and loaded.get("execution_id") != expected_execution_id:
+                receipt_validation_error = (
+                    f"stale_or_mismatched_execution_id: expected {expected_execution_id}, "
+                    f"got {loaded.get('execution_id')}"
+                )
+            else:
                 native_receipt = loaded
-        except (OSError, json.JSONDecodeError, ValueError):
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            receipt_validation_error = f"malformed_native_receipt: {exc}"
             native_receipt = None
+    elif caps["supports_receipt_file"]:
+        receipt_validation_error = "missing_expected_native_receipt"
 
     # Never allow a parsed envelope to override a non-zero OS exit code to 0
     os_rc = proc.returncode
@@ -584,6 +629,7 @@ def run_ulvo_command(
         **receipt,
         "ulvo_envelope": envelope,
         "native_receipt": native_receipt,
+        "receipt_validation_error": receipt_validation_error,
     }
     meta_path.write_text(json.dumps(meta_payload, indent=2), encoding="utf-8")
     return {
@@ -599,6 +645,7 @@ def run_ulvo_command(
         "meta_path": str(meta_path),
         "ulvo_envelope": envelope,
         "native_receipt": native_receipt,
+        "receipt_validation_error": receipt_validation_error,
         "execution_receipt": receipt,
         "lifecycle_mode": resolved_mode.value,
         "lifecycle_source": lifecycle_source,
@@ -760,12 +807,25 @@ def resolve_ulvo_runtime(
         return rt, {"ulvo_envelope": envelope}, err, None, paths
 
     ulvo_env_dir = normalize_win_path(probe_data.get("prefix"))
-    env_id = envelope.get("environment_id") or (ulvo_env_dir.name if ulvo_env_dir else None)
+    native_rec = res.get("native_receipt") or {}
+    fallback_dir_id = (
+        ulvo_env_dir.parent.name
+        if ulvo_env_dir is not None and ulvo_env_dir.name.lower() == "env"
+        else (ulvo_env_dir.name if ulvo_env_dir else None)
+    )
+    env_id = (
+        native_rec.get("instance_id")
+        or envelope.get("instance_id")
+        or envelope.get("environment_id")
+        or fallback_dir_id
+    )
+    spec_hash = native_rec.get("portable_spec_hash") or envelope.get("portable_spec_hash")
     rt = RuntimeIdentity(
         runner_name=runner_name,
         environment_id=env_id,
         python_executable=probe_data.get("executable"),
         python_version=probe_data.get("version"),
+        specification_hash=spec_hash,
         working_dir=probe_data.get("cwd") or str(resolved_root),
     )
-    return rt, {"ulvo_envelope": envelope, "probe": probe_data}, None, ulvo_env_dir, paths
+    return rt, {"ulvo_envelope": envelope, "native_receipt": native_rec or None, "probe": probe_data}, None, ulvo_env_dir, paths

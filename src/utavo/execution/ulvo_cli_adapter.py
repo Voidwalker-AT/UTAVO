@@ -579,15 +579,28 @@ class UlvoCliQualificationAdapter:
             return rt, {"ulvo_envelope": envelope}, err, None, paths
 
         ulvo_env_dir = _normalize_win_path(probe_data.get("prefix"))
-        env_id = envelope.get("environment_id") or (ulvo_env_dir.name if ulvo_env_dir else None)
+        native_rec = res.get("native_receipt") or {}
+        fallback_dir_id = (
+            ulvo_env_dir.parent.name
+            if ulvo_env_dir is not None and ulvo_env_dir.name.lower() == "env"
+            else (ulvo_env_dir.name if ulvo_env_dir else None)
+        )
+        env_id = (
+            native_rec.get("instance_id")
+            or envelope.get("instance_id")
+            or envelope.get("environment_id")
+            or fallback_dir_id
+        )
+        spec_hash = native_rec.get("portable_spec_hash") or envelope.get("portable_spec_hash")
         rt = RuntimeIdentity(
             runner_name="ulvo_cli",
             environment_id=env_id,
             python_executable=probe_data.get("executable"),
             python_version=probe_data.get("version"),
+            specification_hash=spec_hash,
             working_dir=probe_data.get("cwd") or str(resolved_root),
         )
-        return rt, {"ulvo_envelope": envelope, "probe": probe_data}, None, ulvo_env_dir, paths
+        return rt, {"ulvo_envelope": envelope, "native_receipt": native_rec or None, "probe": probe_data}, None, ulvo_env_dir, paths
 
     def _collect_entrypoint_observation(
         self,
@@ -636,16 +649,23 @@ class UlvoCliQualificationAdapter:
         if resolved_ep:
             ep_path = _normalize_win_path(resolved_ep)
             if ep_path is not None:
+                scratch_root = (
+                    ulvo_env_dir.parent.parent
+                    if ulvo_env_dir is not None and ulvo_env_dir.name.lower() == "env"
+                    else None
+                )
                 if mode == "script":
-                    if ulvo_env_dir is not None:
-                        try:
-                            ep_path.relative_to(ulvo_env_dir)
-                            within_env = True
-                        except ValueError:
-                            within_env = False
+                    for allowed_root in (ulvo_env_dir, scratch_root):
+                        if allowed_root is not None:
+                            try:
+                                ep_path.relative_to(allowed_root)
+                                within_env = True
+                                break
+                            except ValueError:
+                                continue
                 else:
-                    # Module must live inside ULVO env or target project root
-                    for allowed_root in (ulvo_env_dir, resolved_root):
+                    # Module must live inside ULVO env, ULVO scratch sessions root, or target project root
+                    for allowed_root in (ulvo_env_dir, scratch_root, resolved_root):
                         if allowed_root is not None:
                             try:
                                 ep_path.relative_to(allowed_root)
