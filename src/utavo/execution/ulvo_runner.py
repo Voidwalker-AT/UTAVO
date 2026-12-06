@@ -11,15 +11,29 @@ Key invariants:
   a non-zero OS exit code to 0.
 """
 
+from enum import Enum
 import json
 import os
 import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+
+class UlvoLifecycleMode(str, Enum):
+    """Explicit ULVO environment lifecycle contract shared with UTAVO."""
+
+    PERSISTENT = "persistent"
+    REUSABLE = "reusable"
+    DISPOSABLE = "disposable"
+
+
+EXECUTION_RECEIPT_SCHEMA_VERSION = "utavo.ulvo_execution_receipt.v1"
+LIFECYCLE_MARKER_FILENAME = ".utavo_lifecycle.json"
 
 from ..models.testing import RuntimeIdentity
 from .ulvo_pytest_adapter import parse_ulvo_mixed_stdout
@@ -185,28 +199,116 @@ def terminate_process_tree(proc: subprocess.Popen[str]) -> Dict[str, Any]:
     return info
 
 
-def ulvo_keep_env_flags(project_root: Path) -> List[str]:
-    """Return ['--keep-env'] for persistent workspace projects, or [] (ephemeral) for temp/ephemeral roots.
+def resolve_ulvo_lifecycle(
+    project_root: Path,
+    explicit_mode: Optional[UlvoLifecycleMode] = None,
+) -> Tuple[UlvoLifecycleMode, str]:
+    """Resolve the explicit ULVO environment lifecycle mode and its provenance source.
 
-    Prevents temporary/pytest fixture directories from leaking persistent environments
-    into the user's live ULVO vault while preserving warm environments for real projects.
+    Precedence:
+      1. Explicit caller argument (`explicit_mode`)
+      2. Project-level `.utavo_lifecycle.json` marker (`{"lifecycle_mode": "persistent|reusable|disposable"}`)
+      3. Explicit environment variable (`UTAVO_ULVO_LIFECYCLE`, or legacy `UTAVO_ULVO_KEEP_ENV` / `UTAVO_ULVO_EPHEMERAL`)
+      4. Conservative fallback (`disposable` under OS temp dir, `persistent` elsewhere)
     """
+    if explicit_mode is not None:
+        return explicit_mode, "explicit_argument"
+
+    marker = project_root / LIFECYCLE_MARKER_FILENAME
+    if marker.is_file():
+        try:
+            data = json.loads(marker.read_text(encoding="utf-8"))
+            raw_mode = str(data.get("lifecycle_mode", "")).strip().lower()
+            if raw_mode in {m.value for m in UlvoLifecycleMode}:
+                return UlvoLifecycleMode(raw_mode), "project_marker"
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+
+    env_mode = os.environ.get("UTAVO_ULVO_LIFECYCLE", "").strip().lower()
+    if env_mode in {m.value for m in UlvoLifecycleMode}:
+        return UlvoLifecycleMode(env_mode), "env_override"
+
     keep_override = os.environ.get("UTAVO_ULVO_KEEP_ENV", "").strip().lower()
     if keep_override in ("1", "true", "yes"):
-        return ["--keep-env"]
+        return UlvoLifecycleMode.PERSISTENT, "legacy_env_keep"
     ephem_override = os.environ.get("UTAVO_ULVO_EPHEMERAL", "").strip().lower()
     if ephem_override in ("1", "true", "yes"):
-        return []
-    import tempfile
+        return UlvoLifecycleMode.DISPOSABLE, "legacy_env_ephemeral"
 
     try:
         resolved = project_root.resolve()
         tmp_root = Path(tempfile.gettempdir()).resolve()
         if resolved == tmp_root or tmp_root in resolved.parents:
-            return []
+            return UlvoLifecycleMode.DISPOSABLE, "conservative_temp_fallback"
     except OSError:
         pass
+    return UlvoLifecycleMode.PERSISTENT, "default_persistent"
+
+
+def ulvo_keep_env_flags(
+    project_root: Path,
+    explicit_mode: Optional[UlvoLifecycleMode] = None,
+) -> List[str]:
+    """Return ['--keep-env'] for persistent/reusable lifecycles, or [] for disposable."""
+    mode, _ = resolve_ulvo_lifecycle(project_root, explicit_mode=explicit_mode)
+    if mode == UlvoLifecycleMode.DISPOSABLE:
+        return []
     return ["--keep-env"]
+
+
+def build_versioned_execution_receipt(
+    *,
+    command_argv: List[str],
+    lifecycle_mode: UlvoLifecycleMode,
+    lifecycle_source: str,
+    os_exit_code: Optional[int],
+    envelope_exit_code: Optional[int],
+    effective_exit_code: Optional[int],
+    ulvo_envelope: Optional[Dict[str, Any]],
+    timed_out: bool,
+    launch_error: Optional[str],
+    cleanup_result: Optional[Dict[str, Any]],
+    duration_ms: float,
+    stdout_path: str,
+    stderr_path: str,
+) -> Dict[str, Any]:
+    """Build a versioned ULVO-UTAVO execution receipt separating target output from authoritative OS/ULVO metadata."""
+    trust_warning: Optional[str] = None
+    if isinstance(ulvo_envelope, dict):
+        if os_exit_code is not None and os_exit_code != 0 and envelope_exit_code == 0:
+            trust_warning = (
+                "spoofed_or_conflicting_envelope: OS exit code is non-zero while parsed JSON reported exit_code=0; "
+                "OS exit code enforced as authoritative."
+            )
+    if launch_error:
+        status = "launch_error"
+    elif timed_out:
+        status = "timed_out"
+    elif effective_exit_code == 0:
+        status = "ok"
+    else:
+        status = "target_failed"
+
+    env_meta = ulvo_envelope if isinstance(ulvo_envelope, dict) else {}
+    return {
+        "receipt_schema_version": EXECUTION_RECEIPT_SCHEMA_VERSION,
+        "lifecycle_mode": lifecycle_mode.value,
+        "lifecycle_source": lifecycle_source,
+        "command_argv": list(command_argv),
+        "ulvo_status": status,
+        "os_exit_code": os_exit_code,
+        "envelope_exit_code": envelope_exit_code,
+        "effective_exit_code": effective_exit_code,
+        "runtime_identity": env_meta.get("runtime") or env_meta.get("python_version"),
+        "environment_identity": env_meta.get("environment_id") or env_meta.get("env_id"),
+        "timed_out": timed_out,
+        "launch_error": launch_error,
+        "cleanup_result": cleanup_result,
+        "envelope_trust_warning": trust_warning,
+        "duration_ms": round(duration_ms, 2),
+        "stdout_path": stdout_path,
+        "stderr_path": stderr_path,
+    }
 
 
 def run_ulvo_command(
@@ -219,13 +321,15 @@ def run_ulvo_command(
     artifact_prefix: str,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     stdin_text: Optional[str] = None,
+    lifecycle_mode: Optional[UlvoLifecycleMode] = None,
 ) -> Dict[str, Any]:
-    """Run a fixed command inside the target's ULVO environment with bounded timeout & tree cleanup."""
+    """Run a fixed command inside the target's ULVO environment with explicit lifecycle & versioned receipt."""
+    resolved_mode, lifecycle_source = resolve_ulvo_lifecycle(resolved_root, explicit_mode=lifecycle_mode)
     full_argv = [
         str(ulvo_bin),
         "run",
         "--json",
-        *ulvo_keep_env_flags(resolved_root),
+        *([] if resolved_mode == UlvoLifecycleMode.DISPOSABLE else ["--keep-env"]),
         str(resolved_root),
         *target_argv,
     ]
@@ -334,12 +438,23 @@ def run_ulvo_command(
 
     stdout_path.write_text(clean_stdout, encoding="utf-8")
     stderr_path.write_text(raw_stderr or "", encoding="utf-8")
+    receipt = build_versioned_execution_receipt(
+        command_argv=full_argv,
+        lifecycle_mode=resolved_mode,
+        lifecycle_source=lifecycle_source,
+        os_exit_code=os_rc,
+        envelope_exit_code=env_rc,
+        effective_exit_code=effective_rc,
+        ulvo_envelope=envelope,
+        timed_out=False,
+        launch_error=None,
+        cleanup_result=None,
+        duration_ms=dur_ms,
+        stdout_path=str(stdout_path),
+        stderr_path=str(stderr_path),
+    )
     meta_payload = {
-        "command_argv": full_argv,
-        "os_exit_code": os_rc,
-        "envelope_exit_code": env_rc,
-        "effective_exit_code": effective_rc,
-        "duration_ms": dur_ms,
+        **receipt,
         "ulvo_envelope": envelope,
     }
     meta_path.write_text(json.dumps(meta_payload, indent=2), encoding="utf-8")
@@ -355,6 +470,9 @@ def run_ulvo_command(
         "stderr_path": str(stderr_path),
         "meta_path": str(meta_path),
         "ulvo_envelope": envelope,
+        "execution_receipt": receipt,
+        "lifecycle_mode": resolved_mode.value,
+        "lifecycle_source": lifecycle_source,
         "timed_out": False,
         "launch_error": None,
     }

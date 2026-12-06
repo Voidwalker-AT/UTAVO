@@ -1,0 +1,4 @@
+{
+  "lifecycle_mode": "disposable",
+  "reason": "In-repository UTAVO pytest fixture; should not retain persistent ULVO environments."
+}
