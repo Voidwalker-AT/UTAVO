@@ -148,6 +148,7 @@ class AgentGateway:
                 "ulvo_dl_numerical",
                 "ulvo_db_relational",
                 "ulvo_http_api",
+                "ulvo_lifecycle",
                 "ulvo_pytest",
             ],
             "approval_requirements": {

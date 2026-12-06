@@ -1,0 +1,164 @@
+{
+  "catalog_version": "1.0.0",
+  "requirements": [
+    {
+      "id": "lifecycle.desktop.startup_and_readiness",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Desktop application process startup and readiness signal",
+      "description": "Verifies approved executable launches cleanly via ULVO, creates a tracked child process, and emits its readiness signal within bounded timeout.",
+      "mandatory": true,
+      "domains": ["software"],
+      "categories": ["software.desktop_application"],
+      "capabilities": [],
+      "check_kind": "lifecycle.startup_and_readiness",
+      "acceptance_criteria": "Owned process starts with valid PID and emits expected readiness signal within timeout.",
+      "adapter_type": "ulvo_lifecycle",
+      "conflicts_with": [],
+      "metadata": {"domain": "software"}
+    },
+    {
+      "id": "lifecycle.desktop.controlled_shutdown",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Desktop application controlled shutdown and cleanup",
+      "description": "Verifies owned desktop process terminates cleanly on shutdown signal without leaving an orphaned running process.",
+      "mandatory": true,
+      "domains": ["software"],
+      "categories": ["software.desktop_application"],
+      "capabilities": [],
+      "check_kind": "lifecycle.controlled_shutdown",
+      "acceptance_criteria": "Process exits cleanly within shutdown timeout and cleanup verification confirms process is no longer alive.",
+      "adapter_type": "ulvo_lifecycle",
+      "conflicts_with": [],
+      "metadata": {"domain": "software"}
+    },
+    {
+      "id": "lifecycle.desktop.invalid_config_handling",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Desktop application invalid configuration error handling",
+      "description": "Verifies invalid configuration produces a non-zero exit code and diagnostic message rather than silent success or crash traceback.",
+      "mandatory": true,
+      "domains": ["software"],
+      "categories": ["software.desktop_application"],
+      "capabilities": [],
+      "check_kind": "lifecycle.invalid_config",
+      "acceptance_criteria": "Invalid configuration invocation exits non-zero without unhandled crash traceback.",
+      "adapter_type": "ulvo_lifecycle",
+      "conflicts_with": [],
+      "metadata": {"domain": "software"}
+    },
+    {
+      "id": "lifecycle.service.startup_and_readiness",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Background service startup and readiness",
+      "description": "Verifies disposable background service starts cleanly via ULVO and signals readiness within bounded timeout.",
+      "mandatory": true,
+      "domains": ["software"],
+      "categories": ["software.background_service"],
+      "capabilities": [],
+      "check_kind": "lifecycle.startup_and_readiness",
+      "acceptance_criteria": "Owned background process starts with valid PID and signals readiness within bounded timeout.",
+      "adapter_type": "ulvo_lifecycle",
+      "conflicts_with": [],
+      "metadata": {"domain": "software"}
+    },
+    {
+      "id": "lifecycle.service.health_observation",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Background service observable health response",
+      "description": "Verifies running background service produces an independently observable healthy status.",
+      "mandatory": true,
+      "domains": ["software"],
+      "categories": ["software.background_service"],
+      "capabilities": [],
+      "check_kind": "lifecycle.health_observation",
+      "acceptance_criteria": "Health check observes expected healthy marker while owned process is active.",
+      "adapter_type": "ulvo_lifecycle",
+      "conflicts_with": [],
+      "metadata": {"domain": "software"}
+    },
+    {
+      "id": "lifecycle.service.graceful_shutdown_and_cleanup",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Background service graceful shutdown and cleanup verification",
+      "description": "Verifies owned background process terminates cleanly within bounded teardown timeout.",
+      "mandatory": true,
+      "domains": ["software"],
+      "categories": ["software.background_service"],
+      "capabilities": [],
+      "check_kind": "lifecycle.controlled_shutdown",
+      "acceptance_criteria": "Process terminates within bounded timeout and cleanup check confirms termination.",
+      "adapter_type": "ulvo_lifecycle",
+      "conflicts_with": [],
+      "metadata": {"domain": "software"}
+    },
+    {
+      "id": "lifecycle.service.restart_recovery",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Background service restart and recovery",
+      "description": "Verifies disposable background service can restart cleanly after termination and reach readiness again.",
+      "mandatory": true,
+      "domains": ["software"],
+      "categories": ["software.background_service"],
+      "capabilities": [],
+      "check_kind": "lifecycle.restart_recovery",
+      "acceptance_criteria": "Second startup after controlled teardown reaches readiness with a new tracked PID and cleans up cleanly.",
+      "adapter_type": "ulvo_lifecycle",
+      "conflicts_with": [],
+      "metadata": {"domain": "software"}
+    }
+  ],
+  "profiles": [
+    {
+      "id": "software.desktop_application",
+      "version": "1.0.0",
+      "domain": "software",
+      "category": "software.desktop_application",
+      "title": "Desktop Application Lifecycle Qualification Profile",
+      "description": "Bounded observable lifecycle qualification for desktop applications (startup, readiness, controlled shutdown, invalid config). Does not claim visual or accessibility certification.",
+      "mandatory_requirement_ids": [
+        "universal.ulvo_runtime_resolvable",
+        "lifecycle.desktop.startup_and_readiness",
+        "lifecycle.desktop.controlled_shutdown",
+        "lifecycle.desktop.invalid_config_handling"
+      ],
+      "prerequisite_requirement_ids": [
+        "universal.ulvo_runtime_resolvable",
+        "lifecycle.desktop.startup_and_readiness"
+      ],
+      "optional_requirement_ids": [],
+      "capability_requirement_ids": {},
+      "required_contract_fields": ["lifecycle_binding"],
+      "metadata": {"domain": "software", "scope": "bounded_observable_lifecycle"}
+    },
+    {
+      "id": "software.background_service",
+      "version": "1.0.0",
+      "domain": "software",
+      "category": "software.background_service",
+      "title": "Background Service Lifecycle Qualification Profile",
+      "description": "Bounded observable lifecycle qualification for disposable background processes (startup, readiness, health, shutdown cleanup, restart recovery). Does not install OS-level Windows services.",
+      "mandatory_requirement_ids": [
+        "universal.ulvo_runtime_resolvable",
+        "lifecycle.service.startup_and_readiness",
+        "lifecycle.service.health_observation",
+        "lifecycle.service.graceful_shutdown_and_cleanup",
+        "lifecycle.service.restart_recovery"
+      ],
+      "prerequisite_requirement_ids": [
+        "universal.ulvo_runtime_resolvable",
+        "lifecycle.service.startup_and_readiness"
+      ],
+      "optional_requirement_ids": [],
+      "capability_requirement_ids": {},
+      "required_contract_fields": ["lifecycle_binding"],
+      "metadata": {"domain": "software", "scope": "disposable_background_process"}
+    }
+  ]
+}
