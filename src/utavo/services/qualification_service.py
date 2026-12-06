@@ -102,11 +102,34 @@ class QualificationService:
 
     # --- Planning & Execution ---
 
-    def resolve_plan(self, project_id: UUID, seed: int = DEFAULT_SEED) -> QualificationPlan:
+    def _effective_catalog(self, pack_paths: Optional[List[str]] = None) -> CentralCatalog:
+        cat = self.catalog
+        if not pack_paths:
+            return cat
+        from ..catalog.packs import load_pack, merge_pack_into_catalog, self_verify_pack, validate_pack
+
+        for raw_p in pack_paths:
+            pack = load_pack(Path(raw_p))
+            vrep = validate_pack(pack, base_catalog=cat, require_self_checks=True)
+            if not vrep.valid:
+                raise ValueError(f"Specialized pack {raw_p!r} failed validation: {'; '.join(vrep.errors)}")
+            srep = self_verify_pack(pack)
+            if not srep.passed:
+                raise ValueError(f"Specialized pack {raw_p!r} failed self-verification.")
+            cat = merge_pack_into_catalog(pack, base_catalog=cat)
+        return cat
+
+    def resolve_plan(
+        self,
+        project_id: UUID,
+        seed: int = DEFAULT_SEED,
+        pack_paths: Optional[List[str]] = None,
+    ) -> QualificationPlan:
         project = self.project_service.get_by_id(project_id)
         classification = self.get_classification(project_id)
+        eff_cat = self._effective_catalog(pack_paths)
         return resolve_qualification_plan(
-            self.catalog, classification, project_root=project.path, seed=seed
+            eff_cat, classification, project_root=project.path, seed=seed
         )
 
     def execute_qualification(
@@ -116,11 +139,13 @@ class QualificationService:
         expected_plan_id: Optional[str] = None,
         timeout_seconds: float = 30.0,
         seed: int = DEFAULT_SEED,
+        pack_paths: Optional[List[str]] = None,
     ) -> QualificationRun:
         project = self.project_service.get_by_id(project_id)
         classification = self.get_classification(project_id)
+        eff_cat = self._effective_catalog(pack_paths)
         plan = resolve_qualification_plan(
-            self.catalog, classification, project_root=project.path, seed=seed
+            eff_cat, classification, project_root=project.path, seed=seed
         )
 
         # Explicit static adapter dispatch (supports single-domain and multi-domain plans)

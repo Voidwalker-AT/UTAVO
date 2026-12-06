@@ -152,3 +152,40 @@ def test_pack_cannot_override_mandatory_central_requirements_or_use_unknown_refs
     assert r2.valid is False
     assert any("unsupported adapter_type" in e for e in r2.errors)
     assert any("unknown requirement ID" in e for e in r2.errors)
+
+
+def test_approved_pack_binds_to_qualification_plan_and_invalidates_on_change(tmp_path: Path):
+    pack_dict = _valid_pack_dict()
+    pack_file = tmp_path / "prod_pack.json"
+    pack_file.write_text(json.dumps(pack_dict, indent=2), encoding="utf-8")
+
+    proj_dir = tmp_path / "api_proj"
+    proj_dir.mkdir()
+    db = Database(tmp_path / "utavo.db")
+    gw = AgentGateway(db, evidence_root=tmp_path / "ev")
+    proj = gw.project_service.register(name="pack-bound-api", path=proj_dir)
+    gw.qualification_service.classify_project(
+        proj.id,
+        domains=["networking"],
+        categories=["networking.http_api"],
+        contract={"http_binding": {"base_url": "http://127.0.0.1:9999"}},
+    )
+
+    plan_base = gw.qualification_service.resolve_plan(proj.id)
+    plan_with_pack = gw.qualification_service.resolve_plan(proj.id, pack_paths=[str(pack_file)])
+    assert plan_with_pack.catalog_hash != plan_base.catalog_hash
+    assert plan_with_pack.plan_id != plan_base.plan_id
+
+    # Modifying pack content changes content_hash & invalidates old approval plan_id (fails closed)
+    pack_dict["description"] = "Modified pack description"
+    pack_file.write_text(json.dumps(pack_dict, indent=2), encoding="utf-8")
+    plan_modified = gw.qualification_service.resolve_plan(proj.id, pack_paths=[str(pack_file)])
+    assert plan_modified.plan_id != plan_with_pack.plan_id
+
+    qrun_stale = gw.qualification_service.execute_qualification(
+        proj.id,
+        approved=True,
+        expected_plan_id=plan_with_pack.plan_id,
+        pack_paths=[str(pack_file)],
+    )
+    assert qrun_stale.verdict.value == "blocked"
