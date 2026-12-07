@@ -148,13 +148,43 @@ def classify_product(
         contract["adapter_args"] = list(adapter_arg)
     if binding_file is not None:
         try:
-            contract["binding"] = json.loads(binding_file.read_text(encoding="utf-8"))
+            parsed_binding = json.loads(binding_file.read_text(encoding="utf-8"))
+            contract["binding"] = parsed_binding
+            if isinstance(parsed_binding, dict):
+                for specialized_key in (
+                    "orchestrator_binding",
+                    "http_binding",
+                    "service_binding",
+                    "desktop_binding",
+                    "utility_binding",
+                    "db_binding",
+                    "agent_binding",
+                    "observability_binding",
+                    "bridge_binding",
+                ):
+                    if specialized_key in parsed_binding:
+                        contract[specialized_key] = parsed_binding[specialized_key]
         except (OSError, json.JSONDecodeError) as e:
             err_console.print(f"[red]Error:[/red] Failed to read binding file '{binding_file}': {e}")
             raise typer.Exit(code=1) from e
     elif binding_json is not None:
         try:
-            contract["binding"] = json.loads(binding_json)
+            parsed_binding = json.loads(binding_json)
+            contract["binding"] = parsed_binding
+            if isinstance(parsed_binding, dict):
+                for specialized_key in (
+                    "orchestrator_binding",
+                    "http_binding",
+                    "service_binding",
+                    "desktop_binding",
+                    "utility_binding",
+                    "db_binding",
+                    "agent_binding",
+                    "observability_binding",
+                    "bridge_binding",
+                ):
+                    if specialized_key in parsed_binding:
+                        contract[specialized_key] = parsed_binding[specialized_key]
         except json.JSONDecodeError as e:
             err_console.print(f"[red]Error:[/red] Invalid --binding-json: {e}")
             raise typer.Exit(code=1) from e

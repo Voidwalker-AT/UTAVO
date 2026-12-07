@@ -69,7 +69,14 @@ class NativeRuntimeOrchestratorAdapter:
         ev_dir.mkdir(parents=True, exist_ok=True)
         root_resolved = project_root.resolve()
         source_id = capture_source_identity(root_resolved)
-        binding = (classification.contract or {}).get("orchestrator_binding") or {}
+        contract = classification.contract or {}
+        binding = contract.get("orchestrator_binding") or {}
+        if not binding and isinstance(contract.get("binding"), dict):
+            raw_b = contract["binding"]
+            if "orchestrator_binding" in raw_b and isinstance(raw_b["orchestrator_binding"], dict):
+                binding = raw_b["orchestrator_binding"]
+            elif "binary_command" in raw_b:
+                binding = raw_b
         bin_cmd: List[str] = list(binding.get("binary_command") or [])
         bin_path = Path(bin_cmd[0]) if bin_cmd else None
         bin_sha = _sha256_file(bin_path) if bin_path else None
