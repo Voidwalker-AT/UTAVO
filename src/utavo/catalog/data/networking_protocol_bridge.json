@@ -1,0 +1,98 @@
+{
+  "catalog_version": "1.0.0",
+  "requirements": [
+    {
+      "id": "bridge.request_response_correlation",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Protocol bridge request-response ID correlation and schema adherence",
+      "description": "Verifies responses echo the exact request_id and return valid structured response envelopes.",
+      "mandatory": true,
+      "domains": [
+        "networking"
+      ],
+      "categories": [
+        "interoperability.protocol_bridge"
+      ],
+      "capabilities": [],
+      "check_kind": "bridge.request_response_correlation",
+      "acceptance_criteria": "Each response matches expected request_id and contains valid result payload.",
+      "adapter_type": "ulvo_protocol_bridge",
+      "conflicts_with": [],
+      "metadata": {
+        "domain": "interoperability"
+      }
+    },
+    {
+      "id": "bridge.error_and_malformed_input_rejection",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Protocol bridge malformed input rejection and error propagation",
+      "description": "Verifies malformed requests or downstream errors produce structured error responses rather than silent success.",
+      "mandatory": true,
+      "domains": [
+        "networking"
+      ],
+      "categories": [
+        "interoperability.protocol_bridge"
+      ],
+      "capabilities": [],
+      "check_kind": "bridge.error_and_malformed_input_rejection",
+      "acceptance_criteria": "Malformed input returns ok=false with non-empty structured error code/message.",
+      "adapter_type": "ulvo_protocol_bridge",
+      "conflicts_with": [],
+      "metadata": {
+        "domain": "interoperability"
+      }
+    },
+    {
+      "id": "bridge.session_isolation",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Protocol bridge cross-session response isolation",
+      "description": "Verifies distinct sessions never leak response data or secrets across session boundaries.",
+      "mandatory": true,
+      "domains": [
+        "networking"
+      ],
+      "categories": [
+        "interoperability.protocol_bridge"
+      ],
+      "capabilities": [],
+      "check_kind": "bridge.session_isolation",
+      "acceptance_criteria": "Session A and Session B receive only their own session-scoped values with zero cross-leakage.",
+      "adapter_type": "ulvo_protocol_bridge",
+      "conflicts_with": [],
+      "metadata": {
+        "domain": "interoperability"
+      }
+    }
+  ],
+  "profiles": [
+    {
+      "id": "interoperability.protocol_bridge",
+      "version": "1.0.0",
+      "domain": "interoperability",
+      "category": "interoperability.protocol_bridge",
+      "title": "Protocol Bridge & Interoperability Qualification Profile",
+      "description": "Reusable field-centric qualification for protocol bridges and interoperability gateways: request-response correlation, malformed input rejection, error propagation, and session isolation.",
+      "mandatory_requirement_ids": [
+        "bridge.request_response_correlation",
+        "bridge.error_and_malformed_input_rejection",
+        "bridge.session_isolation"
+      ],
+      "prerequisite_requirement_ids": [
+        "bridge.request_response_correlation"
+      ],
+      "optional_requirement_ids": [],
+      "capability_requirement_ids": {},
+      "required_contract_fields": [
+        "bridge_binding"
+      ],
+      "metadata": {
+        "domain": "interoperability",
+        "scope": "protocol_interoperability"
+      }
+    }
+  ]
+}

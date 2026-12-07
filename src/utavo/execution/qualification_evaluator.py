@@ -23,6 +23,11 @@ from .db_relational_reference import evaluate_db_case_observations
 from .dl_gradient_reference import evaluate_gradient_case_observations
 from .dl_numerical_reference import PROTOCOL_VERSION, evaluate_dl_case_observations
 from .dl_training_reference import evaluate_training_case_observations
+from .multi_domain_reference import (
+    evaluate_agent_case_observations,
+    evaluate_bridge_case_observations,
+    evaluate_observability_case_observations,
+)
 
 # Explicit static prefix-to-evaluator dispatch (zero arbitrary plugin loading).
 CHECK_PREFIX_EVALUATORS = (
@@ -31,6 +36,9 @@ CHECK_PREFIX_EVALUATORS = (
     ("dl.gradient.", evaluate_gradient_case_observations),
     ("dl.training.", evaluate_training_case_observations),
     ("db.relational.", evaluate_db_case_observations),
+    ("agent.", evaluate_agent_case_observations),
+    ("observability.", evaluate_observability_case_observations),
+    ("bridge.", evaluate_bridge_case_observations),
 )
 
 _HELP_KEYWORDS = (

@@ -13,6 +13,7 @@ from ..execution.ulvo_db_relational_adapter import UlvoDbRelationalAdapter
 from ..execution.ulvo_dl_numerical_adapter import UlvoStructuredNumericalAdapter
 from ..execution.ulvo_http_api_adapter import UlvoHttpApiAdapter
 from ..execution.ulvo_lifecycle_adapter import UlvoLifecycleAdapter
+from ..execution.multi_domain_adapter import MultiDomainQualificationAdapter
 from ..execution.native_runtime_orchestrator_adapter import NativeRuntimeOrchestratorAdapter
 from ..execution.ulvo_systems_utility_adapter import UlvoSystemsUtilityAdapter
 from ..models.qualification import (
@@ -190,6 +191,24 @@ class QualificationService:
                 timeout_seconds=timeout_seconds,
                 seed=seed,
             ),
+            "ulvo_agent_execution": lambda: MultiDomainQualificationAdapter(
+                evidence_root=self.evidence_root,
+                adapter_type="ulvo_agent_execution",
+                timeout_seconds=timeout_seconds,
+                seed=seed,
+            ),
+            "ulvo_observability_tracing": lambda: MultiDomainQualificationAdapter(
+                evidence_root=self.evidence_root,
+                adapter_type="ulvo_observability_tracing",
+                timeout_seconds=timeout_seconds,
+                seed=seed,
+            ),
+            "ulvo_protocol_bridge": lambda: MultiDomainQualificationAdapter(
+                evidence_root=self.evidence_root,
+                adapter_type="ulvo_protocol_bridge",
+                timeout_seconds=timeout_seconds,
+                seed=seed,
+            ),
         }
         domain_adapters = sorted(
             {r.adapter_type for r in plan.applicable_requirements if r.adapter_type != "ulvo_runtime"}
@@ -201,7 +220,7 @@ class QualificationService:
         use_session = (
             approved
             and (not expected_plan_id or expected_plan_id == plan.plan_id)
-            and "native_runtime_orchestrator" not in known_domain_adapters
+            and not any(a in known_domain_adapters for a in ("native_runtime_orchestrator", "ulvo_agent_execution", "ulvo_observability_tracing", "ulvo_protocol_bridge"))
         )
 
         if len(known_domain_adapters) <= 1:
@@ -349,6 +368,24 @@ class QualificationService:
             ),
             "native_runtime_orchestrator": lambda: NativeRuntimeOrchestratorAdapter(
                 evidence_root=self.evidence_root,
+                timeout_seconds=timeout_seconds,
+                seed=seed,
+            ),
+            "ulvo_agent_execution": lambda: MultiDomainQualificationAdapter(
+                evidence_root=self.evidence_root,
+                adapter_type="ulvo_agent_execution",
+                timeout_seconds=timeout_seconds,
+                seed=seed,
+            ),
+            "ulvo_observability_tracing": lambda: MultiDomainQualificationAdapter(
+                evidence_root=self.evidence_root,
+                adapter_type="ulvo_observability_tracing",
+                timeout_seconds=timeout_seconds,
+                seed=seed,
+            ),
+            "ulvo_protocol_bridge": lambda: MultiDomainQualificationAdapter(
+                evidence_root=self.evidence_root,
+                adapter_type="ulvo_protocol_bridge",
                 timeout_seconds=timeout_seconds,
                 seed=seed,
             ),

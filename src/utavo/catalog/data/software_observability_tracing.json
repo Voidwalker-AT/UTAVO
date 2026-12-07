@@ -1,0 +1,98 @@
+{
+  "catalog_version": "1.0.0",
+  "requirements": [
+    {
+      "id": "observability.trace_and_span_identity",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Observability trace identity, unique span IDs, and parent-child correlation",
+      "description": "Verifies every recorded span carries consistent trace_id, unique span_id, and valid parent_span_id linkage.",
+      "mandatory": true,
+      "domains": [
+        "software"
+      ],
+      "categories": [
+        "observability.tracing_system"
+      ],
+      "capabilities": [],
+      "check_kind": "observability.trace_and_span_identity",
+      "acceptance_criteria": "All spans share expected trace_id, have unique non-empty span_id, and reference existing parent_span_id.",
+      "adapter_type": "ulvo_observability_tracing",
+      "conflicts_with": [],
+      "metadata": {
+        "domain": "observability"
+      }
+    },
+    {
+      "id": "observability.ordering_and_timestamp_semantics",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Observability event ordering and monotonic timestamp semantics",
+      "description": "Verifies emitted span timestamps are numeric with end_ts >= start_ts and preserved sequence order.",
+      "mandatory": true,
+      "domains": [
+        "software"
+      ],
+      "categories": [
+        "observability.tracing_system"
+      ],
+      "capabilities": [],
+      "check_kind": "observability.ordering_and_timestamp_semantics",
+      "acceptance_criteria": "Every span has valid numeric start_ts <= end_ts and expected sequence ordering.",
+      "adapter_type": "ulvo_observability_tracing",
+      "conflicts_with": [],
+      "metadata": {
+        "domain": "observability"
+      }
+    },
+    {
+      "id": "observability.error_propagation_and_completeness",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Observability error propagation and event completeness",
+      "description": "Verifies injected errors are recorded on the failing span without dropping expected events or duplicating spans.",
+      "mandatory": true,
+      "domains": [
+        "software"
+      ],
+      "categories": [
+        "observability.tracing_system"
+      ],
+      "capabilities": [],
+      "check_kind": "observability.error_propagation_and_completeness",
+      "acceptance_criteria": "Exact expected event count is preserved and injected error status/message is recorded.",
+      "adapter_type": "ulvo_observability_tracing",
+      "conflicts_with": [],
+      "metadata": {
+        "domain": "observability"
+      }
+    }
+  ],
+  "profiles": [
+    {
+      "id": "observability.tracing_system",
+      "version": "1.0.0",
+      "domain": "observability",
+      "category": "observability.tracing_system",
+      "title": "Observability & Distributed Tracing Qualification Profile",
+      "description": "Reusable field-centric qualification for observability/tracing systems: trace & span identity, parent-child correlation, timestamp semantics, error propagation, and completeness.",
+      "mandatory_requirement_ids": [
+        "observability.trace_and_span_identity",
+        "observability.ordering_and_timestamp_semantics",
+        "observability.error_propagation_and_completeness"
+      ],
+      "prerequisite_requirement_ids": [
+        "observability.trace_and_span_identity"
+      ],
+      "optional_requirement_ids": [],
+      "capability_requirement_ids": {},
+      "required_contract_fields": [
+        "observability_binding"
+      ],
+      "metadata": {
+        "domain": "observability",
+        "scope": "observability_tracing"
+      }
+    }
+  ]
+}

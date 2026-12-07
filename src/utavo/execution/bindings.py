@@ -162,3 +162,92 @@ def validate_binding_contract(
         },
         [],
     )
+
+
+SPECIALIZED_BINDING_KEYS = frozenset(
+    {
+        "orchestrator_binding",
+        "http_binding",
+        "service_binding",
+        "desktop_binding",
+        "utility_binding",
+        "db_binding",
+        "agent_binding",
+        "observability_binding",
+        "bridge_binding",
+    }
+)
+
+
+def normalize_and_validate_contract_binding(
+    raw_payload: Any,
+    *,
+    existing_contract: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Authoritative, deterministic contract-binding normalization and validation.
+
+    Shared by CLI (`qualify classify`), Agent Gateway, and MCP to eliminate duplicated
+    binding-key extraction and enforce strict schema, conflict, and unknown-key checks.
+    """
+    if not isinstance(raw_payload, dict):
+        raise ValueError("Binding payload must be a JSON object.")
+
+    unknown_specialized = sorted(
+        k for k in raw_payload if isinstance(k, str) and k.endswith("_binding") and k not in SPECIALIZED_BINDING_KEYS
+    )
+    if unknown_specialized:
+        raise ValueError(
+            f"Unknown specialized binding key(s): {', '.join(unknown_specialized)}. "
+            f"Supported: {', '.join(sorted(SPECIALIZED_BINDING_KEYS))}."
+        )
+
+    contract: Dict[str, Any] = dict(existing_contract or {})
+    normalized_payload = dict(raw_payload)
+
+    # Detect ambiguous top-level binary_command vs nested orchestrator_binding conflict
+    if "binary_command" in normalized_payload and "orchestrator_binding" in normalized_payload:
+        ob = normalized_payload["orchestrator_binding"]
+        if not isinstance(ob, dict) or ob.get("binary_command") != normalized_payload["binary_command"]:
+            raise ValueError(
+                "Conflicting binding specification: top-level 'binary_command' disagrees with 'orchestrator_binding.binary_command'."
+            )
+
+    for key in sorted(SPECIALIZED_BINDING_KEYS):
+        if key not in normalized_payload:
+            continue
+        val = normalized_payload[key]
+        if not isinstance(val, dict):
+            raise ValueError(f"Specialized binding '{key}' must be a JSON object.")
+        if key == "orchestrator_binding" and "binary_command" in val:
+            bcmd = val["binary_command"]
+            if not isinstance(bcmd, list) or not bcmd or not all(isinstance(x, str) and x.strip() for x in bcmd):
+                raise ValueError("orchestrator_binding.binary_command must be a non-empty list of non-empty strings.")
+        if key in contract and contract[key] != val:
+            raise ValueError(f"Conflicting specialized binding for '{key}' between existing contract and new payload.")
+        contract[key] = dict(val)
+
+    contract["binding_schema_version"] = BINDING_VERSION
+    contract["binding"] = normalized_payload
+    return contract
+
+
+def extract_specialized_binding(
+    contract: Optional[Dict[str, Any]],
+    key: str,
+    *,
+    fallback_required_field: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Deterministically extract a specialized binding block from a normalized contract."""
+    if not isinstance(contract, dict):
+        return {}
+    direct = contract.get(key)
+    if isinstance(direct, dict) and direct:
+        return dict(direct)
+    nested = contract.get("binding")
+    if isinstance(nested, dict):
+        sub = nested.get(key)
+        if isinstance(sub, dict) and sub:
+            return dict(sub)
+        if fallback_required_field and fallback_required_field in nested:
+            return dict(nested)
+    return {}

@@ -146,47 +146,22 @@ def classify_product(
         contract["json_args"] = list(json_arg)
     if adapter_arg:
         contract["adapter_args"] = list(adapter_arg)
-    if binding_file is not None:
+    if binding_file is not None and binding_json is not None:
+        err_console.print("[red]Error:[/red] Specify either --binding-file or --binding-json, not both.")
+        raise typer.Exit(code=1)
+    if binding_file is not None or binding_json is not None:
+        from utavo.execution.bindings import normalize_and_validate_contract_binding
+
         try:
-            parsed_binding = json.loads(binding_file.read_text(encoding="utf-8"))
-            contract["binding"] = parsed_binding
-            if isinstance(parsed_binding, dict):
-                for specialized_key in (
-                    "orchestrator_binding",
-                    "http_binding",
-                    "service_binding",
-                    "desktop_binding",
-                    "utility_binding",
-                    "db_binding",
-                    "agent_binding",
-                    "observability_binding",
-                    "bridge_binding",
-                ):
-                    if specialized_key in parsed_binding:
-                        contract[specialized_key] = parsed_binding[specialized_key]
-        except (OSError, json.JSONDecodeError) as e:
-            err_console.print(f"[red]Error:[/red] Failed to read binding file '{binding_file}': {e}")
-            raise typer.Exit(code=1) from e
-    elif binding_json is not None:
-        try:
-            parsed_binding = json.loads(binding_json)
-            contract["binding"] = parsed_binding
-            if isinstance(parsed_binding, dict):
-                for specialized_key in (
-                    "orchestrator_binding",
-                    "http_binding",
-                    "service_binding",
-                    "desktop_binding",
-                    "utility_binding",
-                    "db_binding",
-                    "agent_binding",
-                    "observability_binding",
-                    "bridge_binding",
-                ):
-                    if specialized_key in parsed_binding:
-                        contract[specialized_key] = parsed_binding[specialized_key]
-        except json.JSONDecodeError as e:
-            err_console.print(f"[red]Error:[/red] Invalid --binding-json: {e}")
+            raw_binding = (
+                json.loads(binding_file.read_text(encoding="utf-8"))
+                if binding_file is not None
+                else json.loads(binding_json or "")
+            )
+            contract = normalize_and_validate_contract_binding(raw_binding, existing_contract=contract)
+        except (OSError, json.JSONDecodeError, ValueError) as e:
+            source_label = f"binding file '{binding_file}'" if binding_file is not None else "--binding-json"
+            err_console.print(f"[red]Error:[/red] Invalid {source_label}: {e}")
             raise typer.Exit(code=1) from e
 
     try:
