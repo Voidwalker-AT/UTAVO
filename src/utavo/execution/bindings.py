@@ -191,6 +191,8 @@ def normalize_and_validate_contract_binding(
     """
     if not isinstance(raw_payload, dict):
         raise ValueError("Binding payload must be a JSON object.")
+    if "binding_schema_version" in raw_payload and raw_payload["binding_schema_version"] != BINDING_VERSION:
+        raise ValueError(f"Unsupported binding_schema_version {raw_payload['binding_schema_version']!r}; expected {BINDING_VERSION!r}.")
 
     unknown_specialized = sorted(
         k for k in raw_payload if isinstance(k, str) and k.endswith("_binding") and k not in SPECIALIZED_BINDING_KEYS
@@ -218,6 +220,13 @@ def normalize_and_validate_contract_binding(
         val = normalized_payload[key]
         if not isinstance(val, dict):
             raise ValueError(f"Specialized binding '{key}' must be a JSON object.")
+        if key in ("agent_binding", "observability_binding", "bridge_binding"):
+            mod = val.get("module")
+            fn = val.get("callable")
+            if not isinstance(mod, str) or not _SAFE_MODULE_RE.match(mod):
+                raise ValueError(f"{key}.module must be a valid Python module identifier.")
+            if not isinstance(fn, str) or not _SAFE_CALLABLE_RE.match(fn):
+                raise ValueError(f"{key}.callable must be a valid Python callable identifier.")
         if key == "orchestrator_binding" and "binary_command" in val:
             bcmd = val["binary_command"]
             if not isinstance(bcmd, list) or not bcmd or not all(isinstance(x, str) and x.strip() for x in bcmd):

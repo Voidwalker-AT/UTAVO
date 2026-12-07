@@ -194,18 +194,21 @@ class QualificationService:
             "ulvo_agent_execution": lambda: MultiDomainQualificationAdapter(
                 evidence_root=self.evidence_root,
                 adapter_type="ulvo_agent_execution",
+                ulvo_bin=self.ulvo_bin,
                 timeout_seconds=timeout_seconds,
                 seed=seed,
             ),
             "ulvo_observability_tracing": lambda: MultiDomainQualificationAdapter(
                 evidence_root=self.evidence_root,
                 adapter_type="ulvo_observability_tracing",
+                ulvo_bin=self.ulvo_bin,
                 timeout_seconds=timeout_seconds,
                 seed=seed,
             ),
             "ulvo_protocol_bridge": lambda: MultiDomainQualificationAdapter(
                 evidence_root=self.evidence_root,
                 adapter_type="ulvo_protocol_bridge",
+                ulvo_bin=self.ulvo_bin,
                 timeout_seconds=timeout_seconds,
                 seed=seed,
             ),
@@ -374,18 +377,21 @@ class QualificationService:
             "ulvo_agent_execution": lambda: MultiDomainQualificationAdapter(
                 evidence_root=self.evidence_root,
                 adapter_type="ulvo_agent_execution",
+                ulvo_bin=self.ulvo_bin,
                 timeout_seconds=timeout_seconds,
                 seed=seed,
             ),
             "ulvo_observability_tracing": lambda: MultiDomainQualificationAdapter(
                 evidence_root=self.evidence_root,
                 adapter_type="ulvo_observability_tracing",
+                ulvo_bin=self.ulvo_bin,
                 timeout_seconds=timeout_seconds,
                 seed=seed,
             ),
             "ulvo_protocol_bridge": lambda: MultiDomainQualificationAdapter(
                 evidence_root=self.evidence_root,
                 adapter_type="ulvo_protocol_bridge",
+                ulvo_bin=self.ulvo_bin,
                 timeout_seconds=timeout_seconds,
                 seed=seed,
             ),
