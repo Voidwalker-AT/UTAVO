@@ -93,4 +93,61 @@ def evaluate_runtime_orchestrator_observations(
             observed,
         )
 
+    if check_kind == "orchestrator.dynamic_session_zero_accumulation":
+        if (
+            observed.get("exit_code") == 0
+            and observed.get("marker_present") is True
+            and observed.get("permanent_envs_created") == 0
+            and observed.get("residual_scratch_sessions") == 0
+        ):
+            return (
+                RequirementVerdict.PASSED,
+                "Dynamic session execution succeeded with 0 permanent vault environments and 0 residual scratch sessions.",
+                observed,
+            )
+        return (
+            RequirementVerdict.FAILED,
+            f"Dynamic zero-accumulation violated: {observed}",
+            observed,
+        )
+
+    if check_kind == "orchestrator.session_concurrency_and_isolation":
+        if (
+            observed.get("distinct_sessions") is True
+            and observed.get("close_s1_rc") == 0
+            and observed.get("exec_s2_after_s1_close_rc") == 0
+            and observed.get("exec_s2_marker") is True
+            and observed.get("close_s2_rc") == 0
+        ):
+            return (
+                RequirementVerdict.PASSED,
+                "Concurrent sessions remained isolated and session 2 executed cleanly after session 1 closed.",
+                observed,
+            )
+        return (
+            RequirementVerdict.FAILED,
+            f"Concurrent session isolation failed: {observed}",
+            observed,
+        )
+
+    if check_kind == "orchestrator.native_receipt_execution_id_binding":
+        if (
+            observed.get("process_exit_code") == 9
+            and observed.get("receipt_exists") is True
+            and observed.get("schema_version") == "ulvo.execution_receipt.v1"
+            and observed.get("actual_execution_id") == observed.get("expected_execution_id")
+            and observed.get("native_exit_code") == 9
+            and observed.get("cleanup_verdict") == "RECLAIMED_SUCCESS"
+        ):
+            return (
+                RequirementVerdict.PASSED,
+                "Native out-of-band receipt bound execution_id nonce and preserved native exit code 9 against stdout spoofing.",
+                observed,
+            )
+        return (
+            RequirementVerdict.FAILED,
+            f"Native receipt authority check failed: {observed}",
+            observed,
+        )
+
     return RequirementVerdict.UNSUPPORTED, f"Unsupported orchestrator check_kind: {check_kind!r}", observed

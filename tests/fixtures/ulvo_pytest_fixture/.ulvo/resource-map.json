@@ -1,0 +1,20 @@
+{
+  "schema_version": "ulvo.resource_map.v1",
+  "portable_spec_hash": "f106927f52ac60f54ada7fd5e1e5bbe9f0e64a7f9f919a3799d6c56ee2221267",
+  "ecosystem": "python",
+  "runtime_constraint": ">=3.12",
+  "package_manager": "uv",
+  "platform": "windows",
+  "architecture": "x86_64",
+  "extras": [],
+  "dependency_groups": [],
+  "install_project": false,
+  "manifest_hash": "2e5600e9e6dea6f6e34b569c07b61d54ef7b3579cfb233b37765cb9e54e84426",
+  "dependency_manifests": [
+    {
+      "relative_path": "pyproject.toml",
+      "content_sha256": "1220fb2e573ee76c336c6d6a9a53141d89e7f75c9ca5b3173d68ca1e135e64f7",
+      "size_bytes": 202
+    }
+  ]
+}

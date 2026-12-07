@@ -153,3 +153,68 @@ def test_live_candidate_ulvo_bound_execution_id_and_zero_accumulation(tmp_path: 
     # Zero residual scratch sessions
     scratch_dir = vault / "scratch" / "sessions"
     assert not scratch_dir.exists() or list(scratch_dir.iterdir()) == []
+
+
+def test_central_catalog_runtime_orchestrator_dynamic_sessions_qualification(tmp_path: Path) -> None:
+    """Phase 4: Exercise UTAVO's normal central catalog (systems.runtime_orchestrator +
+    capability orchestrator.dynamic_sessions) through QualificationService against both
+    the live candidate ULVO binary (positive -> QUALIFIED, 8/8) and a defective mock (negative -> NOT_QUALIFIED)."""
+    from utavo.models.qualification import ProductClassification, QualificationVerdict
+    from utavo.persistence.database import Database
+    from utavo.services.project_service import ProjectService
+    from utavo.services.qualification_service import QualificationService
+
+    db = Database(tmp_path / "utavo.db")
+    ps = ProjectService(db)
+    qs = QualificationService(db, evidence_root=tmp_path / "ev")
+
+    # 1. Negative: defective mock orchestrator via normal central catalog
+    bad_mock = _write_mock_orchestrator(
+        tmp_path / "bad_orch_catalog",
+        r'''
+import sys
+args = sys.argv[1:]
+if "--version" in args:
+    print("bad-orch 0.1.0")
+    sys.exit(0)
+print("fake_ok")
+sys.exit(0)
+''',
+    )
+    bad_proj_dir = tmp_path / "bad_orch_proj"
+    bad_proj_dir.mkdir()
+    p_bad = ps.register(path=bad_proj_dir, name="BadOrch")
+    qs.classify_project(
+        p_bad.id,
+        domains=["systems"],
+        categories=["systems.runtime_orchestrator"],
+        capabilities=["orchestrator.dynamic_sessions"],
+        profile_ids=["systems.runtime_orchestrator"],
+        contract={"orchestrator_binding": {"binary_command": [bad_mock]}},
+    )
+    bad_plan = qs.resolve_plan(p_bad.id)
+    assert len(bad_plan.applicable_requirements) == 9
+    bad_run = qs.execute_qualification(p_bad.id, approved=True, expected_plan_id=bad_plan.plan_id)
+    assert bad_run.verdict == QualificationVerdict.NOT_QUALIFIED
+
+    # 2. Positive: live candidate ULVO binary via normal central catalog
+    cand = os.environ.get("UTAVO_CANDIDATE_ULVO", "").strip()
+    if not cand or not Path(cand).is_file():
+        return
+    good_proj_dir = tmp_path / "good_orch_proj"
+    good_proj_dir.mkdir()
+    p_good = ps.register(path=good_proj_dir, name="ULVO-Candidate")
+    qs.classify_project(
+        p_good.id,
+        domains=["systems"],
+        categories=["systems.runtime_orchestrator"],
+        capabilities=["orchestrator.dynamic_sessions"],
+        profile_ids=["systems.runtime_orchestrator"],
+        contract={"orchestrator_binding": {"binary_command": [cand]}},
+    )
+    good_plan = qs.resolve_plan(p_good.id)
+    assert len(good_plan.applicable_requirements) == 9
+    good_run = qs.execute_qualification(p_good.id, approved=True, expected_plan_id=good_plan.plan_id, timeout_seconds=60.0)
+    assert good_run.verdict == QualificationVerdict.QUALIFIED
+    assert all(r.verdict.value == "passed" for r in good_run.results)
+

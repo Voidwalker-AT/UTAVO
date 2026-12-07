@@ -196,48 +196,88 @@ class QualificationService:
         )
         known_domain_adapters = [a for a in domain_adapters if a in adapter_factories]
 
+        from ..execution.ulvo_runner import scoped_ulvo_session
+
+        use_session = (
+            approved
+            and (not expected_plan_id or expected_plan_id == plan.plan_id)
+            and "native_runtime_orchestrator" not in known_domain_adapters
+        )
+
         if len(known_domain_adapters) <= 1:
             primary_key = known_domain_adapters[0] if known_domain_adapters else "ulvo_cli"
             adapter: Any = adapter_factories[primary_key]()
-            qrun = adapter.execute_plan(
-                project_root=project.path,
-                classification=classification,
-                plan=plan,
-                approved=approved,
-                expected_plan_id=expected_plan_id,
-                project_name=project.name,
-            )
+            if use_session:
+                with scoped_ulvo_session(
+                    ulvo_bin=self.ulvo_bin,
+                    ulvo_env=None,
+                    project_root=project.path,
+                    evidence_dir=self.evidence_root,
+                ):
+                    qrun = adapter.execute_plan(
+                        project_root=project.path,
+                        classification=classification,
+                        plan=plan,
+                        approved=approved,
+                        expected_plan_id=expected_plan_id,
+                        project_name=project.name,
+                    )
+            else:
+                qrun = adapter.execute_plan(
+                    project_root=project.path,
+                    classification=classification,
+                    plan=plan,
+                    approved=approved,
+                    expected_plan_id=expected_plan_id,
+                    project_name=project.name,
+                )
             return self.run_repo.create(qrun)
 
         # Multi-domain plan spanning 2+ adapters: execute each adapter on its slice
-        # while preserving the exact approved plan_id, then merge observations & verdicts.
+        # within ONE shared scoped ULVO session while preserving the exact approved plan_id.
         merged_obs = []
         merged_results = []
         primary_run: Optional[QualificationRun] = None
         seen_runtime = False
-        for idx, adapter_key in enumerate(known_domain_adapters):
-            sub_reqs = [
-                r
-                for r in plan.applicable_requirements
-                if r.adapter_type == adapter_key
-                or (r.adapter_type == "ulvo_runtime" and not seen_runtime)
-                or (idx == 0 and r.adapter_type not in adapter_factories and r.adapter_type != "ulvo_runtime")
-            ]
-            if any(r.adapter_type == "ulvo_runtime" for r in sub_reqs):
-                seen_runtime = True
-            sub_plan = plan.model_copy(update={"applicable_requirements": sub_reqs})
-            sub_run = adapter_factories[adapter_key]().execute_plan(
+        session_cm = (
+            scoped_ulvo_session(
+                ulvo_bin=self.ulvo_bin,
+                ulvo_env=None,
                 project_root=project.path,
-                classification=classification,
-                plan=sub_plan,
-                approved=approved,
-                expected_plan_id=expected_plan_id,
-                project_name=project.name,
+                evidence_dir=self.evidence_root,
             )
-            if primary_run is None:
-                primary_run = sub_run
-            merged_obs.extend(sub_run.observations)
-            merged_results.extend(sub_run.results)
+            if use_session
+            else None
+        )
+        if session_cm is not None:
+            session_cm.__enter__()
+        try:
+            for idx, adapter_key in enumerate(known_domain_adapters):
+                sub_reqs = [
+                    r
+                    for r in plan.applicable_requirements
+                    if r.adapter_type == adapter_key
+                    or (r.adapter_type == "ulvo_runtime" and not seen_runtime)
+                    or (idx == 0 and r.adapter_type not in adapter_factories and r.adapter_type != "ulvo_runtime")
+                ]
+                if any(r.adapter_type == "ulvo_runtime" for r in sub_reqs):
+                    seen_runtime = True
+                sub_plan = plan.model_copy(update={"applicable_requirements": sub_reqs})
+                sub_run = adapter_factories[adapter_key]().execute_plan(
+                    project_root=project.path,
+                    classification=classification,
+                    plan=sub_plan,
+                    approved=approved,
+                    expected_plan_id=expected_plan_id,
+                    project_name=project.name,
+                )
+                if primary_run is None:
+                    primary_run = sub_run
+                merged_obs.extend(sub_run.observations)
+                merged_results.extend(sub_run.results)
+        finally:
+            if session_cm is not None:
+                session_cm.__exit__(None, None, None)
 
         assert primary_run is not None
         merged_verdict = aggregate_qualification_verdict(merged_results, plan.conflicts)

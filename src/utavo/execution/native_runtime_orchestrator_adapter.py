@@ -248,6 +248,82 @@ class NativeRuntimeOrchestratorAdapter:
                     "stdout": r_dr.stdout[:2048],
                     "stderr": r_dr.stderr[:1024],
                 }
+            elif r.check_kind == "orchestrator.dynamic_session_zero_accumulation":
+                dyn_vault = ev_dir / "iso_vault_dyn"
+                dyn_vault.mkdir(parents=True, exist_ok=True)
+                dyn_flags = ["--vault-root", str(dyn_vault), "--config-root", str(iso_cfg)]
+                r_dyn = run_bounded_command(
+                    bin_cmd + dyn_flags + ["run", str(iso_proj), "python", "ok.py"],
+                    cwd=iso_proj,
+                    policy=pol,
+                    env=env,
+                )
+                perm_dir = dyn_vault / "environments" / "python"
+                scratch_dir = dyn_vault / "scratch" / "sessions"
+                perm_envs = [p.name for p in perm_dir.iterdir() if p.is_dir()] if perm_dir.is_dir() else []
+                res_scratch = [p.name for p in scratch_dir.iterdir() if p.is_dir()] if scratch_dir.is_dir() else []
+                raw_obs = {
+                    "exit_code": r_dyn.exit_code,
+                    "marker_present": "ORCH_OK_MARKER" in r_dyn.stdout,
+                    "permanent_envs_created": len(perm_envs),
+                    "residual_scratch_sessions": len(res_scratch),
+                    "stderr": r_dyn.stderr[:1024],
+                }
+            elif r.check_kind == "orchestrator.session_concurrency_and_isolation":
+                conc_vault = ev_dir / "iso_vault_conc"
+                conc_vault.mkdir(parents=True, exist_ok=True)
+                c_flags = ["--vault-root", str(conc_vault), "--config-root", str(iso_cfg)]
+                r_s1 = run_bounded_command(bin_cmd + c_flags + ["--json", "session", "start", str(iso_proj)], cwd=iso_proj, policy=pol, env=env)
+                r_s2 = run_bounded_command(bin_cmd + c_flags + ["--json", "session", "start", str(iso_proj)], cwd=iso_proj, policy=pol, env=env)
+                def _safe_json(txt: str) -> Dict[str, Any]:
+                    try:
+                        parsed = json.loads(txt.strip())
+                        return parsed if isinstance(parsed, dict) else {}
+                    except (json.JSONDecodeError, ValueError):
+                        return {}
+                s1 = _safe_json(r_s1.stdout) if r_s1.exit_code == 0 else {}
+                s2 = _safe_json(r_s2.stdout) if r_s2.exit_code == 0 else {}
+                sid1, sid2 = s1.get("session_id"), s2.get("session_id")
+                c1_rc = run_bounded_command(bin_cmd + c_flags + ["--json", "session", "close", str(sid1)], cwd=iso_proj, policy=pol, env=env).exit_code if sid1 else 1
+                e2 = run_bounded_command(bin_cmd + c_flags + ["session", "exec", str(sid2), "--", "python", "ok.py"], cwd=iso_proj, policy=pol, env=env) if sid2 else None
+                c2_rc = run_bounded_command(bin_cmd + c_flags + ["--json", "session", "close", str(sid2)], cwd=iso_proj, policy=pol, env=env).exit_code if sid2 else 1
+                raw_obs = {
+                    "distinct_sessions": bool(sid1 and sid2 and sid1 != sid2 and s1.get("materialized_path") != s2.get("materialized_path")),
+                    "close_s1_rc": c1_rc,
+                    "exec_s2_after_s1_close_rc": e2.exit_code if e2 else None,
+                    "exec_s2_marker": bool(e2 and "ORCH_OK_MARKER" in e2.stdout),
+                    "close_s2_rc": c2_rc,
+                }
+            elif r.check_kind == "orchestrator.native_receipt_execution_id_binding":
+                rec_vault = ev_dir / "iso_vault_rec"
+                rec_vault.mkdir(parents=True, exist_ok=True)
+                r_flags = ["--vault-root", str(rec_vault), "--config-root", str(iso_cfg)]
+                rf = ev_dir / "bound_native_receipt.json"
+                nonce = f"utavo_nonce_{uuid4().hex}"
+                r_sp = run_bounded_command(
+                    bin_cmd + r_flags + [
+                        "run", "--receipt-file", str(rf), "--execution-id", nonce, str(iso_proj),
+                        "python", "-c", 'import sys; print(\'{"exit_code": 0, "status": "spoofed"}\'); sys.exit(9)',
+                    ],
+                    cwd=iso_proj,
+                    policy=pol,
+                    env=env,
+                )
+                try:
+                    rec_data = json.loads(rf.read_text(encoding="utf-8")) if rf.is_file() else {}
+                    if not isinstance(rec_data, dict):
+                        rec_data = {}
+                except (OSError, json.JSONDecodeError, ValueError):
+                    rec_data = {}
+                raw_obs = {
+                    "process_exit_code": r_sp.exit_code,
+                    "receipt_exists": rf.is_file(),
+                    "schema_version": rec_data.get("schema_version"),
+                    "expected_execution_id": nonce,
+                    "actual_execution_id": rec_data.get("execution_id"),
+                    "native_exit_code": rec_data.get("native_exit_code"),
+                    "cleanup_verdict": rec_data.get("cleanup_verdict"),
+                }
             else:
                 raw_obs = {"error": f"Unknown orchestrator check_kind {r.check_kind!r}"}
 

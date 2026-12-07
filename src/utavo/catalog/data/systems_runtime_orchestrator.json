@@ -80,6 +80,54 @@
       "adapter_type": "native_runtime_orchestrator",
       "conflicts_with": [],
       "metadata": {"domain": "systems"}
+    },
+    {
+      "id": "orchestrator.dynamic_session_zero_accumulation",
+      "version": "1.0.0",
+      "level": "L3",
+      "title": "Dynamic session execution with zero permanent environment accumulation",
+      "description": "Verifies ordinary dynamic execution materializes temporarily in a scratch root, leaves zero new permanent project environments in vault/environments/, and leaves zero residual scratch sessions on completion.",
+      "mandatory": true,
+      "domains": ["systems"],
+      "categories": ["systems.runtime_orchestrator"],
+      "capabilities": ["orchestrator.dynamic_sessions"],
+      "check_kind": "orchestrator.dynamic_session_zero_accumulation",
+      "acceptance_criteria": "Dynamic run exits 0, permanent_envs_created == 0, residual_scratch_sessions == 0.",
+      "adapter_type": "native_runtime_orchestrator",
+      "conflicts_with": [],
+      "metadata": {"domain": "systems"}
+    },
+    {
+      "id": "orchestrator.session_concurrency_and_isolation",
+      "version": "1.0.0",
+      "level": "L3",
+      "title": "Concurrent session isolation and non-destructive close",
+      "description": "Verifies two simultaneous sessions for the same project materialize into distinct isolated directories and closing session 1 does not disrupt session 2.",
+      "mandatory": true,
+      "domains": ["systems"],
+      "categories": ["systems.runtime_orchestrator"],
+      "capabilities": ["orchestrator.dynamic_sessions"],
+      "check_kind": "orchestrator.session_concurrency_and_isolation",
+      "acceptance_criteria": "Distinct session/instance paths, session 2 succeeds after session 1 closes, both sessions reclaim cleanly.",
+      "adapter_type": "native_runtime_orchestrator",
+      "conflicts_with": [],
+      "metadata": {"domain": "systems"}
+    },
+    {
+      "id": "orchestrator.native_receipt_execution_id_binding",
+      "version": "1.0.0",
+      "level": "L3",
+      "title": "Authoritative out-of-band native execution receipt and nonce binding",
+      "description": "Verifies out-of-band receipt emission binds the caller execution_id nonce and preserves non-zero native exit code despite spoofed child stdout JSON.",
+      "mandatory": true,
+      "domains": ["systems"],
+      "categories": ["systems.runtime_orchestrator"],
+      "capabilities": ["orchestrator.dynamic_sessions"],
+      "check_kind": "orchestrator.native_receipt_execution_id_binding",
+      "acceptance_criteria": "Receipt schema matches ulvo.execution_receipt.v1, execution_id matches nonce, native_exit_code == 9, process exit == 9.",
+      "adapter_type": "native_runtime_orchestrator",
+      "conflicts_with": [],
+      "metadata": {"domain": "systems"}
     }
   ],
   "profiles": [
@@ -101,7 +149,13 @@
         "orchestrator.binary_and_version_identity"
       ],
       "optional_requirement_ids": [],
-      "capability_requirement_ids": {},
+      "capability_requirement_ids": {
+        "orchestrator.dynamic_sessions": [
+          "orchestrator.dynamic_session_zero_accumulation",
+          "orchestrator.session_concurrency_and_isolation",
+          "orchestrator.native_receipt_execution_id_binding"
+        ]
+      },
       "required_contract_fields": ["orchestrator_binding"],
       "metadata": {"domain": "systems", "anti_circularity": "native_direct_harness"}
     }

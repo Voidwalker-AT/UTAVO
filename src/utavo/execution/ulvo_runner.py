@@ -11,6 +11,8 @@ Key invariants:
   a non-zero OS exit code to 0.
 """
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from enum import Enum
 import json
 import os
@@ -23,7 +25,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 
 class UlvoLifecycleMode(str, Enum):
@@ -39,6 +41,68 @@ NATIVE_ULVO_RECEIPT_SCHEMA_VERSION = "ulvo.execution_receipt.v1"
 LIFECYCLE_MARKER_FILENAME = ".utavo_lifecycle.json"
 
 _ULVO_CAPABILITIES_CACHE: Dict[str, Dict[str, bool]] = {}
+_ACTIVE_SESSIONS: ContextVar[Dict[str, str]] = ContextVar("utavo_active_ulvo_sessions", default={})
+
+
+def _session_key(project_root: Path) -> str:
+    try:
+        return str(project_root.resolve()).lower()
+    except OSError:
+        return str(project_root).lower()
+
+
+@contextmanager
+def scoped_ulvo_session(
+    *,
+    ulvo_bin: Optional[str],
+    ulvo_env: Optional[Dict[str, str]],
+    project_root: Path,
+    evidence_dir: Path,
+    timeout_seconds: float = 120.0,
+) -> Iterator[Optional["UlvoExecutionSession"]]:
+    """Open ONE scoped ULVO execution session for `project_root` across compatible commands.
+
+    No-op (yields None) if `ulvo_bin` does not support `--session`, if a session for
+    `project_root` is already active in this context, or if `project_root` lacks `.ulvo/manifest.toml`.
+    Guarantees fail-closed session teardown in `finally:` on success, failure, or timeout.
+    """
+    resolved_bin = ulvo_bin or shutil.which("ulvo")
+    if not resolved_bin or not probe_ulvo_capabilities(resolved_bin)["supports_session"]:
+        yield None
+        return
+    if not (project_root / ".ulvo" / "manifest.toml").is_file():
+        yield None
+        return
+    key = _session_key(project_root)
+    current = dict(_ACTIVE_SESSIONS.get({}))
+    if key in current:
+        yield None
+        return
+
+    sess = UlvoExecutionSession(
+        ulvo_bin=resolved_bin,
+        ulvo_env=ulvo_env if ulvo_env is not None else build_sanitized_ulvo_env(resolved_bin),
+        project_root=project_root,
+        evidence_dir=evidence_dir,
+        timeout_seconds=timeout_seconds,
+    )
+    try:
+        sess.start()
+    except Exception:
+        # Let normal per-command execution report probe/manifest errors cleanly
+        yield None
+        return
+
+    current[key] = sess.session_id or ""
+    token = _ACTIVE_SESSIONS.set(current)
+    try:
+        yield sess
+    finally:
+        _ACTIVE_SESSIONS.reset(token)
+        try:
+            sess.close()
+        except Exception:
+            pass
 
 
 def probe_ulvo_capabilities(ulvo_bin: str) -> Dict[str, bool]:
@@ -466,8 +530,11 @@ def run_ulvo_command(
     expected_execution_id = uuid.uuid4().hex if caps["supports_execution_id"] else None
 
     extra_flags: List[str] = []
-    if session_id and caps["supports_session"]:
-        extra_flags.extend(["--session", session_id])
+    effective_session_id = session_id or (
+        _ACTIVE_SESSIONS.get({}).get(_session_key(resolved_root)) if caps["supports_session"] else None
+    )
+    if effective_session_id and caps["supports_session"]:
+        extra_flags.extend(["--session", effective_session_id])
     elif not use_dynamic_session and resolved_mode != UlvoLifecycleMode.DISPOSABLE:
         extra_flags.append("--keep-env")
     if caps["supports_receipt_file"]:
