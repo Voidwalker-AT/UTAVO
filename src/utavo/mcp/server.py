@@ -42,6 +42,37 @@ def _tool_definitions() -> List[Dict[str, Any]]:
             "annotations": {"readOnlyHint": True, "destructiveHint": False},
         },
         {
+            "name": "register_project",
+            "description": "Register a project directory in UTAVO persistence.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "name": {"type": "string"},
+                },
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "classify_project",
+            "description": "Classify a registered project with domains, categories, capabilities, and declarative contract.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "domains": {"type": "array", "items": {"type": "string"}},
+                    "categories": {"type": "array", "items": {"type": "string"}},
+                    "capabilities": {"type": "array", "items": {"type": "string"}},
+                    "contract": {"type": "object"},
+                },
+                "required": ["project_id", "domains", "categories"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
             "name": "find_project",
             "description": "Find registered UTAVO projects by name/path substring or exact path.",
             "inputSchema": {
@@ -428,6 +459,16 @@ class UtavoMcpServer:
         gw = self.gateway
         if name == "discover_capabilities":
             return gw.discover_capabilities()
+        if name == "register_project":
+            return gw.register_project(str(a["path"]), name=a.get("name"))
+        if name == "classify_project":
+            return gw.classify_project(
+                str(a["project_id"]),
+                domains=list(a["domains"]),
+                categories=list(a["categories"]),
+                capabilities=a.get("capabilities"),
+                contract=a.get("contract"),
+            )
         if name == "find_project":
             return gw.find_project(query=a.get("query"), path=a.get("path"), limit=int(a.get("limit", 25)))
         if name == "inspect_project":

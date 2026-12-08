@@ -330,6 +330,103 @@ class NativeRuntimeOrchestratorAdapter:
                     "native_exit_code": rec_data.get("native_exit_code"),
                     "cleanup_verdict": rec_data.get("cleanup_verdict"),
                 }
+            elif r.check_kind == "orchestrator.runtime_only_no_dep_bloat":
+                if "orchestrator.autonomous_governance" not in (classification.capabilities or []):
+                    raw_obs = {"blocked_reason": None, "skipped_not_requested": True}
+                    results.append(RequirementResult(
+                        requirement_id=r.requirement_id, requirement_version=r.requirement_version,
+                        level=r.level, mandatory=r.mandatory, adapter_type=r.adapter_type,
+                        check_kind=r.check_kind, verdict=RequirementVerdict.NOT_APPLICABLE,
+                        exit_code=0, duration_ms=0.0, message="Capability orchestrator.autonomous_governance not requested.",
+                        details={"skipped_not_requested": True},
+                    ))
+                    continue
+                node_proj = ev_dir / "node_rtonly_proj"
+                node_proj.mkdir(parents=True, exist_ok=True)
+                (node_proj / "package.json").write_text(
+                    json.dumps({"name": "rtonly", "dependencies": {"left-pad": "1.0.0"}}),
+                    encoding="utf-8",
+                )
+                (node_proj / "package-lock.json").write_text("{}", encoding="utf-8")
+                (node_proj / ".ulvo").mkdir(exist_ok=True)
+                (node_proj / ".ulvo" / "manifest.toml").write_text('schema_version = 1\n[project]\nname = "rtonly"\n[runtimes]\nnode = ">=18"\n', encoding="utf-8")
+                rt_vault = ev_dir / "iso_rtonly_vault"
+                rt_vault.mkdir(parents=True, exist_ok=True)
+                rf_rt = ev_dir / "rtonly_receipt.json"
+                r_rt = run_bounded_command(
+                    bin_cmd + ["--vault-root", str(rt_vault), "run", "--receipt-file", str(rf_rt), str(node_proj), "--", "node", "--version"],
+                    cwd=node_proj,
+                    policy=pol,
+                    env=env,
+                )
+                rec_rt = json.loads(rf_rt.read_text(encoding="utf-8")) if rf_rt.is_file() else {}
+                raw_obs = {
+                    "exit_code": r_rt.exit_code,
+                    "materialization_ms": rec_rt.get("materialization_ms"),
+                    "retention_reason": rec_rt.get("retention_reason"),
+                    "node_modules_created": (node_proj / "node_modules").exists(),
+                }
+            elif r.check_kind == "orchestrator.structured_agent_protocol":
+                if "orchestrator.autonomous_governance" not in (classification.capabilities or []):
+                    results.append(RequirementResult(
+                        requirement_id=r.requirement_id, requirement_version=r.requirement_version,
+                        level=r.level, mandatory=r.mandatory, adapter_type=r.adapter_type,
+                        check_kind=r.check_kind, verdict=RequirementVerdict.NOT_APPLICABLE,
+                        exit_code=0, duration_ms=0.0, message="Capability orchestrator.autonomous_governance not requested.",
+                        details={"skipped_not_requested": True},
+                    ))
+                    continue
+                import socket, subprocess
+                agent_exe = bin_path.parent / "ulvo-agent.exe" if bin_path else None
+                if not agent_exe or not agent_exe.is_file():
+                    raw_obs = {"blocked_reason": "ulvo-agent.exe not found beside orchestrator binary"}
+                else:
+                    ag_vault = ev_dir / "agent_proto_vault"
+                    ag_vault.mkdir(parents=True, exist_ok=True)
+                    ag_proc = subprocess.Popen(
+                        [str(agent_exe), "--vault", str(ag_vault), "run", "--port", "0"],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    )
+                    try:
+                        dl = time.monotonic() + 8.0
+                        inst_f = ag_vault / "agent.instance.json"
+                        while not inst_f.is_file() and time.monotonic() < dl:
+                            time.sleep(0.05)
+                        if not inst_f.is_file():
+                            raw_obs = {"caps_ok": False, "request_id_echoed": False, "unknown_action_structured_error": False, "error": "agent startup timeout"}
+                        else:
+                            ident = json.loads(inst_f.read_text(encoding="utf-8"))
+                            tok = (ag_vault / "agent.token").read_text(encoding="utf-8").strip()
+                            prt = int(ident["port"])
+                            def _ag_send(obj):
+                                with socket.create_connection(("127.0.0.1", prt), timeout=5.0) as s:
+                                    s.sendall((json.dumps(obj) + "\n").encode("utf-8"))
+                                    s.shutdown(socket.SHUT_WR)
+                                    chunks = []
+                                    while True:
+                                        b = s.recv(4096)
+                                        if not b: break
+                                        chunks.append(b)
+                                    return json.loads(b"".join(chunks).decode("utf-8"))
+                            c_resp = _ag_send({"auth_token": tok, "action": {"action": "capabilities"}, "expected_instance": ident["instance_id"], "request_id": "req-utavo-1", "protocol_version": 2})
+                            try:
+                                u_resp = _ag_send({"auth_token": tok, "action": {"action": "nonexistent_utavo_op"}, "request_id": "req-utavo-2"})
+                                unk_ok = (u_resp.get("success") is False and bool(u_resp.get("error_code")))
+                            except Exception:
+                                unk_ok = False
+                            try:
+                                _ag_send({"auth_token": tok, "action": {"action": "shutdown"}, "expected_instance": ident["instance_id"]})
+                            except Exception:
+                                pass
+                            raw_obs = {
+                                "caps_ok": bool(c_resp.get("success") is True and "capabilities" in ((c_resp.get("data") or {}).get("actions") or [])),
+                                "request_id_echoed": c_resp.get("request_id") == "req-utavo-1",
+                                "unknown_action_structured_error": unk_ok,
+                            }
+                    finally:
+                        if ag_proc.poll() is None:
+                            ag_proc.kill()
+                        ag_proc.wait()
             else:
                 raw_obs = {"error": f"Unknown orchestrator check_kind {r.check_kind!r}"}
 

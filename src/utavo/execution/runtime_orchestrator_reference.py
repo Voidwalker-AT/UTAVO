@@ -150,4 +150,39 @@ def evaluate_runtime_orchestrator_observations(
             observed,
         )
 
+
+    if check_kind == "orchestrator.runtime_only_no_dep_bloat":
+        if (
+            observed.get("exit_code") == 0
+            and observed.get("materialization_ms") == 0
+            and observed.get("node_modules_created") is False
+        ):
+            return (
+                RequirementVerdict.PASSED,
+                "Runtime-only inspection skipped dependency materialization (materialization_ms=0, node_modules=absent).",
+                observed,
+            )
+        return (
+            RequirementVerdict.FAILED,
+            f"Runtime-only anti-bloat violated: {observed}",
+            observed,
+        )
+
+    if check_kind == "orchestrator.structured_agent_protocol":
+        if (
+            observed.get("caps_ok") is True
+            and observed.get("request_id_echoed") is True
+            and observed.get("unknown_action_structured_error") is True
+        ):
+            return (
+                RequirementVerdict.PASSED,
+                "Agent protocol supports capability discovery, request_id correlation, and structured error responses.",
+                observed,
+            )
+        return (
+            RequirementVerdict.FAILED,
+            f"Structured agent protocol check failed: {observed}",
+            observed,
+        )
+
     return RequirementVerdict.UNSUPPORTED, f"Unsupported orchestrator check_kind: {check_kind!r}", observed

@@ -189,6 +189,43 @@ class AgentGateway:
         }
         return self._ok("discover_capabilities", payload, message="Capabilities discovered.")
 
+
+    def register_project(self, path: str, name: Optional[str] = None) -> GatewayResponse:
+        try:
+            proj = self.project_service.register(path=Path(path), name=name)
+            return self._ok(
+                "register_project",
+                {"id": str(proj.id), "name": proj.name, "path": str(proj.path)},
+                message="Project registered.",
+            )
+        except Exception as exc:
+            return self._err("register_project", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+    def classify_project(
+        self,
+        project_id: str,
+        domains: List[str],
+        categories: List[str],
+        capabilities: Optional[List[str]] = None,
+        contract: Optional[Dict[str, Any]] = None,
+    ) -> GatewayResponse:
+        try:
+            uid = UUID(project_id)
+            cls = self.qualification_service.classify_project(
+                uid,
+                domains=list(domains),
+                categories=list(categories),
+                capabilities=list(capabilities or []),
+                contract=dict(contract or {}),
+            )
+            return self._ok(
+                "classify_project",
+                cls.model_dump(mode="json"),
+                message="Project classified.",
+            )
+        except Exception as exc:
+            return self._err("classify_project", GatewayErrorCode.INVALID_INPUT, str(exc))
+
     # ------------------------------------------------------------------
     # 2. Project Discovery & Inspection
     # ------------------------------------------------------------------

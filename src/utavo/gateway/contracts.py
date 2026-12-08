@@ -57,6 +57,24 @@ OPERATION_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "summary": "Discover supported protocol versions, operations, profiles, bindings, and approval rules.",
         "inputs": {},
     },
+    "register_project": {
+        "access": "write_metadata",
+        "requires_approval": False,
+        "summary": "Register a project directory in UTAVO persistence.",
+        "inputs": {"path": "str", "name": "optional str"},
+    },
+    "classify_project": {
+        "access": "write_metadata",
+        "requires_approval": False,
+        "summary": "Classify a registered project with domains, categories, capabilities, and binding contract.",
+        "inputs": {
+            "project_id": "uuid str",
+            "domains": "list[str]",
+            "categories": "list[str]",
+            "capabilities": "optional list[str]",
+            "contract": "optional dict",
+        },
+    },
     "find_project": {
         "access": "read_only",
         "requires_approval": False,

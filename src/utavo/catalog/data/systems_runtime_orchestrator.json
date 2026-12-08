@@ -8,14 +8,20 @@
       "title": "Runtime orchestrator binary and version identity",
       "description": "Independently verifies the candidate orchestrator executable responds to --version with exit code 0 and non-empty version output.",
       "mandatory": true,
-      "domains": ["systems"],
-      "categories": ["systems.runtime_orchestrator"],
+      "domains": [
+        "systems"
+      ],
+      "categories": [
+        "systems.runtime_orchestrator"
+      ],
       "capabilities": [],
       "check_kind": "orchestrator.binary_and_version_identity",
       "acceptance_criteria": "Candidate binary exits 0 on --version with non-empty version string and recorded SHA-256.",
       "adapter_type": "native_runtime_orchestrator",
       "conflicts_with": [],
-      "metadata": {"domain": "systems"}
+      "metadata": {
+        "domain": "systems"
+      }
     },
     {
       "id": "orchestrator.exit_code_fidelity",
@@ -24,14 +30,20 @@
       "title": "Runtime orchestrator native exit-code fidelity",
       "description": "Verifies child process exit codes (0 and non-zero) propagate faithfully through the orchestrator inside an isolated vault.",
       "mandatory": true,
-      "domains": ["systems"],
-      "categories": ["systems.runtime_orchestrator"],
+      "domains": [
+        "systems"
+      ],
+      "categories": [
+        "systems.runtime_orchestrator"
+      ],
       "capabilities": [],
       "check_kind": "orchestrator.exit_code_fidelity",
       "acceptance_criteria": "Zero-exit workload returns 0 and exit-7 workload returns non-zero (7) without masking failures.",
       "adapter_type": "native_runtime_orchestrator",
       "conflicts_with": [],
-      "metadata": {"domain": "systems"}
+      "metadata": {
+        "domain": "systems"
+      }
     },
     {
       "id": "orchestrator.missing_manifest_fail_closed",
@@ -40,14 +52,20 @@
       "title": "Runtime orchestrator fails closed on missing project manifest",
       "description": "Verifies invoking the orchestrator on a directory lacking a connector manifest fails closed with non-zero exit code instead of silently falling back to host runtime.",
       "mandatory": true,
-      "domains": ["systems"],
-      "categories": ["systems.runtime_orchestrator"],
+      "domains": [
+        "systems"
+      ],
+      "categories": [
+        "systems.runtime_orchestrator"
+      ],
       "capabilities": [],
       "check_kind": "orchestrator.missing_manifest_fail_closed",
       "acceptance_criteria": "Missing manifest invocation exits non-zero and emits a diagnostic error.",
       "adapter_type": "native_runtime_orchestrator",
       "conflicts_with": [],
-      "metadata": {"domain": "systems"}
+      "metadata": {
+        "domain": "systems"
+      }
     },
     {
       "id": "orchestrator.structured_json_receipt",
@@ -56,14 +74,20 @@
       "title": "Runtime orchestrator structured JSON output contract",
       "description": "Verifies --json status/inspection returns valid parseable JSON.",
       "mandatory": true,
-      "domains": ["systems"],
-      "categories": ["systems.runtime_orchestrator"],
+      "domains": [
+        "systems"
+      ],
+      "categories": [
+        "systems.runtime_orchestrator"
+      ],
       "capabilities": [],
       "check_kind": "orchestrator.structured_json_receipt",
       "acceptance_criteria": "Structured JSON command exits 0 and emits valid JSON object.",
       "adapter_type": "native_runtime_orchestrator",
       "conflicts_with": [],
-      "metadata": {"domain": "systems"}
+      "metadata": {
+        "domain": "systems"
+      }
     },
     {
       "id": "orchestrator.reclamation_plan_readonly_safety",
@@ -72,14 +96,20 @@
       "title": "Runtime orchestrator read-only reclamation dry-run safety",
       "description": "Verifies dry-run storage/cache reclamation planning does not delete files inside an isolated vault.",
       "mandatory": true,
-      "domains": ["systems"],
-      "categories": ["systems.runtime_orchestrator"],
+      "domains": [
+        "systems"
+      ],
+      "categories": [
+        "systems.runtime_orchestrator"
+      ],
       "capabilities": [],
       "check_kind": "orchestrator.reclamation_plan_readonly_safety",
       "acceptance_criteria": "Dry-run reclamation planning exits 0 and preserves sentinel files in the isolated vault.",
       "adapter_type": "native_runtime_orchestrator",
       "conflicts_with": [],
-      "metadata": {"domain": "systems"}
+      "metadata": {
+        "domain": "systems"
+      }
     },
     {
       "id": "orchestrator.dynamic_session_zero_accumulation",
@@ -88,14 +118,22 @@
       "title": "Dynamic session execution with zero permanent environment accumulation",
       "description": "Verifies ordinary dynamic execution materializes temporarily in a scratch root, leaves zero new permanent project environments in vault/environments/, and leaves zero residual scratch sessions on completion.",
       "mandatory": true,
-      "domains": ["systems"],
-      "categories": ["systems.runtime_orchestrator"],
-      "capabilities": ["orchestrator.dynamic_sessions"],
+      "domains": [
+        "systems"
+      ],
+      "categories": [
+        "systems.runtime_orchestrator"
+      ],
+      "capabilities": [
+        "orchestrator.dynamic_sessions"
+      ],
       "check_kind": "orchestrator.dynamic_session_zero_accumulation",
       "acceptance_criteria": "Dynamic run exits 0, permanent_envs_created == 0, residual_scratch_sessions == 0.",
       "adapter_type": "native_runtime_orchestrator",
       "conflicts_with": [],
-      "metadata": {"domain": "systems"}
+      "metadata": {
+        "domain": "systems"
+      }
     },
     {
       "id": "orchestrator.session_concurrency_and_isolation",
@@ -104,14 +142,22 @@
       "title": "Concurrent session isolation and non-destructive close",
       "description": "Verifies two simultaneous sessions for the same project materialize into distinct isolated directories and closing session 1 does not disrupt session 2.",
       "mandatory": true,
-      "domains": ["systems"],
-      "categories": ["systems.runtime_orchestrator"],
-      "capabilities": ["orchestrator.dynamic_sessions"],
+      "domains": [
+        "systems"
+      ],
+      "categories": [
+        "systems.runtime_orchestrator"
+      ],
+      "capabilities": [
+        "orchestrator.dynamic_sessions"
+      ],
       "check_kind": "orchestrator.session_concurrency_and_isolation",
       "acceptance_criteria": "Distinct session/instance paths, session 2 succeeds after session 1 closes, both sessions reclaim cleanly.",
       "adapter_type": "native_runtime_orchestrator",
       "conflicts_with": [],
-      "metadata": {"domain": "systems"}
+      "metadata": {
+        "domain": "systems"
+      }
     },
     {
       "id": "orchestrator.native_receipt_execution_id_binding",
@@ -120,14 +166,74 @@
       "title": "Authoritative out-of-band native execution receipt and nonce binding",
       "description": "Verifies out-of-band receipt emission binds the caller execution_id nonce and preserves non-zero native exit code despite spoofed child stdout JSON.",
       "mandatory": true,
-      "domains": ["systems"],
-      "categories": ["systems.runtime_orchestrator"],
-      "capabilities": ["orchestrator.dynamic_sessions"],
+      "domains": [
+        "systems"
+      ],
+      "categories": [
+        "systems.runtime_orchestrator"
+      ],
+      "capabilities": [
+        "orchestrator.dynamic_sessions"
+      ],
       "check_kind": "orchestrator.native_receipt_execution_id_binding",
       "acceptance_criteria": "Receipt schema matches ulvo.execution_receipt.v1, execution_id matches nonce, native_exit_code == 9, process exit == 9.",
       "adapter_type": "native_runtime_orchestrator",
       "conflicts_with": [],
-      "metadata": {"domain": "systems"}
+      "metadata": {
+        "domain": "systems"
+      }
+    },
+    {
+      "id": "orchestrator.runtime_only_no_dep_bloat",
+      "version": "1.0.0",
+      "title": "Runtime-only command skips unnecessary dependency materialization",
+      "description": "Explicit runtime inspection commands (e.g. node --version) must not materialize full project dependency trees.",
+      "domains": [
+        "systems"
+      ],
+      "categories": [],
+      "capabilities": [
+        "orchestrator.autonomous_governance"
+      ],
+      "level": "L2",
+      "mandatory": false,
+      "prerequisites": [
+        "orchestrator.binary_and_version_identity"
+      ],
+      "adapter_type": "native_runtime_orchestrator",
+      "check_kind": "orchestrator.runtime_only_no_dep_bloat",
+      "tags": [
+        "orchestrator",
+        "runtime-only",
+        "anti-bloat"
+      ],
+      "acceptance_criteria": "materialization_ms == 0 and no node_modules created for node --version."
+    },
+    {
+      "id": "orchestrator.structured_agent_protocol",
+      "version": "1.0.0",
+      "title": "Agent IPC supports capability discovery, request_id, and structured errors",
+      "description": "Orchestrator agent transport must advertise implemented capabilities, echo request_id, and return structured JSON errors on unknown actions.",
+      "domains": [
+        "systems"
+      ],
+      "categories": [],
+      "capabilities": [
+        "orchestrator.autonomous_governance"
+      ],
+      "level": "L2",
+      "mandatory": false,
+      "prerequisites": [
+        "orchestrator.binary_and_version_identity"
+      ],
+      "adapter_type": "native_runtime_orchestrator",
+      "check_kind": "orchestrator.structured_agent_protocol",
+      "tags": [
+        "orchestrator",
+        "agent",
+        "protocol"
+      ],
+      "acceptance_criteria": "capabilities succeeds, request_id echoed, unknown action returns structured error."
     }
   ],
   "profiles": [
@@ -154,10 +260,19 @@
           "orchestrator.dynamic_session_zero_accumulation",
           "orchestrator.session_concurrency_and_isolation",
           "orchestrator.native_receipt_execution_id_binding"
+        ],
+        "orchestrator.autonomous_governance": [
+          "orchestrator.runtime_only_no_dep_bloat",
+          "orchestrator.structured_agent_protocol"
         ]
       },
-      "required_contract_fields": ["orchestrator_binding"],
-      "metadata": {"domain": "systems", "anti_circularity": "native_direct_harness"}
+      "required_contract_fields": [
+        "orchestrator_binding"
+      ],
+      "metadata": {
+        "domain": "systems",
+        "anti_circularity": "native_direct_harness"
+      }
     }
   ]
 }

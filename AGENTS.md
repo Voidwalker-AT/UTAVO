@@ -37,3 +37,15 @@ See `docs/architecture/013-mcp-server-and-interoperability.md` for JSON-RPC 2.0 
 - A passing targeted retest returns `targeted_passed_full_verification_required` and never replaces full verification.
 - Use `--detail compact` by default to minimize context usage; escalate to `get-failures`, `compare-runs`, or `get-evidence` only as needed.
 - UTAVO retains independent authority over verification requirements, execution via ULVO, and verdicts. See `docs/architecture/011-agent-gateway-and-integration.md` and `docs/architecture/012-verification-history-and-agent-feedback-loop.md` for full contracts.
+
+## Agent-Native Onboarding & ULVO Interoperability
+- **Register & classify via MCP / AgentGateway**:
+  - `register_project(path, name)` -> returns `project_id`
+  - `classify_project(project_id, domains, categories, capabilities, contract)`
+- **ULVO Agent (`ulvo-agent.exe` Protocol 2 TCP IPC)**:
+  - Supports `capabilities`, `status`, `ping`, `reconcile_leases`, `enforce_cache_budget`, `maintenance_run`, `inspect_project`, `session_start`, `session_exec`, `session_list`, `session_close`, `job_submit`, `job_status`, `job_cancel`, `check_updates`, `shutdown` with `request_id` correlation and structured error codes.
+  - Automatic maintenance runs on agent startup, periodic background ticks (60s), session completion, storage pressure, and graceful shutdown.
+- **ULVO CLI (`ulvo.exe`) Execution Modes & Retention Classes**:
+  - Use `--mode runtime-only` (or `Auto` for `node --version`, `dotnet --version`) to skip dependency materialization.
+  - Use `ulvo session start/exec/close` to reuse a single materialized environment across related commands.
+  - Retention Classes A–H govern `ActiveLeased`, `RequiredCanonical`, `ReusableCold`, `DisposableExecution`, `IncompleteAcquisition`, `DisposableBuildOutput`, `PersistentProjectData`, and `UnknownOrProtected` (fail-closed).

@@ -82,3 +82,39 @@ def test_utavo_independently_qualifies_real_ulvo_binary_in_isolated_vault(tmp_pa
     assert ex.ok
     assert ex.result["overall_verdict"] == "accepted", ex.result
     assert ex.result["qualification_verdict"] == "qualified", ex.result
+
+
+CANDIDATE_ULVO_BIN = Path(r"C:\Users\hp\AppData\Local\Temp\ulvo_auto_gov\cargo_target\release\ulvo.exe")
+
+
+@pytest.mark.skipif(not CANDIDATE_ULVO_BIN.is_file(), reason="Candidate ULVO binary not present")
+def test_candidate_ulvo_autonomous_governance_qualified(tmp_path: Path):
+    """UTAVO independently qualifies candidate ulvo.exe + ulvo-agent.exe across all 11 requirements."""
+    db = Database(tmp_path / "utavo.db")
+    gw = AgentGateway(db, evidence_root=tmp_path / "ev")
+    proj = gw.project_service.register(name="ulvo-candidate-gov", path=tmp_path)
+    gw.qualification_service.classify_project(
+        proj.id,
+        domains=["systems"],
+        categories=["systems.runtime_orchestrator"],
+        capabilities=["orchestrator.dynamic_sessions", "orchestrator.autonomous_governance"],
+        contract={
+            "orchestrator_binding": {
+                "binary_command": [str(CANDIDATE_ULVO_BIN)],
+                "extra_path": r"C:\Users\hp\scoop\shims",
+                "json_status_args": ["--json", "cache", "status"],
+                "dry_run_reclaim_args": ["--json", "cache", "clear"],
+            }
+        },
+    )
+    plan = gw.resolve_verification_plan(str(proj.id), detail=DetailLevel.COMPACT)
+    ex = gw.execute_approved_plan(
+        str(proj.id),
+        plan_id=plan.plan_id,
+        approved=True,
+        timeout_seconds=60.0,
+        detail=DetailLevel.COMPACT,
+    )
+    assert ex.ok
+    assert ex.result["overall_verdict"] == "accepted", ex.result
+    assert ex.result["qualification_verdict"] == "qualified", ex.result
