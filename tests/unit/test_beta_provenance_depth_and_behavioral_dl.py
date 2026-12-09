@@ -117,7 +117,7 @@ def test_behavioral_dl_evaluators_positive_and_defective_controls():
         "dl.capability.model_forward_behavior", {"binding_provided": False}
     )
     assert v == RequirementVerdict.BLOCKED
-    assert d["verification_depth"] == "V2_behavioral"
+    assert d["verification_depth"] == "V0_unverified"
     assert d["depth_achieved"] is False
 
     # Wrong output shape -> FAILED
@@ -144,19 +144,64 @@ def test_behavioral_dl_evaluators_positive_and_defective_controls():
     # Conforming behavioral checks -> PASSED with V2_behavioral depth achieved
     v1, _, d1 = evaluate_dl_model_experiment_observations(
         "dl.capability.model_forward_behavior",
-        {"binding_provided": True, "exit_code": 0, "behavioral_probe_json": {"forward": {"ok": True, "output_shape": [2, 4], "param_count": 36, "eval_repeatable": True}}},
+        {
+            "binding_provided": True,
+            "exit_code": 0,
+            "behavioral_probe_json": {
+                "forward": {
+                    "ok": True,
+                    "output_shape": [2, 4],
+                    "shape_matches_expected": True,
+                    "output_finite": True,
+                    "param_count": 36,
+                    "eval_repeatable": True,
+                    "eval_max_abs_diff": 0.0,
+                    "device_consistent": True,
+                }
+            },
+        },
     )
     assert v1 == RequirementVerdict.PASSED and d1["verification_depth"] == "V2_behavioral" and d1["depth_achieved"] is True
 
     v2, _, d2 = evaluate_dl_model_experiment_observations(
         "dl.capability.training_step_behavior",
-        {"binding_provided": True, "exit_code": 0, "behavioral_probe_json": {"training_step": {"ok": True, "grads_with_norm": 2, "max_param_delta": 1e-3}}},
+        {
+            "binding_provided": True,
+            "exit_code": 0,
+            "behavioral_probe_json": {
+                "training_step": {
+                    "ok": True,
+                    "loss_value": 0.72,
+                    "loss_finite": True,
+                    "loss_requires_grad": True,
+                    "grads_with_norm": 2,
+                    "grad_norm_total": 0.45,
+                    "grads_finite": True,
+                    "max_param_delta": 1e-3,
+                    "params_finite_after_step": True,
+                    "frozen_params_preserved": True,
+                }
+            },
+        },
     )
     assert v2 == RequirementVerdict.PASSED and d2["depth_achieved"] is True
 
     v3, _, d3 = evaluate_dl_model_experiment_observations(
         "dl.capability.checkpoint_roundtrip_behavior",
-        {"binding_provided": True, "exit_code": 0, "behavioral_probe_json": {"checkpoint_roundtrip": {"ok": True, "max_abs_diff": 0.0}}},
+        {
+            "binding_provided": True,
+            "exit_code": 0,
+            "behavioral_probe_json": {
+                "checkpoint_roundtrip": {
+                    "ok": True,
+                    "checkpoint_bytes": 1024,
+                    "checkpoint_sha256": "a" * 64,
+                    "reloaded_into_fresh_instance": True, "param_max_abs_diff": 0.0,
+                    "max_abs_diff": 0.0,
+                    "reloaded_output_finite": True,
+                }
+            },
+        },
     )
     assert v3 == RequirementVerdict.PASSED and d3["depth_achieved"] is True
 

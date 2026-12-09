@@ -135,16 +135,21 @@ class AgentGateway:
             }
             for p in cat.list_profiles()
         ]
+        from .. import __version__ as _utavo_version
         payload = {
+            "package_version": _utavo_version,
             "gateway_protocol_versions": [GATEWAY_PROTOCOL_VERSION],
             "catalog_version": cat.version,
             "catalog_hash": cat.content_hash,
             "operations": sorted(OPERATION_SCHEMAS.keys()),
             "operation_schemas": OPERATION_SCHEMAS,
             "profiles": profiles,
-            "supported_binding_types": sorted(SUPPORTED_BINDING_TYPES),
+            "supported_binding_types": sorted(set(SUPPORTED_BINDING_TYPES) | {"dl_model_binding"}),
             "execution_mechanisms": [
+                "ulvo_native_agent",
+                "ulvo_cli_session",
                 "ulvo_cli",
+                "ulvo_dl_model_experiment",
                 "ulvo_dl_numerical",
                 "ulvo_db_relational",
                 "ulvo_http_api",
@@ -178,11 +183,17 @@ class AgentGateway:
                 "cli_json_agent_transport",
                 "local_stdio_mcp_server",
             ],
+            "implemented_dl_scope": [
+                "pytorch_model_forward_training_checkpoint_behavioral_probes_via_dl_model_binding",
+                "static_dl_structural_and_manifest_checks",
+                "deterministic_non_git_content_manifest_provenance",
+            ],
             "unsupported_capabilities": [
                 "arbitrary_shell_or_python_execution",
                 "unrestricted_filesystem_access",
-                "gpu_cuda_qualification",
-                "pytorch_tensorflow_framework_bindings",
+                "gpu_cuda_hardware_certification",
+                "comprehensive_pytorch_tensorflow_framework_qualification",
+                "dataset_generalization_or_training_convergence_certification",
                 "ai_agent_benchmark_evaluation",
                 "os_level_container_sandboxing",
             ],

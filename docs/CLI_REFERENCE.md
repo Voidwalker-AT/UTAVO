@@ -1,4 +1,4 @@
-# UTAVO CLI Reference (`v0.1.0-beta.1`)
+# UTAVO CLI Reference (`v0.1.0-beta.2`)
 
 Global options: `--db-path, -d <PATH>`, `--version, -v`, `--help`.
 

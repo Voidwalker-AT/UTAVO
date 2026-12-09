@@ -25,6 +25,8 @@ class ClassificationSuggestion(BaseModel):
     category: str
     confidence: str  # "high" | "medium" | "low"
     evidence: List[OnboardingEvidence] = Field(default_factory=list)
+    suggested_capabilities: List[str] = Field(default_factory=list)
+    capability_evidence: Dict[str, List[str]] = Field(default_factory=dict)
     suggested_binding_template: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -99,6 +101,22 @@ def _binding_template(category: str) -> Dict[str, Any]:
                 "expected_output": "output.txt",
             }
         }
+    if category in {
+        "deep_learning.model_experiment",
+        "deep_learning.image_classifier",
+        "deep_learning.sequence_model",
+        "deep_learning.generative_model",
+        "deep_learning.vision_multimodal",
+    }:
+        return {
+            "dl_model_binding": {
+                "module_path": "<relative_module.py>",
+                "model_class": "<NnModuleClassName>",
+                "input_shape": [2, 3, 32, 32],
+                "expected_output_shape": [2, 10],
+                "device": "cpu",
+            }
+        }
     if category.startswith("deep_learning."):
         return {"binding_type": "python_callable", "module": "<module>", "callable": "<fn>"}
     return {}
@@ -118,6 +136,8 @@ def inspect_project_for_onboarding(project_root: Path) -> OnboardingReport:
     )
 
     ev_by_cat: Dict[str, List[OnboardingEvidence]] = {}
+    dl_files_scanned: List[tuple[str, str]] = []
+    dl_cap_ev: Dict[str, List[str]] = {}
     domain_by_cat: Dict[str, str] = {
         "software.cli_application": "software",
         "networking.http_api": "networking",
@@ -126,6 +146,10 @@ def inspect_project_for_onboarding(project_root: Path) -> OnboardingReport:
         "software.desktop_application": "software",
         "systems.utility": "systems",
         "deep_learning.model_experiment": "deep_learning",
+        "deep_learning.image_classifier": "deep_learning",
+        "deep_learning.sequence_model": "deep_learning",
+        "deep_learning.generative_model": "deep_learning",
+        "deep_learning.vision_multimodal": "deep_learning",
         "deep_learning.automatic_differentiation_engine": "deep_learning",
     }
 
@@ -162,23 +186,94 @@ def inspect_project_for_onboarding(project_root: Path) -> OnboardingReport:
                 _add("systems.utility", "system_process_utility", rel, "Implements subprocess/filesystem system utility")
             if any(tok in text for tok in ("import torch", "from torch", "import torchvision", "import tensorflow", "import keras", "import ultralytics", "import timm", "import transformers")):
                 _add("deep_learning.model_experiment", "dl_framework_import", rel, "Imports a deep learning framework for model training, inference, or experimentation")
+                dl_files_scanned.append((rel, text))
             if any(tok in text for tok in ("def backward(", "class Tensor")):
                 _add("deep_learning.automatic_differentiation_engine", "tensor_autodiff_code", rel, "Defines custom tensor or automatic differentiation constructs")
 
         if f.suffix == ".sql" and "CREATE TABLE" in text.upper():
             _add("database.relational", "sql_schema_file", rel, "Contains SQL DDL CREATE TABLE statements")
+        if f.name in ("requirements.lock", "requirements.txt") and any(k in text.lower() for k in ("torch==", "torchvision==", "tensorflow==")):
+            if "deep_learning.model_experiment" not in ev_by_cat:
+                _add("deep_learning.model_experiment", "dl_dependency_manifest", rel, "Declares deep learning framework dependencies in manifest/lockfile")
+
+
+    # Evidence-based deep learning category refinement and capability discovery (general-purpose signals only)
+    if dl_files_scanned:
+        ckpt_files = [
+            str(cp.relative_to(root)).replace("\\", "/")
+            for cp in sorted(root.rglob("*"))
+            if cp.is_file()
+            and cp.suffix.lower() in {".pt", ".pth", ".ckpt", ".safetensors"}
+            and not any(part in _IGNORED_DIRS for part in cp.relative_to(root).parts)
+        ]
+        if ckpt_files:
+            dl_cap_ev["dl.checkpoint_artifact"] = ckpt_files[:5]
+        if (root / "verify.py").is_file():
+            dl_cap_ev["dl.verification_entrypoint"] = ["verify.py"]
+
+        vision_ev: List[OnboardingEvidence] = []
+        cls_head_ev: List[OnboardingEvidence] = []
+        seq_ev: List[OnboardingEvidence] = []
+        gen_ev: List[OnboardingEvidence] = []
+        text_modal_ev: List[OnboardingEvidence] = []
+        detect_ev: List[OnboardingEvidence] = []
+
+        for rel, text in dl_files_scanned:
+            low = text.lower()
+            if "nn.module" in low or "module):" in low:
+                dl_cap_ev.setdefault("dl.behavioral_model_binding", []).append(rel)
+                dl_cap_ev.setdefault("dl.behavioral_training_binding", []).append(rel)
+                dl_cap_ev.setdefault("dl.behavioral_checkpoint_binding", []).append(rel)
+            if (".backward(" in text and ".step(" in text) or "optimizer" in low:
+                dl_cap_ev.setdefault("dl.training_pipeline", []).append(rel)
+            if any(k in low for k in ("train_test_split", "random_split", "val_loader", "test_loader", "stratified", "validation")):
+                dl_cap_ev.setdefault("dl.data_leakage_guard", []).append(rel)
+            if any(k in low for k in ("torch.cuda", ".to(device)", ".to(self.device)", "mps")):
+                dl_cap_ev.setdefault("dl.gpu_acceleration", []).append(rel)
+
+            if any(k in text for k in ("Conv2d", "torchvision", "resnet", "vgg", "ImageFolder", "MNIST", "CIFAR", "ResNet")):
+                vision_ev.append(OnboardingEvidence(signal="dl_vision_architecture", file_path=rel, detail="Uses convolutional/vision layers or image backbones"))
+            if any(k in text for k in ("CrossEntropyLoss", "num_classes")) or ("logits" in low and ("class" in low or "label" in low)):
+                cls_head_ev.append(OnboardingEvidence(signal="dl_classification_head", file_path=rel, detail="Implements multi-class classification logits or CrossEntropyLoss"))
+            if any(k in text for k in ("nn.LSTM", "nn.GRU", "nn.RNN", "pack_padded_sequence", "Attention", "Seq2Seq", "TransformerEncoder", "TransformerDecoder")):
+                seq_ev.append(OnboardingEvidence(signal="dl_sequence_architecture", file_path=rel, detail="Uses recurrent, attention, or sequence modeling layers"))
+            if any(k in text for k in ("nn.Embedding", "vocab_size", "captions", "tokenizer")) or ("caption" in low and "vocab" in low):
+                text_modal_ev.append(OnboardingEvidence(signal="dl_text_token_modality", file_path=rel, detail="Processes discrete token/vocabulary or caption sequences"))
+            if any(k in text for k in ("ConvTranspose2d", "reparameterize", "latent_dim", "class Discriminator", "class Generator", "kl_divergence", "class VAE")):
+                gen_ev.append(OnboardingEvidence(signal="dl_generative_architecture", file_path=rel, detail="Implements generative latent sampling, VAE, or GAN architecture"))
+            if any(k in low for k in ("ultralytics", "yolo", "objectdetector", "bounding box", "nms")):
+                detect_ev.append(OnboardingEvidence(signal="dl_object_detection", file_path=rel, detail="Implements object detection pipeline"))
+
+        base_dl_ev = ev_by_cat.get("deep_learning.model_experiment", [])
+        if vision_ev and text_modal_ev and seq_ev and not detect_ev:
+            ev_by_cat["deep_learning.vision_multimodal"] = base_dl_ev[:2] + vision_ev[:2] + text_modal_ev[:2] + seq_ev[:2]
+        elif gen_ev and not detect_ev:
+            ev_by_cat["deep_learning.generative_model"] = base_dl_ev[:2] + gen_ev[:4]
+        elif seq_ev and not vision_ev and not detect_ev:
+            ev_by_cat["deep_learning.sequence_model"] = base_dl_ev[:2] + seq_ev[:3] + text_modal_ev[:2]
+        elif vision_ev and cls_head_ev and not seq_ev and not gen_ev and not detect_ev:
+            ev_by_cat["deep_learning.image_classifier"] = base_dl_ev[:2] + vision_ev[:2] + cls_head_ev[:2]
 
     suggestions: List[ClassificationSuggestion] = []
     for cat, evs in ev_by_cat.items():
         # Deduplicate signals
         distinct_signals = {e.signal for e in evs}
         confidence = "high" if len(distinct_signals) >= 2 else "medium"
+        is_dl_model_cat = cat in {
+            "deep_learning.model_experiment",
+            "deep_learning.image_classifier",
+            "deep_learning.sequence_model",
+            "deep_learning.generative_model",
+            "deep_learning.vision_multimodal",
+        }
         suggestions.append(
             ClassificationSuggestion(
                 domain=domain_by_cat[cat],
                 category=cat,
                 confidence=confidence,
                 evidence=evs[:10],
+                suggested_capabilities=sorted(dl_cap_ev.keys()) if is_dl_model_cat else [],
+                capability_evidence={k: sorted(set(v))[:5] for k, v in dl_cap_ev.items()} if is_dl_model_cat else {},
                 suggested_binding_template=_binding_template(cat),
             )
         )

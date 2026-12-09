@@ -375,6 +375,106 @@
         "capability"
       ],
       "acceptance_criteria": "Reloaded model produces identical eval-mode outputs (max_abs_diff < 1e-5) to the pre-save model on identical bounded input."
+    },
+    {
+      "id": "dl.category.image_classifier_contract",
+      "version": "1.0.0",
+      "title": "Image classifier input/logit contract & batch consistency",
+      "description": "Verifies image input shape, 2D class-logit output [B, C>=2], finite softmax normalization, and batch-size invariance inside ULVO.",
+      "level": "L3",
+      "domain": "deep_learning",
+      "category": "deep_learning.image_classifier",
+      "mandatory": false,
+      "adapter_type": "ulvo_dl_model_experiment",
+      "check_kind": "dl.category.image_classifier_contract",
+      "capabilities": [
+        "dl.behavioral_model_binding"
+      ],
+      "applies_to_capabilities": [
+        "dl.behavioral_model_binding"
+      ],
+      "metadata": {
+        "verification_depth": "V2_behavioral"
+      },
+      "acceptance_criteria": "2D finite class-logit output [B, C>=2], batch-size consistency, and softmax sum error < 1e-3.",
+      "categories": [
+        "deep_learning.image_classifier"
+      ]
+    },
+    {
+      "id": "dl.category.sequence_model_contract",
+      "version": "1.0.0",
+      "title": "Sequence model temporal contract & sequence sensitivity",
+      "description": "Verifies sequence/temporal input contract, finite output, and sensitivity across distinct input sequences inside ULVO.",
+      "level": "L3",
+      "domain": "deep_learning",
+      "category": "deep_learning.sequence_model",
+      "mandatory": false,
+      "adapter_type": "ulvo_dl_model_experiment",
+      "check_kind": "dl.category.sequence_model_contract",
+      "capabilities": [
+        "dl.behavioral_model_binding"
+      ],
+      "applies_to_capabilities": [
+        "dl.behavioral_model_binding"
+      ],
+      "metadata": {
+        "verification_depth": "V2_behavioral"
+      },
+      "acceptance_criteria": "Sequence input (ndim>=2) produces finite outputs with non-zero sensitivity across distinct synthetic sequences.",
+      "categories": [
+        "deep_learning.sequence_model"
+      ]
+    },
+    {
+      "id": "dl.category.generative_model_contract",
+      "version": "1.0.0",
+      "title": "Generative model latent variation & finite synthesis contract",
+      "description": "Verifies finite generated output and non-degenerate output variation across distinct latent inputs inside ULVO.",
+      "level": "L3",
+      "domain": "deep_learning",
+      "category": "deep_learning.generative_model",
+      "mandatory": false,
+      "adapter_type": "ulvo_dl_model_experiment",
+      "check_kind": "dl.category.generative_model_contract",
+      "capabilities": [
+        "dl.behavioral_model_binding"
+      ],
+      "applies_to_capabilities": [
+        "dl.behavioral_model_binding"
+      ],
+      "metadata": {
+        "verification_depth": "V2_behavioral"
+      },
+      "acceptance_criteria": "Latent/conditioning input produces finite generated outputs with non-zero variation across distinct latent samples.",
+      "categories": [
+        "deep_learning.generative_model"
+      ]
+    },
+    {
+      "id": "dl.category.vision_multimodal_contract",
+      "version": "1.0.0",
+      "title": "Vision-multimodal multi-input fusion contract",
+      "description": "Verifies explicit multi-modality input binding, finite fused output, and cross-modality sensitivity inside ULVO.",
+      "level": "L3",
+      "domain": "deep_learning",
+      "category": "deep_learning.vision_multimodal",
+      "mandatory": false,
+      "adapter_type": "ulvo_dl_model_experiment",
+      "check_kind": "dl.category.vision_multimodal_contract",
+      "capabilities": [
+        "dl.behavioral_model_binding"
+      ],
+      "applies_to_capabilities": [
+        "dl.behavioral_model_binding"
+      ],
+      "metadata": {
+        "verification_depth": "V2_behavioral"
+      },
+      "acceptance_criteria": "Multi-modality input contract (>=2 modalities) produces finite fused outputs with non-zero sensitivity.",
+      "categories": [
+        "deep_learning.vision_multimodal"
+      ]
     }
   ],
   "profiles": [
@@ -463,7 +563,8 @@
           "dl.capability.verification_entrypoint_present"
         ],
         "dl.behavioral_model_binding": [
-          "dl.capability.model_forward_behavior"
+          "dl.capability.model_forward_behavior",
+          "dl.category.image_classifier_contract"
         ],
         "dl.behavioral_training_binding": [
           "dl.capability.training_step_behavior"
@@ -513,7 +614,8 @@
           "dl.capability.verification_entrypoint_present"
         ],
         "dl.behavioral_model_binding": [
-          "dl.capability.model_forward_behavior"
+          "dl.capability.model_forward_behavior",
+          "dl.category.sequence_model_contract"
         ],
         "dl.behavioral_training_binding": [
           "dl.capability.training_step_behavior"
@@ -563,7 +665,8 @@
           "dl.capability.verification_entrypoint_present"
         ],
         "dl.behavioral_model_binding": [
-          "dl.capability.model_forward_behavior"
+          "dl.capability.model_forward_behavior",
+          "dl.category.vision_multimodal_contract"
         ],
         "dl.behavioral_training_binding": [
           "dl.capability.training_step_behavior"
@@ -613,7 +716,8 @@
           "dl.capability.verification_entrypoint_present"
         ],
         "dl.behavioral_model_binding": [
-          "dl.capability.model_forward_behavior"
+          "dl.capability.model_forward_behavior",
+          "dl.category.generative_model_contract"
         ],
         "dl.behavioral_training_binding": [
           "dl.capability.training_step_behavior"

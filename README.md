@@ -1,4 +1,4 @@
-# UTAVO ? Universal Test and Verification Orchestrator (`v0.1.0-beta.1`)
+# UTAVO ? Universal Test and Verification Orchestrator (`v0.1.0-beta.2`)
 
 UTAVO is a centralized, domain-independent product qualification and independent evidence verification orchestrator for humans and AI agents.
 
@@ -17,7 +17,7 @@ UTAVO is a centralized, domain-independent product qualification and independent
 ## Quick Start
 ```bash
 # Install wheel from GitHub Releases (Python >= 3.12 + ULVO v1.2.0 required)
-pip install utavo-0.1.0b1-py3-none-any.whl
+pip install utavo-0.1.0b2-py3-none-any.whl
 
 # Verify environment, database, catalog, and ULVO binary
 utavo --version
@@ -39,7 +39,12 @@ utavo mcp serve
 - **AI Agent & MCP Guide**: [AGENTS.md](AGENTS.md)
 - **Releases**: [GitHub Releases](https://github.com/Voidwalker-AT/UTAVO/releases)
 
-## Known Beta Limitations (`v0.1.0-beta.1`)
-- First public beta prerelease (`0.1.0b1`); not an industry certification authority.
+## Known Beta Limitations (`v0.1.0-beta.2`)
+- Public beta prerelease (`0.1.0b2`); not an industry certification authority.
 - Behavioral DL model checks (`V2_behavioral`) require an explicit declarative `dl_model_binding` in the project contract; projects without one are evaluated structurally (`V1_structural`) plus environment/checkpoint probes (`V2_behavioral`) and report behavioral model checks as `blocked` if requested.
+- Object detection (`deep_learning.object_detector`, e.g., YOLO-family models) is not yet a dedicated category profile in `v0.1.0-beta.2`; such projects are evaluated under the generic `deep_learning.model_experiment` profile.
+- `dl.data_leakage_guard` is currently a `V1_structural` static code observation, not a runtime data-split proof. `V3_robustness` and `V4_empirical` depths are reserved and never claimed by Beta.2 checks.
+- Mandatory requirement failures always produce `NOT_QUALIFIED`; optional requirement failures remain explicitly observable in requirement results without silently masking defects.
+- Targeted retests (`utavo agent retest-plan` / `retest-execute`) return `targeted_passed_full_verification_required` and never replace full verification.
 - Target execution uses process supervision and path containment via ULVO, not OS-level VM/container sandboxing.
+- **Safe Cleanup**: ULVO scoped sessions clean up disposable scratch environments automatically; inspect active sessions with `ulvo --json session ls` and never manually delete canonical environments in ULVO's vault.

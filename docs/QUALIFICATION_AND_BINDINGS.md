@@ -18,8 +18,13 @@ Every requirement records `verification_mode`, `required_depth`, `verification_d
 - **Git repositories**: Clean `git HEAD` + `git_dirty == False` required for fresh claim verification.
 - **Non-Git directories**: Deterministic SHA-256 content manifest (`source_identity_kind: "non_git_content_manifest"`) over relevant source and dependency files, excluding datasets, checkpoints, build outputs, and evidence folders. Unchanged source stays fresh (`supported`); modifying relevant source or dependencies invalidates evidence (`stale_evidence`).
 
-## Declarative `dl_model_binding` Contract (V2 Behavioral DL)
-To enable `dl.capability.model_forward_behavior`, `dl.capability.training_step_behavior`, and `dl.capability.checkpoint_roundtrip_behavior`, pass `dl_model_binding` in the project contract:
+## Mandatory vs. Optional Requirements & Targeted Retesting
+- **Mandatory (`mandatory=true`)**: Any failing mandatory requirement causes the qualification run verdict to be `NOT_QUALIFIED`.
+- **Optional (`mandatory=false`)**: Optional requirements (such as advisory category contracts) are evaluated and persisted with explicit `passed`/`failed`/`blocked` outcomes. A failing optional requirement does not force `NOT_QUALIFIED`, and must never be reported as satisfied.
+- **Targeted Retesting**: After fixing a failure, `utavo agent retest-plan` and `utavo agent retest-execute` re-run only the affected scope and return `targeted_passed_full_verification_required`. Full qualification + L4 verification is always required for final acceptance.
+
+## Declarative `dl_model_binding` Contract (`V2_behavioral` DL)
+Deep learning behavioral requirements (`dl.capability.model_forward_behavior`, `dl.capability.training_step_behavior`, `dl.capability.checkpoint_roundtrip_behavior`) achieve `V2_behavioral` depth only when an explicit `dl_model_binding` is supplied in the project contract:
 ```json
 {
   "dl_model_binding": {
@@ -32,4 +37,11 @@ To enable `dl.capability.model_forward_behavior`, `dl.capability.training_step_b
   }
 }
 ```
-If a behavioral capability is declared without `dl_model_binding`, UTAVO reports `blocked` rather than silently passing.
+Supported binding fields:
+- `module_path` (relative path inside the project root; path traversal is rejected)
+- `model_class` or `factory_callable` (plus optional `factory_kwargs`)
+- `input_shape` or `input_spec` (supports single tensor, list/tuple of tensors, or dict of named tensors)
+- `expected_output_shape` (optional strict shape check)
+- `device` (`"cpu"` by default), optional `loss_fn` / `optimizer` / `optimizer_callable`
+
+If a behavioral capability is declared without `dl_model_binding`, UTAVO reports `blocked` rather than silently passing. UTAVO executes the behavioral probe inside an isolated ULVO scoped session (`ulvo session start/exec/close` with native `ulvo.execution_receipt.v1` out-of-band receipts) and independently validates raw numeric observations (finite outputs, exact shape match, repeatable eval, autograd loss, finite non-zero gradients, positive parameter update, frozen parameter preservation, and fresh-instance checkpoint round-trip equivalence). Infrastructure timeouts or environment preparation failures are classified as `ERROR` / `BLOCKED` and are never reported as target model defects.

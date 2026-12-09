@@ -21,7 +21,7 @@ from ..models.verification import VerificationPolicy
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "utavo-mcp"
-SERVER_VERSION = "0.1.0"
+from .. import __version__ as SERVER_VERSION
 
 _EXECUTION_TOOLS = {"execute_approved_plan", "execute_retest"}
 

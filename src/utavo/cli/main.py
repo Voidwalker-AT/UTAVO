@@ -4,6 +4,21 @@ from pathlib import Path
 from typing import Optional
 
 import typer
+import sys as _sys
+
+
+def _ensure_utf8_stdio() -> None:
+    """Ensure stdout/stderr never crash with UnicodeEncodeError on Windows cp1252."""
+    for stream in (_sys.stdout, _sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+_ensure_utf8_stdio()
 
 from .. import __version__
 from ..persistence.database import Database
@@ -140,9 +155,13 @@ def doctor(
     if json_output:
         typer.echo(_json.dumps(payload, indent=2))
     else:
-        typer.echo(f"UTAVO Doctor (v{__version__}) ? {'HEALTHY' if overall_ok else 'ISSUES DETECTED'}")
+        typer.echo(f"UTAVO Doctor (v{__version__}) - {'HEALTHY' if overall_ok else 'ISSUES DETECTED'}")
         for c in checks:
             mark = "OK" if c["ok"] else "FAIL"
             typer.echo(f"  [{mark}] {c['name']}: {c['detail']}")
     if not overall_ok:
         raise typer.Exit(code=1)
+
+
+if __name__ == "__main__":
+    app()

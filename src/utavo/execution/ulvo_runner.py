@@ -263,30 +263,71 @@ _NON_GIT_DEP_FILES = frozenset({
 _NON_GIT_MAX_FILE_BYTES = 2 * 1024 * 1024
 
 
+_NON_GIT_CKPT_EXTS = frozenset({".pt", ".pth", ".ckpt", ".onnx", ".safetensors", ".npz"})
+_NON_GIT_DATA_EXTS = frozenset({".csv", ".parquet", ".h5", ".hdf5", ".jsonl"})
+
+
 def _capture_non_git_content_manifest(project_root: Path) -> Dict[str, Any]:
-    """Build a deterministic content manifest for non-Git directories without hashing huge binary artifacts."""
+    """Build a deterministic content manifest for non-Git directories without hashing huge binary artifacts.
+
+    Never silently ignores unreadable relevant files or follows symlinks/reparse points.
+    Explicitly reports provenance scope, skipped large files, unreadable files, and checkpoint/dataset identities.
+    """
     import hashlib
     from datetime import datetime, timezone
 
     entries: List[str] = []
     included_paths: List[str] = []
     dep_files: List[str] = []
+    unreadable_files: List[str] = []
+    skipped_large_files: List[str] = []
+    skipped_symlinks: List[str] = []
+    checkpoint_identities: List[Dict[str, Any]] = []
+    dataset_identities: List[Dict[str, Any]] = []
     try:
-        for dirpath, dirnames, filenames in os.walk(project_root):
-            dirnames[:] = sorted(d for d in dirnames if d not in _NON_GIT_EXCLUDE_DIRS)
+        for dirpath, dirnames, filenames in os.walk(project_root, followlinks=False):
+            kept_dirs = []
+            for d in sorted(dirnames):
+                if d in _NON_GIT_EXCLUDE_DIRS:
+                    continue
+                dp = Path(dirpath) / d
+                if dp.is_symlink():
+                    skipped_symlinks.append(dp.relative_to(project_root).as_posix())
+                    continue
+                kept_dirs.append(d)
+            dirnames[:] = kept_dirs
             base = Path(dirpath)
             for fn in sorted(filenames):
                 fp = base / fn
+                rel = fp.relative_to(project_root).as_posix()
+                if fp.is_symlink():
+                    skipped_symlinks.append(rel)
+                    continue
                 ext = fp.suffix.lower()
-                if ext not in _NON_GIT_INCLUDE_EXTS:
+                if ext in _NON_GIT_CKPT_EXTS:
+                    try:
+                        st = fp.stat()
+                        checkpoint_identities.append({"path": rel, "size_bytes": st.st_size})
+                    except OSError:
+                        unreadable_files.append(rel)
+                    continue
+                if ext in _NON_GIT_DATA_EXTS:
+                    try:
+                        st = fp.stat()
+                        dataset_identities.append({"path": rel, "size_bytes": st.st_size})
+                    except OSError:
+                        pass
+                    continue
+                if ext not in _NON_GIT_INCLUDE_EXTS and fn.lower() not in _NON_GIT_DEP_FILES:
                     continue
                 try:
                     st = fp.stat()
                     if st.st_size > _NON_GIT_MAX_FILE_BYTES:
+                        skipped_large_files.append(rel)
                         continue
-                    rel = fp.relative_to(project_root).as_posix()
                     h = hashlib.sha256(fp.read_bytes()).hexdigest()
                 except OSError:
+                    unreadable_files.append(rel)
                     continue
                 entries.append(f"{rel}\0{h}")
                 included_paths.append(rel)
@@ -299,11 +340,25 @@ def _capture_non_git_content_manifest(project_root: Path) -> Dict[str, Any]:
             "git_head": None,
             "git_dirty": None,
             "manifest_hash": None,
+            "provenance_complete": False,
             "note": f"Failed to scan non-Git project root: {exc}",
+        }
+
+    if unreadable_files:
+        return {
+            "kind": "source_unreadable",
+            "source_identity_kind": "non_git_content_manifest_incomplete",
+            "git_head": None,
+            "git_dirty": None,
+            "manifest_hash": None,
+            "provenance_complete": False,
+            "unreadable_files": sorted(unreadable_files)[:50],
+            "note": f"Relevant source/config files could not be read ({len(unreadable_files)} file(s)); freshness cannot be claimed.",
         }
 
     entries.sort()
     manifest_hash = hashlib.sha256("\n".join(entries).encode("utf-8")).hexdigest()
+    complete = len(unreadable_files) == 0 and len(skipped_large_files) == 0
     return {
         "kind": "non_git_directory",
         "source_identity_kind": "non_git_content_manifest",
@@ -314,10 +369,22 @@ def _capture_non_git_content_manifest(project_root: Path) -> Dict[str, Any]:
         "included_paths": included_paths[:100],
         "dependency_files": sorted(dep_files),
         "excluded_dirs": sorted(_NON_GIT_EXCLUDE_DIRS),
+        "unreadable_files": [],
+        "skipped_large_files": sorted(skipped_large_files)[:50],
+        "skipped_symlinks": sorted(skipped_symlinks)[:50],
+        "checkpoint_identities": checkpoint_identities[:50],
+        "dataset_identities": dataset_identities[:50],
+        "provenance_scope": {
+            "mode": "bounded_source_and_config_manifest",
+            "complete": complete,
+            "max_file_bytes": _NON_GIT_MAX_FILE_BYTES,
+            "included_extensions": sorted(_NON_GIT_INCLUDE_EXTS),
+        },
+        "provenance_complete": complete,
         "snapshot_time": datetime.now(timezone.utc).isoformat(),
         "note": (
-            "Deterministic non-Git content manifest over relevant source and configuration files "
-            "(excluding datasets, checkpoints, build outputs, and evidence directories)."
+            "Deterministic non-Git content manifest over bounded source and configuration files "
+            "(excluding logs, evidence, build outputs, symlinks, and multi-MB binary checkpoints/datasets)."
         ),
     }
 
@@ -333,6 +400,8 @@ def source_identities_match(recorded: Optional[Dict[str, Any]], current: Dict[st
             return False
         return bool(recorded.get("git_head")) and recorded.get("git_head") == current.get("git_head")
     if rec_kind == "non_git_directory" and cur_kind == "non_git_directory":
+        if recorded.get("unreadable_files") or current.get("unreadable_files"):
+            return False
         rec_h = recorded.get("manifest_hash")
         cur_h = current.get("manifest_hash")
         return bool(rec_h) and bool(cur_h) and rec_h == cur_h
