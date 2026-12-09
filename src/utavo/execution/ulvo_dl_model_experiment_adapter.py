@@ -276,6 +276,144 @@ try:
                     res["checkpoints"]["checked"].append({"file": p.name, "size_bytes": p.stat().st_size})
         except Exception as e:
             res["checkpoints"]["failures"].append(f"{p.name}: load/parse error: {type(e).__name__}: {e}")
+    binding_spec = json.loads(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] else None
+    if isinstance(binding_spec, dict) and binding_spec.get("module_path") and binding_spec.get("factory_callable"):
+        behav = {"forward": None, "training_step": None, "checkpoint_roundtrip": None}
+        res["behavioral"] = behav
+        if torch is None:
+            behav["error"] = "torch not available in ULVO runtime for behavioral model probe"
+        else:
+            import importlib, tempfile
+            proj_root = binding_spec.get("project_root")
+            if proj_root and proj_root not in sys.path:
+                sys.path.insert(0, proj_root)
+            try:
+                mod = importlib.import_module(binding_spec["module_path"])
+                factory = getattr(mod, binding_spec["factory_callable"])
+                fkwargs = binding_spec.get("factory_kwargs") or {}
+                torch.manual_seed(42)
+                model = factory(**fkwargs)
+                params = list(model.parameters())
+                p_count = sum(int(p.numel()) for p in params)
+                in_shape = binding_spec.get("input_shape") or [2, 8]
+                in_dtype = str(binding_spec.get("input_dtype", "float32")).lower()
+                torch.manual_seed(123)
+                if in_dtype in ("int64", "long"):
+                    vocab = int(binding_spec.get("vocab_size", 32))
+                    x_in = torch.randint(0, vocab, tuple(in_shape), dtype=torch.long)
+                else:
+                    x_in = torch.randn(*in_shape, dtype=torch.float32)
+
+                # Forward behavior check
+                model.eval()
+                with torch.no_grad():
+                    out1 = model(x_in)
+                    out2 = model(x_in)
+                t1 = out1[0] if isinstance(out1, (tuple, list)) else out1
+                t2 = out2[0] if isinstance(out2, (tuple, list)) else out2
+                if not isinstance(t1, torch.Tensor):
+                    behav["forward"] = {"ok": False, "error": f"Model output is not a Tensor ({type(t1).__name__})"}
+                else:
+                    out_shape = list(t1.shape)
+                    finite_ok = bool(torch.isfinite(t1).all().item())
+                    exp_shape = binding_spec.get("expected_output_shape")
+                    shape_ok = (exp_shape is None) or (out_shape == list(exp_shape))
+                    rep_diff = float((t1.float() - t2.float()).abs().max().item()) if finite_ok else float("inf")
+                    rep_ok = rep_diff < 1e-5
+                    if p_count <= 0:
+                        behav["forward"] = {"ok": False, "error": "Model registers zero parameters"}
+                    elif not finite_ok:
+                        behav["forward"] = {"ok": False, "error": "Model forward output contains NaN or Inf", "output_shape": out_shape}
+                    elif not shape_ok:
+                        behav["forward"] = {"ok": False, "error": f"Output shape {out_shape} != expected {list(exp_shape)}", "output_shape": out_shape}
+                    elif not rep_ok:
+                        behav["forward"] = {"ok": False, "error": f"Eval mode non-repeatable (max_abs_diff={rep_diff})", "output_shape": out_shape}
+                    else:
+                        behav["forward"] = {
+                            "ok": True,
+                            "output_shape": out_shape,
+                            "param_count": p_count,
+                            "eval_repeatable": True,
+                            "eval_max_abs_diff": rep_diff,
+                        }
+
+                # Training step behavior check
+                if binding_spec.get("run_training_step"):
+                    try:
+                        model.train()
+                        trainable = [p for p in model.parameters() if p.requires_grad]
+                        if not trainable:
+                            behav["training_step"] = {"ok": False, "error": "No trainable parameters (requires_grad=True)"}
+                        else:
+                            before = [p.detach().clone() for p in trainable]
+                            opt = torch.optim.SGD(trainable, lr=1e-2)
+                            opt.zero_grad()
+                            out_t = model(x_in)
+                            tt = out_t[0] if isinstance(out_t, (tuple, list)) else out_t
+                            loss = tt.float().pow(2).mean()
+                            if not bool(torch.isfinite(loss).all().item()):
+                                behav["training_step"] = {"ok": False, "error": "Loss is NaN or Inf"}
+                            elif not loss.requires_grad:
+                                behav["training_step"] = {"ok": False, "error": "Detached loss: requires_grad is False"}
+                            else:
+                                loss.backward()
+                                grads_ok = 0
+                                bad_grad = False
+                                for p in trainable:
+                                    if p.grad is not None:
+                                        if not bool(torch.isfinite(p.grad).all().item()):
+                                            bad_grad = True
+                                            break
+                                        if float(p.grad.abs().max().item()) > 0.0:
+                                            grads_ok += 1
+                                if bad_grad:
+                                    behav["training_step"] = {"ok": False, "error": "Non-finite (NaN/Inf) gradients detected"}
+                                elif grads_ok == 0:
+                                    behav["training_step"] = {"ok": False, "error": "All parameter gradients are None or zero (detached graph)"}
+                                else:
+                                    opt.step()
+                                    max_delta = max(float((p.detach() - b).abs().max().item()) for p, b in zip(trainable, before))
+                                    all_fin = all(bool(torch.isfinite(p.detach()).all().item()) for p in trainable)
+                                    if not all_fin:
+                                        behav["training_step"] = {"ok": False, "error": "Parameters became NaN/Inf after optimizer.step()"}
+                                    elif max_delta <= 0.0:
+                                        behav["training_step"] = {"ok": False, "error": "Optimizer step did not update any trainable parameter (delta=0)"}
+                                    else:
+                                        behav["training_step"] = {
+                                            "ok": True,
+                                            "grads_with_norm": grads_ok,
+                                            "max_param_delta": max_delta,
+                                        }
+                    except Exception as te:
+                        behav["training_step"] = {"ok": False, "error": f"{type(te).__name__}: {te}"}
+
+                # Checkpoint round-trip behavior check
+                if binding_spec.get("run_checkpoint_roundtrip"):
+                    try:
+                        model.eval()
+                        with torch.no_grad():
+                            ref_out = model(x_in)
+                            ref_t = ref_out[0] if isinstance(ref_out, (tuple, list)) else ref_out
+                        with tempfile.TemporaryDirectory() as td:
+                            ck_p = pathlib.Path(td) / "rt.pt"
+                            torch.save(model.state_dict(), str(ck_p))
+                            torch.manual_seed(999)
+                            model2 = factory(**fkwargs)
+                            state = torch.load(str(ck_p), map_location="cpu", weights_only=True)
+                            model2.load_state_dict(state)
+                            model2.eval()
+                            with torch.no_grad():
+                                rel_out = model2(x_in)
+                                rel_t = rel_out[0] if isinstance(rel_out, (tuple, list)) else rel_out
+                            diff = float((ref_t.float() - rel_t.float()).abs().max().item())
+                            if diff < 1e-5:
+                                behav["checkpoint_roundtrip"] = {"ok": True, "max_abs_diff": diff}
+                            else:
+                                behav["checkpoint_roundtrip"] = {"ok": False, "error": f"Reloaded output diverged (max_abs_diff={diff})", "max_abs_diff": diff}
+                    except Exception as ce:
+                        behav["checkpoint_roundtrip"] = {"ok": False, "error": f"{type(ce).__name__}: {ce}"}
+            except Exception as be:
+                behav["error"] = f"{type(be).__name__}: {be}"
 except Exception as e:
     res["error"] = f"{type(e).__name__}: {e}"
 print(json.dumps(res))
@@ -526,12 +664,25 @@ class UlvoDlModelExperimentAdapter:
         needs_ckpt = any(r.check_kind == "dl.capability.checkpoint_integrity" for r in plan.applicable_requirements)
         sample_ckpts = sorted(ckpt_files, key=lambda p: p.stat().st_size)[:4] if (needs_ckpt and ckpt_files) else []
 
-        # Single bounded ULVO invocation for runtime + framework + checkpoint verification
+        needs_fwd = any(r.check_kind == "dl.capability.model_forward_behavior" for r in plan.applicable_requirements)
+        needs_trn = any(r.check_kind == "dl.capability.training_step_behavior" for r in plan.applicable_requirements)
+        needs_rt = any(r.check_kind == "dl.capability.checkpoint_roundtrip_behavior" for r in plan.applicable_requirements)
+        raw_binding = (classification.contract or {}).get("dl_model_binding")
+        binding_payload = None
+        if isinstance(raw_binding, dict) and (needs_fwd or needs_trn or needs_rt):
+            binding_payload = {
+                **raw_binding,
+                "project_root": str(root_resolved),
+                "run_training_step": bool(needs_trn or raw_binding.get("run_training_step")),
+                "run_checkpoint_roundtrip": bool(needs_rt or raw_binding.get("run_checkpoint_roundtrip")),
+            }
+
+        # Single bounded ULVO invocation for runtime + framework + checkpoint + behavioral model verification
         probe_res = self._run_ulvo_python(
             ulvo_exe,
             root_resolved,
             _COMBINED_PROBE_CODE,
-            extra_args=[json.dumps([str(p) for p in sample_ckpts])],
+            extra_args=([json.dumps([str(p) for p in sample_ckpts])] + ([json.dumps(binding_payload)] if binding_payload else [])),
         )
         probe_json = _extract_last_json_object(probe_res.stdout or "")
         (ev_dir / "combined_probe.stdout.txt").write_text(probe_res.stdout or "", encoding="utf-8")
@@ -602,6 +753,17 @@ class UlvoDlModelExperimentAdapter:
                     obs = {"device_portability_files": device_files, "device_signals": sorted(device_signals)}
                 elif ck == "dl.capability.verification_entrypoint_present":
                     obs = {"verification_entrypoints": verify_eps}
+                elif ck in (
+                    "dl.capability.model_forward_behavior",
+                    "dl.capability.training_step_behavior",
+                    "dl.capability.checkpoint_roundtrip_behavior",
+                ):
+                    obs = {
+                        "binding_provided": binding_payload is not None,
+                        "exit_code": probe_res.exit_code,
+                        "behavioral_probe_json": (probe_json or {}).get("behavioral") if isinstance(probe_json, dict) else None,
+                        "stderr_excerpt": (probe_res.stderr or "")[:400],
+                    }
                 else:
                     obs = {}
 
@@ -616,11 +778,11 @@ class UlvoDlModelExperimentAdapter:
                     adapter_type=req.adapter_type,
                     check_kind=ck,
                     verdict=verdict,
-                    exit_code=probe_res.exit_code if ck in ("ulvo_runtime_resolvable", "dl.model.framework_runtime_probe", "dl.capability.checkpoint_integrity") else 0,
+                    exit_code=probe_res.exit_code if ck in ("ulvo_runtime_resolvable", "dl.model.framework_runtime_probe", "dl.capability.checkpoint_integrity", "dl.capability.model_forward_behavior", "dl.capability.training_step_behavior", "dl.capability.checkpoint_roundtrip_behavior") else 0,
                     duration_ms=(time.monotonic() - r_t0) * 1000.0,
                     message=msg,
-                    stdout_path=str(ev_dir / "combined_probe.stdout.txt") if ck in ("ulvo_runtime_resolvable", "dl.model.framework_runtime_probe", "dl.capability.checkpoint_integrity") else None,
-                    stderr_path=str(ev_dir / "combined_probe.stderr.txt") if ck in ("ulvo_runtime_resolvable", "dl.model.framework_runtime_probe", "dl.capability.checkpoint_integrity") else None,
+                    stdout_path=str(ev_dir / "combined_probe.stdout.txt") if ck in ("ulvo_runtime_resolvable", "dl.model.framework_runtime_probe", "dl.capability.checkpoint_integrity", "dl.capability.model_forward_behavior", "dl.capability.training_step_behavior", "dl.capability.checkpoint_roundtrip_behavior") else None,
+                    stderr_path=str(ev_dir / "combined_probe.stderr.txt") if ck in ("ulvo_runtime_resolvable", "dl.model.framework_runtime_probe", "dl.capability.checkpoint_integrity", "dl.capability.model_forward_behavior", "dl.capability.training_step_behavior", "dl.capability.checkpoint_roundtrip_behavior") else None,
                     details=details,
                 )
             )

@@ -245,19 +245,114 @@ def build_sanitized_ulvo_env(ulvo_bin: Optional[str] = None) -> Dict[str, str]:
     return env
 
 
+
+_NON_GIT_INCLUDE_EXTS = frozenset({
+    ".py", ".toml", ".txt", ".json", ".yml", ".yaml", ".cfg", ".ini",
+    ".rs", ".js", ".ts", ".sh", ".ps1", ".sql",
+})
+_NON_GIT_EXCLUDE_DIRS = frozenset({
+    ".git", ".venv", "venv", "__pycache__", "node_modules", ".pytest_cache",
+    ".mypy_cache", ".ruff_cache", "outputs", "output", "evidence", "runs",
+    "checkpoints", "models", "weights", "data", "datasets", "logs",
+    "dist", "build", ".utavo_evidence", "ev",
+})
+_NON_GIT_DEP_FILES = frozenset({
+    "requirements.txt", "requirements.lock", "pyproject.toml",
+    "environment.yml", "package.json", "cargo.toml", "manifest.toml",
+})
+_NON_GIT_MAX_FILE_BYTES = 2 * 1024 * 1024
+
+
+def _capture_non_git_content_manifest(project_root: Path) -> Dict[str, Any]:
+    """Build a deterministic content manifest for non-Git directories without hashing huge binary artifacts."""
+    import hashlib
+    from datetime import datetime, timezone
+
+    entries: List[str] = []
+    included_paths: List[str] = []
+    dep_files: List[str] = []
+    try:
+        for dirpath, dirnames, filenames in os.walk(project_root):
+            dirnames[:] = sorted(d for d in dirnames if d not in _NON_GIT_EXCLUDE_DIRS)
+            base = Path(dirpath)
+            for fn in sorted(filenames):
+                fp = base / fn
+                ext = fp.suffix.lower()
+                if ext not in _NON_GIT_INCLUDE_EXTS:
+                    continue
+                try:
+                    st = fp.stat()
+                    if st.st_size > _NON_GIT_MAX_FILE_BYTES:
+                        continue
+                    rel = fp.relative_to(project_root).as_posix()
+                    h = hashlib.sha256(fp.read_bytes()).hexdigest()
+                except OSError:
+                    continue
+                entries.append(f"{rel}\0{h}")
+                included_paths.append(rel)
+                if fn.lower() in _NON_GIT_DEP_FILES or rel == ".ulvo/manifest.toml":
+                    dep_files.append(rel)
+    except OSError as exc:
+        return {
+            "kind": "source_unreadable",
+            "source_identity_kind": "source_unreadable",
+            "git_head": None,
+            "git_dirty": None,
+            "manifest_hash": None,
+            "note": f"Failed to scan non-Git project root: {exc}",
+        }
+
+    entries.sort()
+    manifest_hash = hashlib.sha256("\n".join(entries).encode("utf-8")).hexdigest()
+    return {
+        "kind": "non_git_directory",
+        "source_identity_kind": "non_git_content_manifest",
+        "git_head": None,
+        "git_dirty": None,
+        "manifest_hash": manifest_hash,
+        "file_count": len(included_paths),
+        "included_paths": included_paths[:100],
+        "dependency_files": sorted(dep_files),
+        "excluded_dirs": sorted(_NON_GIT_EXCLUDE_DIRS),
+        "snapshot_time": datetime.now(timezone.utc).isoformat(),
+        "note": (
+            "Deterministic non-Git content manifest over relevant source and configuration files "
+            "(excluding datasets, checkpoints, build outputs, and evidence directories)."
+        ),
+    }
+
+
+def source_identities_match(recorded: Optional[Dict[str, Any]], current: Dict[str, Any]) -> bool:
+    """Compare recorded vs. current source identity for both clean Git repos and non-Git content manifests."""
+    if not recorded or not current:
+        return False
+    rec_kind = recorded.get("kind")
+    cur_kind = current.get("kind")
+    if rec_kind == "git_repository" and cur_kind == "git_repository":
+        if recorded.get("git_dirty") is not False or current.get("git_dirty") is not False:
+            return False
+        return bool(recorded.get("git_head")) and recorded.get("git_head") == current.get("git_head")
+    if rec_kind == "non_git_directory" and cur_kind == "non_git_directory":
+        rec_h = recorded.get("manifest_hash")
+        cur_h = current.get("manifest_hash")
+        return bool(rec_h) and bool(cur_h) and rec_h == cur_h
+    return False
+
+
 def capture_source_identity(project_root: Path) -> Dict[str, Any]:
     """Capture available source identity without inventing a Git revision for non-Git directories."""
     git_marker = project_root / ".git"
-    if not git_marker.exists():
+    if not project_root.is_dir():
         return {
-            "kind": "non_git_directory",
+            "kind": "source_unreadable",
+            "source_identity_kind": "source_unreadable",
             "git_head": None,
             "git_dirty": None,
-            "note": (
-                "Non-Git directory; no Git revision invented. Recorded source identity "
-                "does not prove every source byte remained unchanged."
-            ),
+            "manifest_hash": None,
+            "note": "Project root does not exist or is not a readable directory.",
         }
+    if not git_marker.exists():
+        return _capture_non_git_content_manifest(project_root)
     try:
         head_proc = subprocess.run(
             ["git", "rev-parse", "HEAD"],

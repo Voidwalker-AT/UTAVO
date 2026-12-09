@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import UUID
 
-from ..execution.ulvo_runner import capture_source_identity
+from ..execution.ulvo_runner import capture_source_identity, source_identities_match
 from ..models.claims import AgentClaimRequest, ClaimType, ClaimVerdict, ClaimVerificationResult
 from ..models.qualification import QualificationRun, QualificationVerdict, RequirementVerdict
 from ..models.verification import (
@@ -19,15 +19,7 @@ from .verification_service import VerificationService
 
 
 def _source_matches(recorded: Optional[Dict[str, Any]], current: Dict[str, Any]) -> bool:
-    if not recorded:
-        return False
-    # Clean Git HEAD match is required to claim source freshness; dirty Git trees or
-    # non-Git directories cannot distinguish two different edits without a content digest.
-    if current.get("kind") != "git_repository" or recorded.get("kind") != "git_repository":
-        return False
-    if recorded.get("git_dirty") is not False or current.get("git_dirty") is not False:
-        return False
-    return bool(recorded.get("git_head")) and recorded.get("git_head") == current.get("git_head")
+    return source_identities_match(recorded, current)
 
 
 class ClaimVerificationService:

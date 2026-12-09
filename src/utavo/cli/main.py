@@ -82,3 +82,67 @@ def info(ctx: typer.Context) -> None:
     typer.echo("")
     typer.echo("Database location:")
     typer.echo(f"  {db.db_path}")
+
+
+@app.command()
+def doctor(
+    ctx: typer.Context,
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON diagnostics"),
+) -> None:
+    """Verify UTAVO installation, SQLite database, central catalog, and ULVO runtime availability."""
+    import json as _json
+    import os as _os
+    import shutil as _shutil
+    import subprocess as _subprocess
+    import sys as _sys
+    from ..catalog.loader import load_default_catalog
+
+    db: Database = ctx.obj["db"]
+    checks = []
+
+    py_ok = _sys.version_info >= (3, 12)
+    checks.append({
+        "name": "python_version",
+        "ok": py_ok,
+        "detail": f"{_sys.version_info.major}.{_sys.version_info.minor}.{_sys.version_info.micro}",
+    })
+
+    db_ok = db.db_path.parent.exists()
+    checks.append({"name": "database_ready", "ok": db_ok, "detail": str(db.db_path)})
+
+    try:
+        cat = load_default_catalog()
+        cat_ok = len(cat.profiles) > 0 and len(cat.requirements) > 0
+        cat_detail = f"catalog v{getattr(cat, 'version', '1.0.0')}: {len(cat.profiles)} profiles, {len(cat.requirements)} requirements"
+    except Exception as exc:
+        cat_ok = False
+        cat_detail = str(exc)
+    checks.append({"name": "central_catalog", "ok": cat_ok, "detail": cat_detail})
+
+    ulvo_exe = _os.environ.get("UTAVO_CANDIDATE_ULVO") or _shutil.which("ulvo")
+    ulvo_ok = False
+    ulvo_detail = "ULVO executable not found on PATH or UTAVO_CANDIDATE_ULVO"
+    if ulvo_exe and Path(ulvo_exe).is_file():
+        try:
+            r = _subprocess.run([ulvo_exe, "--version"], capture_output=True, text=True, timeout=10)
+            ulvo_ok = r.returncode == 0
+            ulvo_detail = f"{ulvo_exe} ({r.stdout.strip()})" if ulvo_ok else f"{ulvo_exe} exited {r.returncode}"
+        except Exception as exc:
+            ulvo_detail = f"{ulvo_exe}: {exc}"
+    checks.append({"name": "ulvo_runtime", "ok": ulvo_ok, "detail": ulvo_detail})
+
+    overall_ok = all(c["ok"] for c in checks)
+    payload = {
+        "ok": overall_ok,
+        "utavo_version": __version__,
+        "checks": checks,
+    }
+    if json_output:
+        typer.echo(_json.dumps(payload, indent=2))
+    else:
+        typer.echo(f"UTAVO Doctor (v{__version__}) ? {'HEALTHY' if overall_ok else 'ISSUES DETECTED'}")
+        for c in checks:
+            mark = "OK" if c["ok"] else "FAIL"
+            typer.echo(f"  [{mark}] {c['name']}: {c['detail']}")
+    if not overall_ok:
+        raise typer.Exit(code=1)

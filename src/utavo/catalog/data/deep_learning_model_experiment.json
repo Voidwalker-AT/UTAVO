@@ -281,6 +281,100 @@
         "capability"
       ],
       "acceptance_criteria": "Verifies that a dedicated project verification or evaluation harness (verify.py, validate_*.py, or tests/) is present for separate L4 verification."
+    },
+    {
+      "id": "dl.capability.model_forward_behavior",
+      "version": "1.0.0",
+      "level": "L3",
+      "title": "Target Model Construction & Bounded Synthetic Forward Execution (via ULVO)",
+      "description": "Constructs the actual target model via declarative dl_model_binding inside ULVO, runs a bounded synthetic forward pass, and verifies output shape contract, finite non-NaN/non-Inf outputs, eval-mode repeatability, and parameter registration (V2 behavioral).",
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.model_experiment",
+        "deep_learning.image_classifier",
+        "deep_learning.sequence_model",
+        "deep_learning.vision_multimodal",
+        "deep_learning.generative_model"
+      ],
+      "capabilities": [
+        "dl.behavioral_model_binding"
+      ],
+      "mandatory": true,
+      "adapter_type": "ulvo_dl_model_experiment",
+      "check_kind": "dl.capability.model_forward_behavior",
+      "tags": [
+        "deep_learning",
+        "behavioral",
+        "forward",
+        "ulvo",
+        "capability"
+      ],
+      "acceptance_criteria": "Target model constructs cleanly, produces finite outputs matching expected_output_shape, and is repeatable in eval mode."
+    },
+    {
+      "id": "dl.capability.training_step_behavior",
+      "version": "1.0.0",
+      "level": "L3",
+      "title": "Target Model Gradient Propagation & Optimizer Update Step (via ULVO)",
+      "description": "Executes a bounded synthetic forward, loss, backward, and optimizer step on the actual target model inside ULVO, verifying non-detached finite gradients and actual trainable parameter updates (V2 behavioral).",
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.model_experiment",
+        "deep_learning.image_classifier",
+        "deep_learning.sequence_model",
+        "deep_learning.vision_multimodal",
+        "deep_learning.generative_model"
+      ],
+      "capabilities": [
+        "dl.behavioral_training_binding"
+      ],
+      "mandatory": true,
+      "adapter_type": "ulvo_dl_model_experiment",
+      "check_kind": "dl.capability.training_step_behavior",
+      "tags": [
+        "deep_learning",
+        "behavioral",
+        "training",
+        "gradients",
+        "ulvo",
+        "capability"
+      ],
+      "acceptance_criteria": "Backward pass yields finite non-zero gradients and optimizer step measurably updates trainable parameters while keeping all weights finite."
+    },
+    {
+      "id": "dl.capability.checkpoint_roundtrip_behavior",
+      "version": "1.0.0",
+      "level": "L3",
+      "title": "Target Model Checkpoint Save/Reload Round-Trip Consistency (via ULVO)",
+      "description": "Saves target model state_dict to a disposable temp file inside ULVO, reloads into a fresh model instance, and verifies identical eval-mode outputs within numerical tolerance (V2 behavioral).",
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.model_experiment",
+        "deep_learning.image_classifier",
+        "deep_learning.sequence_model",
+        "deep_learning.vision_multimodal",
+        "deep_learning.generative_model"
+      ],
+      "capabilities": [
+        "dl.behavioral_checkpoint_binding"
+      ],
+      "mandatory": true,
+      "adapter_type": "ulvo_dl_model_experiment",
+      "check_kind": "dl.capability.checkpoint_roundtrip_behavior",
+      "tags": [
+        "deep_learning",
+        "behavioral",
+        "checkpoint",
+        "ulvo",
+        "capability"
+      ],
+      "acceptance_criteria": "Reloaded model produces identical eval-mode outputs (max_abs_diff < 1e-5) to the pre-save model on identical bounded input."
     }
   ],
   "profiles": [
@@ -317,6 +411,15 @@
         ],
         "dl.verification_entrypoint": [
           "dl.capability.verification_entrypoint_present"
+        ],
+        "dl.behavioral_model_binding": [
+          "dl.capability.model_forward_behavior"
+        ],
+        "dl.behavioral_training_binding": [
+          "dl.capability.training_step_behavior"
+        ],
+        "dl.behavioral_checkpoint_binding": [
+          "dl.capability.checkpoint_roundtrip_behavior"
         ]
       },
       "required_contract_fields": [],
@@ -358,6 +461,15 @@
         ],
         "dl.verification_entrypoint": [
           "dl.capability.verification_entrypoint_present"
+        ],
+        "dl.behavioral_model_binding": [
+          "dl.capability.model_forward_behavior"
+        ],
+        "dl.behavioral_training_binding": [
+          "dl.capability.training_step_behavior"
+        ],
+        "dl.behavioral_checkpoint_binding": [
+          "dl.capability.checkpoint_roundtrip_behavior"
         ]
       },
       "required_contract_fields": [],
@@ -399,6 +511,15 @@
         ],
         "dl.verification_entrypoint": [
           "dl.capability.verification_entrypoint_present"
+        ],
+        "dl.behavioral_model_binding": [
+          "dl.capability.model_forward_behavior"
+        ],
+        "dl.behavioral_training_binding": [
+          "dl.capability.training_step_behavior"
+        ],
+        "dl.behavioral_checkpoint_binding": [
+          "dl.capability.checkpoint_roundtrip_behavior"
         ]
       },
       "required_contract_fields": [],
@@ -440,6 +561,15 @@
         ],
         "dl.verification_entrypoint": [
           "dl.capability.verification_entrypoint_present"
+        ],
+        "dl.behavioral_model_binding": [
+          "dl.capability.model_forward_behavior"
+        ],
+        "dl.behavioral_training_binding": [
+          "dl.capability.training_step_behavior"
+        ],
+        "dl.behavioral_checkpoint_binding": [
+          "dl.capability.checkpoint_roundtrip_behavior"
         ]
       },
       "required_contract_fields": [],
@@ -481,6 +611,15 @@
         ],
         "dl.verification_entrypoint": [
           "dl.capability.verification_entrypoint_present"
+        ],
+        "dl.behavioral_model_binding": [
+          "dl.capability.model_forward_behavior"
+        ],
+        "dl.behavioral_training_binding": [
+          "dl.capability.training_step_behavior"
+        ],
+        "dl.behavioral_checkpoint_binding": [
+          "dl.capability.checkpoint_roundtrip_behavior"
         ]
       },
       "required_contract_fields": [],

@@ -11,6 +11,23 @@ from typing import Any, Dict, Tuple
 
 from ..models.qualification import RequirementVerdict
 
+
+_CHECK_VERIFICATION_DEPTH = {
+    "dl.model.dependency_manifest_valid": ("V1_structural", "V1_structural", "Verifies manifest presence/parseability only; does not prove full dependency resolution."),
+    "dl.model.source_syntax_integrity": ("V1_structural", "V1_structural", "Verifies Python AST syntax only; does not execute target modules."),
+    "dl.model.framework_runtime_probe": ("V2_behavioral", "V2_behavioral", "Verifies ULVO environment DL framework readiness (autograd/numpy), not target model inference or generalization."),
+    "dl.model.reproducibility_controls": ("V1_structural", "V1_structural", "Static AST check of seed/determinism declarations; does not prove runtime bit-for-bit reproducibility."),
+    "dl.model.finite_artifact_metrics": ("V1_structural", "V1_structural", "Verifies persisted JSON metric artifacts are parseable and finite; does not independently recompute dataset accuracy."),
+    "dl.capability.checkpoint_integrity": ("V2_behavioral", "V2_behavioral", "Deserializes checkpoints inside ULVO and checks finite tensor weights; does not establish model generalization."),
+    "dl.capability.training_pipeline_structure": ("V1_structural", "V1_structural", "Static AST structural check of loss/backward/optimizer constructs; does not execute training."),
+    "dl.capability.data_leakage_guard": ("V1_structural", "V1_structural", "Static AST check of split-isolation/leakage-guard constructs; does not audit raw external datasets."),
+    "dl.capability.device_portability": ("V1_structural", "V1_structural", "Static AST check of device/CPU-fallback constructs; does not benchmark multi-GPU hardware."),
+    "dl.capability.verification_entrypoint_present": ("V1_structural", "V1_structural", "Verifies presence of L4 verification entrypoint; L4 execution is reported separately."),
+    "dl.capability.model_forward_behavior": ("V2_behavioral", "V2_behavioral", "Executes actual target model on bounded synthetic input inside ULVO; does not establish empirical dataset generalization."),
+    "dl.capability.training_step_behavior": ("V2_behavioral", "V2_behavioral", "Executes bounded synthetic forward/backward/optimizer step on target model inside ULVO; does not prove full training convergence."),
+    "dl.capability.checkpoint_roundtrip_behavior": ("V2_behavioral", "V2_behavioral", "Verifies save/reload state_dict equivalence on bounded synthetic input inside ULVO; does not certify downstream task accuracy."),
+}
+
 _CHECK_VERIFICATION_MODES = {
     "dl.model.dependency_manifest_valid": "static_manifest_inspection",
     "dl.model.source_syntax_integrity": "static_ast_syntax",
@@ -22,6 +39,9 @@ _CHECK_VERIFICATION_MODES = {
     "dl.capability.data_leakage_guard": "static_ast_structural",
     "dl.capability.device_portability": "static_ast_structural",
     "dl.capability.verification_entrypoint_present": "static_filesystem_inspection",
+    "dl.capability.model_forward_behavior": "runtime_behavioral_ulvo",
+    "dl.capability.training_step_behavior": "runtime_behavioral_ulvo",
+    "dl.capability.checkpoint_roundtrip_behavior": "runtime_behavioral_ulvo",
 }
 
 
@@ -31,7 +51,16 @@ def evaluate_dl_model_experiment_observations(
 ) -> Tuple[RequirementVerdict, str, Dict[str, Any]]:
     verdict, msg, details = _evaluate_dl_model_experiment_observations_inner(check_kind, observed)
     if check_kind in _CHECK_VERIFICATION_MODES:
-        details = {"verification_mode": _CHECK_VERIFICATION_MODES[check_kind], **details}
+        req_d, act_d, lim = _CHECK_VERIFICATION_DEPTH.get(check_kind, ("V1_structural", "V1_structural", ""))
+        achieved = verdict == RequirementVerdict.PASSED and req_d == act_d
+        details = {
+            "verification_mode": _CHECK_VERIFICATION_MODES[check_kind],
+            "required_depth": req_d,
+            "verification_depth": act_d,
+            "depth_achieved": achieved,
+            "evidence_limitations": lim,
+            **details,
+        }
     return verdict, msg, details
 
 
@@ -251,6 +280,91 @@ def _evaluate_dl_model_experiment_observations_inner(
             RequirementVerdict.PASSED,
             f"Dedicated verification entrypoint(s) present: {', '.join(eps[:5])}.",
             {"verification_entrypoints": eps[:10]},
+        )
+
+
+    if check_kind == "dl.capability.model_forward_behavior":
+        if not observed.get("binding_provided"):
+            return (
+                RequirementVerdict.BLOCKED,
+                "Behavioral capability dl.behavioral_model_binding declared, but no declarative dl_model_binding was provided in project contract.",
+                {"binding_provided": False},
+            )
+        bdata = observed.get("behavioral_probe_json")
+        if observed.get("exit_code") != 0 or not isinstance(bdata, dict):
+            return (
+                RequirementVerdict.FAILED,
+                f"Behavioral model forward probe failed inside ULVO (exit_code={observed.get('exit_code')}): {str(observed.get('stderr_excerpt', ''))[:240]}",
+                {"exit_code": observed.get("exit_code"), "stderr_excerpt": str(observed.get("stderr_excerpt", ""))[:300]},
+            )
+        fwd = bdata.get("forward")
+        if not isinstance(fwd, dict) or fwd.get("ok") is not True:
+            err = (fwd or {}).get("error") if isinstance(fwd, dict) else bdata.get("error", "forward probe did not execute")
+            return (
+                RequirementVerdict.FAILED,
+                f"Target model forward behavior check failed: {err}",
+                {"forward": fwd, "error": bdata.get("error")},
+            )
+        return (
+            RequirementVerdict.PASSED,
+            f"Target model constructed and executed bounded synthetic forward pass cleanly (output_shape={fwd.get('output_shape')}, params={fwd.get('param_count')}, eval_repeatable={fwd.get('eval_repeatable')}).",
+            fwd,
+        )
+
+    if check_kind == "dl.capability.training_step_behavior":
+        if not observed.get("binding_provided"):
+            return (
+                RequirementVerdict.BLOCKED,
+                "Behavioral capability dl.behavioral_training_binding declared, but no declarative dl_model_binding was provided in project contract.",
+                {"binding_provided": False},
+            )
+        bdata = observed.get("behavioral_probe_json")
+        if observed.get("exit_code") != 0 or not isinstance(bdata, dict):
+            return (
+                RequirementVerdict.FAILED,
+                f"Behavioral training step probe failed inside ULVO (exit_code={observed.get('exit_code')}): {str(observed.get('stderr_excerpt', ''))[:240]}",
+                {"exit_code": observed.get("exit_code")},
+            )
+        trn = bdata.get("training_step")
+        if not isinstance(trn, dict) or trn.get("ok") is not True:
+            err = (trn or {}).get("error") if isinstance(trn, dict) else bdata.get("error", "training step probe did not execute")
+            return (
+                RequirementVerdict.FAILED,
+                f"Target model training step behavior check failed: {err}",
+                {"training_step": trn, "error": bdata.get("error")},
+            )
+        return (
+            RequirementVerdict.PASSED,
+            f"Target model gradient propagation and optimizer step verified (finite_grads={trn.get('grads_with_norm')}, max_param_delta={trn.get('max_param_delta'):.3e}).",
+            trn,
+        )
+
+    if check_kind == "dl.capability.checkpoint_roundtrip_behavior":
+        if not observed.get("binding_provided"):
+            return (
+                RequirementVerdict.BLOCKED,
+                "Behavioral capability dl.behavioral_checkpoint_binding declared, but no declarative dl_model_binding was provided in project contract.",
+                {"binding_provided": False},
+            )
+        bdata = observed.get("behavioral_probe_json")
+        if observed.get("exit_code") != 0 or not isinstance(bdata, dict):
+            return (
+                RequirementVerdict.FAILED,
+                f"Behavioral checkpoint round-trip probe failed inside ULVO (exit_code={observed.get('exit_code')}): {str(observed.get('stderr_excerpt', ''))[:240]}",
+                {"exit_code": observed.get("exit_code")},
+            )
+        rt = bdata.get("checkpoint_roundtrip")
+        if not isinstance(rt, dict) or rt.get("ok") is not True:
+            err = (rt or {}).get("error") if isinstance(rt, dict) else bdata.get("error", "checkpoint round-trip probe did not execute")
+            return (
+                RequirementVerdict.FAILED,
+                f"Target model checkpoint round-trip check failed: {err}",
+                {"checkpoint_roundtrip": rt, "error": bdata.get("error")},
+            )
+        return (
+            RequirementVerdict.PASSED,
+            f"Target model state_dict save/reload round-trip verified (max_abs_diff={rt.get('max_abs_diff'):.3e}).",
+            rt,
         )
 
     return (

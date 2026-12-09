@@ -13,7 +13,7 @@ from uuid import UUID
 
 from ..execution.bindings import SUPPORTED_BINDING_TYPES
 from ..execution.constants import DEFAULT_SEED
-from ..execution.ulvo_runner import capture_source_identity
+from ..execution.ulvo_runner import capture_source_identity, source_identities_match
 from ..models.qualification import RequirementVerdict
 from ..models.testing import RunStatus, TestItemStatus
 from ..models.verification import (
@@ -1376,7 +1376,7 @@ class AgentGateway:
             and (latest_full is None or latest_retest.started_at > latest_full.started_at)
         )
         full_matches_current_src = (
-            latest_full is not None and latest_full.source_identity == current_src
+            latest_full is not None and source_identities_match(latest_full.source_identity, current_src)
         )
         product_accepted = (
             latest_full is not None

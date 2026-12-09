@@ -1,106 +1,45 @@
-# UTAVO (Universal Test and Verification Orchestrator)
+# UTAVO ? Universal Test and Verification Orchestrator (`v0.1.0-beta.1`)
 
-> Centralized, domain-independent testing and verification unit paired with ULVO for managed runtime and environment execution.
+UTAVO is a centralized, domain-independent product qualification and independent evidence verification orchestrator for humans and AI agents.
 
-UTAVO is a **universal centralized testing and verification product** supporting multiple technical domains, product categories, capability requirements, reusable product bindings, specialized test packs, project-specific L4 verification, historical comparison, targeted retesting, and structured AI-agent interaction. It is not a deep-learning-only framework.
+## Why UTAVO Differs from Conventional Test Runners
+- **Centralized Field-Centric Requirements (L0?L3)**: UTAVO maintains a versioned, content-hashed central catalog (`19` product profiles, `101` reusable requirements) owned independently of target projects. Projects cannot self-certify or weaken mandatory central requirements.
+- **Project-Specific Tests Kept Separate (L4)**: Individual repositories still own their unit/integration suites (`pytest`, `verify.py`, etc.). UTAVO executes and reports L4 tests separately from central qualification verdicts.
+- **Explicit Verification Depth (V0?V4)**: Every requirement reports both applicability level (`L0`?`L4`) and evidence strength (`V1_structural` vs `V2_behavioral`), plus explicit limitations?so static AST checks are never misreported as runtime behavioral proof.
+- **Deterministic Provenance (Git & Non-Git)**: Supports clean Git HEAD provenance as well as deterministic non-Git content manifests over relevant source and dependency files.
+- **ULVO Execution Backend**: Target execution runs through [ULVO (`v1.2.0`)](https://github.com/Voidwalker-AT/ULVO/releases/tag/v1.2.0) rather than silently falling back to host Python.
 
-*(Historically originated as ProofStack. The legacy `proofstack` Python import shim and `proofstack` CLI alias have been intentionally retired; `utavo` is now the sole public package and executable.)*
+## Supported Domains & Profiles (`19` Profiles)
+- **Deep Learning**: `deep_learning.model_experiment`, `deep_learning.image_classifier`, `deep_learning.sequence_model`, `deep_learning.vision_multimodal`, `deep_learning.generative_model`, `deep_learning.tensor_computation_library`, `deep_learning.automatic_differentiation_engine`, `deep_learning.inference_engine`, `deep_learning.training_framework`
+- **Systems & Infrastructure**: `systems.runtime_orchestrator`, `systems.utility`, `observability.tracing_system`, `interoperability.protocol_bridge`
+- **Software & Services**: `software.cli_application`, `software.desktop_application`, `software.background_service`, `networking.http_api`, `database.relational_database`, `ai.agent_execution_system`
 
-## Implemented Capabilities
-
-- **Centralized Qualification Catalogs (L0–L3)**:
-  - CLI applications (`software.cli_application`)
-  - Relational databases (`database.relational_database`)
-  - Bounded deep learning numerical, inference, automatic differentiation, and training qualification (`dl.*`)
-- **Reusable Product Bindings**: Structured protocol and Python-callable bridge execution isolated inside ULVO-managed runtimes.
-- **Consolidated Product Verification (`utavo verify`)**: Combines centralized qualification with project-specific L4 test suites under explicit approval-bound plans (`qualification_first` and `diagnostic_continue` policies).
-- **Historical Comparison (`utavo agent compare-runs`)**: Qualification, consolidated, and L4 run comparison with explicit comparability semantics (`expected_product_revision`, `verification_criteria_change`, `runtime_or_env_change`, `insufficient_provenance`).
-- **Targeted Retesting (`utavo agent retest-plan` / `retest-execute`)**: Mandatory prerequisite closure (including L0 runtime checks) with strict partial-verification semantics (`targeted_passed_full_verification_required`; never auto-upgraded to full product acceptance).
-- **UTAVO Agent Gateway (`utavo agent`)**: Structured JSON CLI and Python SDK (`utavo.gateway.AgentGateway`) with bounded seek/read evidence retrieval, lossless Base64 pagination, classified & paginated failure extraction, and verification status tracking.
-- **ULVO-Managed Execution**: UTAVO owns requirements, plans, evidence, and verdicts; ULVO owns runtimes, dependencies, and isolated project environments.
-
-## Planned Capabilities (Not Yet Implemented)
-
-- Model Context Protocol (MCP) server transport over `AgentGateway`
-- Additional technical domain catalogs (APIs, networking, systems/OS, desktop, web)
-- Stronger OS-level container/sandbox execution isolation
-- GPU/CUDA qualification and framework-specific DL bindings
-
-## Installation
-
+## Quick Start
 ```bash
-# Materialize the project environment with ULVO or uv, then install
-uv pip install .
-# Or editable for development:
-uv pip install -e ".[dev]"
-```
+# Install wheel from GitHub Releases (Python >= 3.12 + ULVO v1.2.0 required)
+pip install utavo-0.1.0b1-py3-none-any.whl
 
-This installs the `utavo` CLI and `utavo` Python package exclusively.
+# Verify environment, database, catalog, and ULVO binary
+utavo --version
+utavo doctor
+utavo doctor --json
 
-## Usage
-
-### Project Registry & Read-Only Discovery
-
-```bash
-utavo project add /path/to/your/project --name "My Project"
-utavo project list
-utavo project analyze <project-id>
-utavo project show <project-id> --snapshots
-```
-
-### Consolidated Verification & Qualification
-
-```bash
-utavo qualify profiles
+# Register, inspect, plan, and execute qualification
+utavo project register ./my-project --name my-project
 utavo qualify catalog
-utavo verify plan <project-id>
-utavo verify run <project-id> --approve --plan-id <consolidated_plan_id>
-```
-
-### AI-Native Agent Gateway (`utavo agent`)
-
-See `AGENTS.md` and `docs/architecture/011-agent-gateway-and-integration.md` / `012-verification-history-and-agent-feedback-loop.md`:
-
-```bash
 utavo agent capabilities
-utavo agent find-project --query <name>
-utavo agent plan <project-id> --detail compact
-utavo agent execute <project-id> --plan-id <plan_id> --approve --detail compact
-utavo agent get-failures <run_id> --offset 0 --limit 25
-utavo agent get-evidence <qual_run_id> --artifact-id <ref> --max-bytes 4096 --encoding base64
-utavo agent retest-plan <project-id> --source-run-id <run_id>
-utavo agent compare-runs <baseline_run_id> <candidate_run_id> --detail compact
-utavo agent status <project-id>
+utavo mcp serve
 ```
 
-### Centralized L4 Project-Specific Testing via ULVO
+## Documentation
+- **Installation & Configuration**: [docs/INSTALLATION.md](docs/INSTALLATION.md)
+- **CLI Reference**: [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md)
+- **Qualification, Depth & Bindings**: [docs/QUALIFICATION_AND_BINDINGS.md](docs/QUALIFICATION_AND_BINDINGS.md)
+- **Troubleshooting**: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
+- **AI Agent & MCP Guide**: [AGENTS.md](AGENTS.md)
+- **Releases**: [GitHub Releases](https://github.com/Voidwalker-AT/UTAVO/releases)
 
-```bash
-utavo def add pytest-unit --adapter pytest --target tests
-utavo suite add <project-id> <def-id> --name unit-pass --target tests/test_pass.py --approve
-utavo run execute <suite-id>
-utavo run compare <baseline-run-id> <candidate-run-id>
-```
-
-## Database & Legacy Preservation
-
-Default SQLite database location:
-- **Windows**: `%LOCALAPPDATA%\UTAVO\utavo.db`
-- **macOS**: `~/Library/Application Support/UTAVO/utavo.db`
-- **Linux**: `~/.local/share/utavo/utavo.db`
-
-To avoid stranding existing user data, if a legacy `ProofStack\proofstack.db` exists and no `UTAVO\utavo.db` exists yet, UTAVO preserves and opens that database in place without requiring any `proofstack` Python package or CLI. Override via `UTAVO_DB_PATH` (or legacy `PROOFSTACK_DB_PATH`) or `--db-path`.
-
-## Development
-
-```bash
-ulvo run --keep-env . python -m pytest -v
-ruff check src/utavo tests/
-mypy src/utavo
-```
-
-Historical Phase 0 records are preserved in `PHASE_0_IMPLEMENTATION_REPORT.md`.
-
-## License
-
-MIT License.
+## Known Beta Limitations (`v0.1.0-beta.1`)
+- First public beta prerelease (`0.1.0b1`); not an industry certification authority.
+- Behavioral DL model checks (`V2_behavioral`) require an explicit declarative `dl_model_binding` in the project contract; projects without one are evaluated structurally (`V1_structural`) plus environment/checkpoint probes (`V2_behavioral`) and report behavioral model checks as `blocked` if requested.
+- Target execution uses process supervision and path containment via ULVO, not OS-level VM/container sandboxing.

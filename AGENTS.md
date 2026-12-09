@@ -55,3 +55,12 @@ See `docs/architecture/013-mcp-server-and-interoperability.md` for JSON-RPC 2.0 
 - **Session & Service Closure**: Reuse a single scoped ULVO session (`ulvo session start/exec/close`) across related checks and explicitly close any temporary `ulvo-agent` or `utavo mcp serve` instances before finishing a mission.
 - **Evidence Persistence & Temp Cleanup**: Copy permanent release/qualification evidence archives out of OS temp directories (`%TEMP%`) into a dedicated audit directory with SHA-256 verification before removing verified disposable temp workspaces and temporary git worktrees (using normal `git worktree remove`, never `--force`).
 - **Verification Mode Honesty**: Distinguish static AST/manifest/artifact checks (`static_ast_structural`, `static_manifest_inspection`, `static_artifact_inspection`) from ULVO runtime behavioral checks (`runtime_behavioral_ulvo`) in reports and never treat static declarations as runtime proof.
+
+## Complete MCP Tool Surface (`21` Tools)
+`discover_capabilities`, `register_project`, `classify_project`, `find_project`, `inspect_project`, `search_catalog`, `resolve_verification_plan`, `inspect_plan`, `execute_approved_plan`, `get_run`, `get_failures`, `get_evidence`, `compare_runs`, `resolve_retest_plan`, `execute_retest`, `get_verification_status`, `validate_test_pack`, `self_verify_test_pack`, `verify_agent_claim`, `suggest_product_onboarding`, `get_verification_report`.
+
+## Minimal JSON-RPC 2.0 MCP Request Example
+```json
+{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "discover_capabilities", "arguments": {}}}
+```
+- **Verification Depth & Provenance**: Always inspect `verification_depth` (`V1_structural` vs `V2_behavioral`) and `depth_achieved` before making behavioral claims. Both clean Git repositories and non-Git directories (via deterministic `non_git_content_manifest`) support evidence freshness checks in `verify_agent_claim`.
