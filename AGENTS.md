@@ -49,3 +49,9 @@ See `docs/architecture/013-mcp-server-and-interoperability.md` for JSON-RPC 2.0 
   - Use `--mode runtime-only` (or `Auto` for `node --version`, `dotnet --version`) to skip dependency materialization.
   - Use `ulvo session start/exec/close` to reuse a single materialized environment across related commands.
   - Retention Classes A–H govern `ActiveLeased`, `RequiredCanonical`, `ReusableCold`, `DisposableExecution`, `IncompleteAcquisition`, `DisposableBuildOutput`, `PersistentProjectData`, and `UnknownOrProtected` (fail-closed).
+
+## Resource Hygiene & Non-Interactive Execution
+- **No Orphaned Console Windows**: On Windows, when launching background or detached Python/CLI verification tasks from an agent, pass `CREATE_NO_WINDOW` (`0x08000000`) and redirect stdout/stderr to log files rather than spawning interactive console windows.
+- **Session & Service Closure**: Reuse a single scoped ULVO session (`ulvo session start/exec/close`) across related checks and explicitly close any temporary `ulvo-agent` or `utavo mcp serve` instances before finishing a mission.
+- **Evidence Persistence & Temp Cleanup**: Copy permanent release/qualification evidence archives out of OS temp directories (`%TEMP%`) into a dedicated audit directory with SHA-256 verification before removing verified disposable temp workspaces and temporary git worktrees (using normal `git worktree remove`, never `--force`).
+- **Verification Mode Honesty**: Distinguish static AST/manifest/artifact checks (`static_ast_structural`, `static_manifest_inspection`, `static_artifact_inspection`) from ULVO runtime behavioral checks (`runtime_behavioral_ulvo`) in reports and never treat static declarations as runtime proof.

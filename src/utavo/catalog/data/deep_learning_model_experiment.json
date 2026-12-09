@@ -1,0 +1,493 @@
+{
+  "catalog_version": "1.0.0",
+  "requirements": [
+    {
+      "id": "dl.model.dependency_manifest_valid",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Deep Learning Dependency & Environment Manifest Validity",
+      "description": "Verifies that the deep learning project declares a valid dependency or ULVO runtime manifest (requirements.txt, requirements.lock, pyproject.toml, environment.yml, or .ulvo/manifest.toml).",
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.model_experiment",
+        "deep_learning.image_classifier",
+        "deep_learning.sequence_model",
+        "deep_learning.vision_multimodal",
+        "deep_learning.generative_model"
+      ],
+      "capabilities": [],
+      "mandatory": true,
+      "adapter_type": "ulvo_dl_model_experiment",
+      "check_kind": "dl.model.dependency_manifest_valid",
+      "tags": [
+        "deep_learning",
+        "manifest",
+        "environment"
+      ],
+      "acceptance_criteria": "Verifies that the deep learning project declares a valid dependency or ULVO runtime manifest (requirements.txt, requirements.lock, pyproject.toml, environment.yml, or .ulvo/manifest.toml)."
+    },
+    {
+      "id": "dl.model.source_syntax_integrity",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Deep Learning Source AST & Syntax Integrity",
+      "description": "Verifies that all project Python source files parse cleanly without syntax errors and that the project contains executable Python modules.",
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.model_experiment",
+        "deep_learning.image_classifier",
+        "deep_learning.sequence_model",
+        "deep_learning.vision_multimodal",
+        "deep_learning.generative_model"
+      ],
+      "capabilities": [],
+      "mandatory": true,
+      "adapter_type": "ulvo_dl_model_experiment",
+      "check_kind": "dl.model.source_syntax_integrity",
+      "tags": [
+        "deep_learning",
+        "static",
+        "syntax"
+      ],
+      "acceptance_criteria": "Verifies that all project Python source files parse cleanly without syntax errors and that the project contains executable Python modules."
+    },
+    {
+      "id": "dl.model.framework_runtime_probe",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Deep Learning Framework Runtime & Numerical Sanity Probe (via ULVO)",
+      "description": "Executes a bounded read-only framework import and numerical/tensor/autograd sanity probe inside the project's canonical ULVO-managed environment. Verifies environment DL framework readiness, not target model inference or generalization.",
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.model_experiment",
+        "deep_learning.image_classifier",
+        "deep_learning.sequence_model",
+        "deep_learning.vision_multimodal",
+        "deep_learning.generative_model"
+      ],
+      "capabilities": [],
+      "mandatory": true,
+      "adapter_type": "ulvo_dl_model_experiment",
+      "check_kind": "dl.model.framework_runtime_probe",
+      "tags": [
+        "deep_learning",
+        "runtime",
+        "ulvo",
+        "numerical"
+      ],
+      "acceptance_criteria": "Executes a bounded read-only framework import and numerical/tensor/autograd sanity probe inside the project's canonical ULVO-managed environment. Verifies environment DL framework readiness, not target model inference or generalization."
+    },
+    {
+      "id": "dl.model.reproducibility_controls",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Deep Learning Reproducibility & Deterministic Seeding Controls",
+      "description": "Static AST check verifying that project Python source declares explicit random seed or deterministic execution controls (e.g., manual_seed, random.seed, np.random.seed, cudnn.deterministic). Does not prove runtime bit-for-bit determinism.",
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.model_experiment",
+        "deep_learning.image_classifier",
+        "deep_learning.sequence_model",
+        "deep_learning.vision_multimodal",
+        "deep_learning.generative_model"
+      ],
+      "capabilities": [],
+      "mandatory": true,
+      "adapter_type": "ulvo_dl_model_experiment",
+      "check_kind": "dl.model.reproducibility_controls",
+      "tags": [
+        "deep_learning",
+        "reproducibility"
+      ],
+      "acceptance_criteria": "Static AST check verifying that project Python source declares explicit random seed or deterministic execution controls (e.g., manual_seed, random.seed, np.random.seed, cudnn.deterministic). Does not prove runtime bit-for-bit determinism."
+    },
+    {
+      "id": "dl.model.finite_artifact_metrics",
+      "version": "1.0.0",
+      "level": "L2",
+      "title": "Finite & Valid Evaluation Metric Artifacts",
+      "description": "Verifies that persisted evaluation/metric JSON artifacts (when present) parse cleanly and contain only finite, non-NaN, non-Inf numeric values.",
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.model_experiment",
+        "deep_learning.image_classifier",
+        "deep_learning.sequence_model",
+        "deep_learning.vision_multimodal",
+        "deep_learning.generative_model"
+      ],
+      "capabilities": [],
+      "mandatory": true,
+      "adapter_type": "ulvo_dl_model_experiment",
+      "check_kind": "dl.model.finite_artifact_metrics",
+      "tags": [
+        "deep_learning",
+        "metrics",
+        "numerical"
+      ],
+      "acceptance_criteria": "Verifies that persisted evaluation/metric JSON artifacts (when present) parse cleanly and contain only finite, non-NaN, non-Inf numeric values."
+    },
+    {
+      "id": "dl.capability.checkpoint_integrity",
+      "version": "1.0.0",
+      "level": "L3",
+      "title": "Saved Model Checkpoint Integrity & Finite Weights",
+      "description": "Verifies that saved model checkpoint artifacts (.pt, .pth, .ckpt, .npz, .onnx, .safetensors) are non-empty, load cleanly inside ULVO, and contain finite non-NaN/non-Inf parameters.",
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.model_experiment",
+        "deep_learning.image_classifier",
+        "deep_learning.sequence_model",
+        "deep_learning.vision_multimodal",
+        "deep_learning.generative_model"
+      ],
+      "capabilities": [
+        "dl.checkpoint_artifact"
+      ],
+      "mandatory": true,
+      "adapter_type": "ulvo_dl_model_experiment",
+      "check_kind": "dl.capability.checkpoint_integrity",
+      "tags": [
+        "deep_learning",
+        "checkpoint",
+        "capability"
+      ],
+      "acceptance_criteria": "Verifies that saved model checkpoint artifacts (.pt, .pth, .ckpt, .npz, .onnx, .safetensors) are non-empty, load cleanly inside ULVO, and contain finite non-NaN/non-Inf parameters."
+    },
+    {
+      "id": "dl.capability.training_pipeline_structure",
+      "version": "1.0.0",
+      "level": "L3",
+      "title": "Training Pipeline Optimization & Loss Structure",
+      "description": "Static AST check verifying that declared training pipelines contain executable loss computation, gradient/optimizer stepping, or training loop constructs (ignoring comments and docstrings).",
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.model_experiment",
+        "deep_learning.image_classifier",
+        "deep_learning.sequence_model",
+        "deep_learning.vision_multimodal",
+        "deep_learning.generative_model"
+      ],
+      "capabilities": [
+        "dl.training_pipeline"
+      ],
+      "mandatory": true,
+      "adapter_type": "ulvo_dl_model_experiment",
+      "check_kind": "dl.capability.training_pipeline_structure",
+      "tags": [
+        "deep_learning",
+        "training",
+        "capability"
+      ],
+      "acceptance_criteria": "Static AST check verifying that declared training pipelines contain executable loss computation, gradient/optimizer stepping, or training loop constructs (ignoring comments and docstrings)."
+    },
+    {
+      "id": "dl.capability.data_leakage_guard",
+      "version": "1.0.0",
+      "level": "L3",
+      "title": "Dataset Split Isolation & Data-Leakage Guard",
+      "description": "Static AST check verifying that projects claiming data-leakage protection implement executable train/val/test split isolation, duplicate auditing, or disjoint-set guard constructs.",
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.model_experiment",
+        "deep_learning.image_classifier",
+        "deep_learning.sequence_model",
+        "deep_learning.vision_multimodal",
+        "deep_learning.generative_model"
+      ],
+      "capabilities": [
+        "dl.data_leakage_guard"
+      ],
+      "mandatory": true,
+      "adapter_type": "ulvo_dl_model_experiment",
+      "check_kind": "dl.capability.data_leakage_guard",
+      "tags": [
+        "deep_learning",
+        "data_hygiene",
+        "capability"
+      ],
+      "acceptance_criteria": "Static AST check verifying that projects claiming data-leakage protection implement executable train/val/test split isolation, duplicate auditing, or disjoint-set guard constructs."
+    },
+    {
+      "id": "dl.capability.device_portability",
+      "version": "1.0.0",
+      "level": "L3",
+      "title": "GPU/CPU Device Portability & Safe Fallback Controls",
+      "description": "Static AST check verifying that GPU-capable deep learning projects implement executable device resolution or CPU fallback controls (e.g., torch.cuda.is_available, map_location, torch.device).",
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.model_experiment",
+        "deep_learning.image_classifier",
+        "deep_learning.sequence_model",
+        "deep_learning.vision_multimodal",
+        "deep_learning.generative_model"
+      ],
+      "capabilities": [
+        "dl.gpu_acceleration"
+      ],
+      "mandatory": true,
+      "adapter_type": "ulvo_dl_model_experiment",
+      "check_kind": "dl.capability.device_portability",
+      "tags": [
+        "deep_learning",
+        "gpu",
+        "portability",
+        "capability"
+      ],
+      "acceptance_criteria": "Static AST check verifying that GPU-capable deep learning projects implement executable device resolution or CPU fallback controls (e.g., torch.cuda.is_available, map_location, torch.device)."
+    },
+    {
+      "id": "dl.capability.verification_entrypoint_present",
+      "version": "1.0.0",
+      "level": "L3",
+      "title": "Dedicated Project Verification Entrypoint Present",
+      "description": "Verifies that a dedicated project verification or evaluation harness (verify.py, validate_*.py, or tests/) is present for separate L4 verification.",
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.model_experiment",
+        "deep_learning.image_classifier",
+        "deep_learning.sequence_model",
+        "deep_learning.vision_multimodal",
+        "deep_learning.generative_model"
+      ],
+      "capabilities": [
+        "dl.verification_entrypoint"
+      ],
+      "mandatory": true,
+      "adapter_type": "ulvo_dl_model_experiment",
+      "check_kind": "dl.capability.verification_entrypoint_present",
+      "tags": [
+        "deep_learning",
+        "verification",
+        "capability"
+      ],
+      "acceptance_criteria": "Verifies that a dedicated project verification or evaluation harness (verify.py, validate_*.py, or tests/) is present for separate L4 verification."
+    }
+  ],
+  "profiles": [
+    {
+      "id": "deep_learning.model_experiment",
+      "version": "1.0.0",
+      "domain": "deep_learning",
+      "category": "deep_learning.model_experiment",
+      "title": "Deep Learning Model & Experiment Qualification Profile",
+      "description": "Reusable centralized L0-L3 qualification for real-world deep learning models, pipelines, and experiments executed via canonical ULVO environments, cleanly separated from L4 project-specific tests.",
+      "mandatory_requirement_ids": [
+        "universal.ulvo_runtime_resolvable",
+        "deep_learning.project_root_valid",
+        "dl.model.dependency_manifest_valid",
+        "dl.model.source_syntax_integrity",
+        "dl.model.framework_runtime_probe",
+        "dl.model.reproducibility_controls",
+        "dl.model.finite_artifact_metrics"
+      ],
+      "prerequisite_requirement_ids": [],
+      "optional_requirement_ids": [],
+      "capability_requirement_ids": {
+        "dl.checkpoint_artifact": [
+          "dl.capability.checkpoint_integrity"
+        ],
+        "dl.training_pipeline": [
+          "dl.capability.training_pipeline_structure"
+        ],
+        "dl.data_leakage_guard": [
+          "dl.capability.data_leakage_guard"
+        ],
+        "dl.gpu_acceleration": [
+          "dl.capability.device_portability"
+        ],
+        "dl.verification_entrypoint": [
+          "dl.capability.verification_entrypoint_present"
+        ]
+      },
+      "required_contract_fields": [],
+      "metadata": {
+        "protocol_version": "1.0",
+        "execution_mode": "ulvo_canonical_readonly"
+      }
+    },
+    {
+      "id": "deep_learning.image_classifier",
+      "version": "1.0.0",
+      "domain": "deep_learning",
+      "category": "deep_learning.image_classifier",
+      "title": "Deep Learning Image Classification Qualification Profile",
+      "description": "Centralized L0-L3 qualification profile for supervised image classification models (MLPs, CNNs, transfer-learning backbones).",
+      "mandatory_requirement_ids": [
+        "universal.ulvo_runtime_resolvable",
+        "deep_learning.project_root_valid",
+        "dl.model.dependency_manifest_valid",
+        "dl.model.source_syntax_integrity",
+        "dl.model.framework_runtime_probe",
+        "dl.model.reproducibility_controls",
+        "dl.model.finite_artifact_metrics"
+      ],
+      "prerequisite_requirement_ids": [],
+      "optional_requirement_ids": [],
+      "capability_requirement_ids": {
+        "dl.checkpoint_artifact": [
+          "dl.capability.checkpoint_integrity"
+        ],
+        "dl.training_pipeline": [
+          "dl.capability.training_pipeline_structure"
+        ],
+        "dl.data_leakage_guard": [
+          "dl.capability.data_leakage_guard"
+        ],
+        "dl.gpu_acceleration": [
+          "dl.capability.device_portability"
+        ],
+        "dl.verification_entrypoint": [
+          "dl.capability.verification_entrypoint_present"
+        ]
+      },
+      "required_contract_fields": [],
+      "metadata": {
+        "protocol_version": "1.0",
+        "execution_mode": "ulvo_canonical_readonly"
+      }
+    },
+    {
+      "id": "deep_learning.sequence_model",
+      "version": "1.0.0",
+      "domain": "deep_learning",
+      "category": "deep_learning.sequence_model",
+      "title": "Deep Learning Sequence & NLP Model Qualification Profile",
+      "description": "Centralized L0-L3 qualification profile for sequence, recurrent, and attention-based models (RNN, LSTM, GRU, Seq2Seq, Transformers).",
+      "mandatory_requirement_ids": [
+        "universal.ulvo_runtime_resolvable",
+        "deep_learning.project_root_valid",
+        "dl.model.dependency_manifest_valid",
+        "dl.model.source_syntax_integrity",
+        "dl.model.framework_runtime_probe",
+        "dl.model.reproducibility_controls",
+        "dl.model.finite_artifact_metrics"
+      ],
+      "prerequisite_requirement_ids": [],
+      "optional_requirement_ids": [],
+      "capability_requirement_ids": {
+        "dl.checkpoint_artifact": [
+          "dl.capability.checkpoint_integrity"
+        ],
+        "dl.training_pipeline": [
+          "dl.capability.training_pipeline_structure"
+        ],
+        "dl.data_leakage_guard": [
+          "dl.capability.data_leakage_guard"
+        ],
+        "dl.gpu_acceleration": [
+          "dl.capability.device_portability"
+        ],
+        "dl.verification_entrypoint": [
+          "dl.capability.verification_entrypoint_present"
+        ]
+      },
+      "required_contract_fields": [],
+      "metadata": {
+        "protocol_version": "1.0",
+        "execution_mode": "ulvo_canonical_readonly"
+      }
+    },
+    {
+      "id": "deep_learning.vision_multimodal",
+      "version": "1.0.0",
+      "domain": "deep_learning",
+      "category": "deep_learning.vision_multimodal",
+      "title": "Deep Learning Computer Vision & Multimodal Qualification Profile",
+      "description": "Centralized L0-L3 qualification profile for object detection, captioning, and multimodal vision pipelines.",
+      "mandatory_requirement_ids": [
+        "universal.ulvo_runtime_resolvable",
+        "deep_learning.project_root_valid",
+        "dl.model.dependency_manifest_valid",
+        "dl.model.source_syntax_integrity",
+        "dl.model.framework_runtime_probe",
+        "dl.model.reproducibility_controls",
+        "dl.model.finite_artifact_metrics"
+      ],
+      "prerequisite_requirement_ids": [],
+      "optional_requirement_ids": [],
+      "capability_requirement_ids": {
+        "dl.checkpoint_artifact": [
+          "dl.capability.checkpoint_integrity"
+        ],
+        "dl.training_pipeline": [
+          "dl.capability.training_pipeline_structure"
+        ],
+        "dl.data_leakage_guard": [
+          "dl.capability.data_leakage_guard"
+        ],
+        "dl.gpu_acceleration": [
+          "dl.capability.device_portability"
+        ],
+        "dl.verification_entrypoint": [
+          "dl.capability.verification_entrypoint_present"
+        ]
+      },
+      "required_contract_fields": [],
+      "metadata": {
+        "protocol_version": "1.0",
+        "execution_mode": "ulvo_canonical_readonly"
+      }
+    },
+    {
+      "id": "deep_learning.generative_model",
+      "version": "1.0.0",
+      "domain": "deep_learning",
+      "category": "deep_learning.generative_model",
+      "title": "Deep Learning Generative Model Qualification Profile",
+      "description": "Centralized L0-L3 qualification profile for generative models (GANs, VAEs, diffusion models).",
+      "mandatory_requirement_ids": [
+        "universal.ulvo_runtime_resolvable",
+        "deep_learning.project_root_valid",
+        "dl.model.dependency_manifest_valid",
+        "dl.model.source_syntax_integrity",
+        "dl.model.framework_runtime_probe",
+        "dl.model.reproducibility_controls",
+        "dl.model.finite_artifact_metrics"
+      ],
+      "prerequisite_requirement_ids": [],
+      "optional_requirement_ids": [],
+      "capability_requirement_ids": {
+        "dl.checkpoint_artifact": [
+          "dl.capability.checkpoint_integrity"
+        ],
+        "dl.training_pipeline": [
+          "dl.capability.training_pipeline_structure"
+        ],
+        "dl.data_leakage_guard": [
+          "dl.capability.data_leakage_guard"
+        ],
+        "dl.gpu_acceleration": [
+          "dl.capability.device_portability"
+        ],
+        "dl.verification_entrypoint": [
+          "dl.capability.verification_entrypoint_present"
+        ]
+      },
+      "required_contract_fields": [],
+      "metadata": {
+        "protocol_version": "1.0",
+        "execution_mode": "ulvo_canonical_readonly"
+      }
+    }
+  ]
+}

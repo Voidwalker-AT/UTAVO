@@ -10,6 +10,7 @@ from ..execution.constants import DEFAULT_SEED
 from ..execution.qualification_evaluator import aggregate_qualification_verdict
 from ..execution.ulvo_cli_adapter import UlvoCliQualificationAdapter
 from ..execution.ulvo_db_relational_adapter import UlvoDbRelationalAdapter
+from ..execution.ulvo_dl_model_experiment_adapter import UlvoDlModelExperimentAdapter
 from ..execution.ulvo_dl_numerical_adapter import UlvoStructuredNumericalAdapter
 from ..execution.ulvo_http_api_adapter import UlvoHttpApiAdapter
 from ..execution.ulvo_lifecycle_adapter import UlvoLifecycleAdapter
@@ -157,6 +158,12 @@ class QualificationService:
                 timeout_seconds=timeout_seconds,
             ),
             "ulvo_dl_numerical": lambda: UlvoStructuredNumericalAdapter(
+                evidence_root=self.evidence_root,
+                ulvo_bin=self.ulvo_bin,
+                timeout_seconds=timeout_seconds,
+                seed=seed,
+            ),
+            "ulvo_dl_model_experiment": lambda: UlvoDlModelExperimentAdapter(
                 evidence_root=self.evidence_root,
                 ulvo_bin=self.ulvo_bin,
                 timeout_seconds=timeout_seconds,
@@ -340,6 +347,12 @@ class QualificationService:
                 timeout_seconds=timeout_seconds,
             ),
             "ulvo_dl_numerical": lambda: UlvoStructuredNumericalAdapter(
+                evidence_root=self.evidence_root,
+                ulvo_bin=self.ulvo_bin,
+                timeout_seconds=timeout_seconds,
+                seed=seed,
+            ),
+            "ulvo_dl_model_experiment": lambda: UlvoDlModelExperimentAdapter(
                 evidence_root=self.evidence_root,
                 ulvo_bin=self.ulvo_bin,
                 timeout_seconds=timeout_seconds,

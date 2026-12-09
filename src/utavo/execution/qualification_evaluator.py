@@ -22,6 +22,7 @@ from ..models.qualification import (
 from .db_relational_reference import evaluate_db_case_observations
 from .dl_gradient_reference import evaluate_gradient_case_observations
 from .dl_numerical_reference import PROTOCOL_VERSION, evaluate_dl_case_observations
+from .dl_model_experiment_reference import evaluate_dl_model_experiment_observations
 from .dl_training_reference import evaluate_training_case_observations
 from .multi_domain_reference import (
     evaluate_agent_case_observations,
@@ -35,6 +36,8 @@ CHECK_PREFIX_EVALUATORS = (
     ("dl.inference.", evaluate_dl_case_observations),
     ("dl.gradient.", evaluate_gradient_case_observations),
     ("dl.training.", evaluate_training_case_observations),
+    ("dl.model.", evaluate_dl_model_experiment_observations),
+    ("dl.capability.", evaluate_dl_model_experiment_observations),
     ("db.relational.", evaluate_db_case_observations),
     ("agent.", evaluate_agent_case_observations),
     ("observability.", evaluate_observability_case_observations),

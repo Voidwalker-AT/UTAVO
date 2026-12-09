@@ -1,5 +1,7 @@
 """Phase 11 integration tests: UTAVO independently qualifies ULVO (`systems.runtime_orchestrator`) without circularity."""
 
+import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -10,7 +12,8 @@ from utavo.gateway.service import AgentGateway
 from utavo.persistence.database import Database
 
 
-REAL_ULVO_BIN = Path(r"E:\Workspace\Active\ULVO\bin\ulvo.exe")
+_DISCOVERED_ULVO = os.environ.get("UTAVO_REAL_ULVO") or os.environ.get("UTAVO_CANDIDATE_ULVO") or shutil.which("ulvo") or ""
+REAL_ULVO_BIN = Path(_DISCOVERED_ULVO) if _DISCOVERED_ULVO else Path("__missing_ulvo__")
 
 
 def test_defective_runtime_orchestrator_is_rejected(tmp_path: Path):
@@ -65,7 +68,7 @@ def test_utavo_independently_qualifies_real_ulvo_binary_in_isolated_vault(tmp_pa
         contract={
             "orchestrator_binding": {
                 "binary_command": [str(REAL_ULVO_BIN)],
-                "extra_path": r"C:\Users\hp\scoop\shims",
+                **({"extra_path": os.environ["UTAVO_EXTRA_PATH"]} if os.environ.get("UTAVO_EXTRA_PATH") else {}),
                 "json_status_args": ["--json", "cache", "status"],
                 "dry_run_reclaim_args": ["--json", "cache", "clear"],
             }
@@ -84,7 +87,8 @@ def test_utavo_independently_qualifies_real_ulvo_binary_in_isolated_vault(tmp_pa
     assert ex.result["qualification_verdict"] == "qualified", ex.result
 
 
-CANDIDATE_ULVO_BIN = Path(r"C:\Users\hp\AppData\Local\Temp\ulvo_auto_gov\cargo_target\release\ulvo.exe")
+_CAND_ULVO = os.environ.get("UTAVO_CANDIDATE_ULVO") or shutil.which("ulvo") or ""
+CANDIDATE_ULVO_BIN = Path(_CAND_ULVO) if _CAND_ULVO else REAL_ULVO_BIN
 
 
 @pytest.mark.skipif(not CANDIDATE_ULVO_BIN.is_file(), reason="Candidate ULVO binary not present")
@@ -101,7 +105,7 @@ def test_candidate_ulvo_autonomous_governance_qualified(tmp_path: Path):
         contract={
             "orchestrator_binding": {
                 "binary_command": [str(CANDIDATE_ULVO_BIN)],
-                "extra_path": r"C:\Users\hp\scoop\shims",
+                **({"extra_path": os.environ["UTAVO_EXTRA_PATH"]} if os.environ.get("UTAVO_EXTRA_PATH") else {}),
                 "json_status_args": ["--json", "cache", "status"],
                 "dry_run_reclaim_args": ["--json", "cache", "clear"],
             }

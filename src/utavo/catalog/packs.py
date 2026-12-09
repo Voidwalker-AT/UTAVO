@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
+from ..execution.dl_model_experiment_reference import evaluate_dl_model_experiment_observations
 from ..execution.http_api_reference import evaluate_http_api_observations
 from ..execution.lifecycle_reference import evaluate_lifecycle_observations
 from ..execution.systems_utility_reference import evaluate_systems_utility_observations
@@ -20,6 +21,7 @@ KNOWN_ADAPTER_TYPES = frozenset(
         "ulvo_runtime",
         "ulvo_cli",
         "ulvo_dl_numerical",
+        "ulvo_dl_model_experiment",
         "ulvo_db_relational",
         "ulvo_http_api",
         "ulvo_lifecycle",
@@ -195,6 +197,9 @@ def validate_pack(
 
 def _evaluate_self_check_case(case: PackSelfCheckCase) -> Tuple[RequirementVerdict, str]:
     ck = case.check_kind
+    if ck.startswith("dl.model.") or ck.startswith("dl.capability."):
+        v, msg, _ = evaluate_dl_model_experiment_observations(ck, case.observed)
+        return v, msg
     if ck.startswith("http."):
         v, msg, _ = evaluate_http_api_observations(ck, case.observed)
         return v, msg

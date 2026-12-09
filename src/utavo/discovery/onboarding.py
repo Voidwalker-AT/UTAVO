@@ -113,7 +113,7 @@ def inspect_project_for_onboarding(project_root: Path) -> OnboardingReport:
     ulvo_present = (root / ".ulvo" / "manifest.toml").is_file()
     files = _iter_source_files(root)
     l4_tests = any(
-        ("tests" in f.relative_to(root).parts or f.name.startswith("test_")) and f.suffix == ".py"
+        ("tests" in f.relative_to(root).parts or f.name.startswith("test_") or f.name in ("verify.py", "verify_ulvo.py") or f.name.startswith("verify_") or f.name.startswith("validate_")) and f.suffix == ".py"
         for f in files
     )
 
@@ -125,7 +125,8 @@ def inspect_project_for_onboarding(project_root: Path) -> OnboardingReport:
         "software.background_service": "software",
         "software.desktop_application": "software",
         "systems.utility": "systems",
-        "deep_learning.tensor_engine": "deep_learning",
+        "deep_learning.model_experiment": "deep_learning",
+        "deep_learning.automatic_differentiation_engine": "deep_learning",
     }
 
     def _add(cat: str, signal: str, rel: str, detail: str) -> None:
@@ -136,7 +137,7 @@ def inspect_project_for_onboarding(project_root: Path) -> OnboardingReport:
     for f in files:
         rel = str(f.relative_to(root)).replace("\\", "/")
         # Skip test files when inferring product category so test mocks don't mislead classification
-        if "tests/" in rel or f.name.startswith("test_"):
+        if "tests/" in rel or f.name.startswith("test_") or f.name in ("verify.py", "verify_ulvo.py") or f.name.startswith("verify_") or f.name.startswith("validate_"):
             continue
         text = _read_bounded_text(f)
         if not text.strip():
@@ -159,8 +160,10 @@ def inspect_project_for_onboarding(project_root: Path) -> OnboardingReport:
                 _add("software.desktop_application", "gui_toolkit", rel, "Imports desktop GUI toolkit")
             if "UTAVO_DISPOSABLE_DIR" in text or ("subprocess.Popen" in text and "argparse" in text):
                 _add("systems.utility", "system_process_utility", rel, "Implements subprocess/filesystem system utility")
-            if any(tok in text for tok in ("import torch", "def backward(", "class Tensor")):
-                _add("deep_learning.tensor_engine", "tensor_autodiff_code", rel, "Defines tensor or automatic differentiation constructs")
+            if any(tok in text for tok in ("import torch", "from torch", "import torchvision", "import tensorflow", "import keras", "import ultralytics", "import timm", "import transformers")):
+                _add("deep_learning.model_experiment", "dl_framework_import", rel, "Imports a deep learning framework for model training, inference, or experimentation")
+            if any(tok in text for tok in ("def backward(", "class Tensor")):
+                _add("deep_learning.automatic_differentiation_engine", "tensor_autodiff_code", rel, "Defines custom tensor or automatic differentiation constructs")
 
         if f.suffix == ".sql" and "CREATE TABLE" in text.upper():
             _add("database.relational", "sql_schema_file", rel, "Contains SQL DDL CREATE TABLE statements")
