@@ -582,6 +582,9 @@ def inspect_project_for_onboarding(project_root: Path) -> OnboardingReport:
                 _add("software.desktop_application", "rust_tauri_commands", rel, "Implements Tauri desktop backend commands")
             if "jsonrpc" in text.lower() or "mcp" in text.lower() and "stdio" in text.lower():
                 _add("networking.protocol_bridge", "rust_protocol_bridge", rel, "Implements JSON-RPC/stdio protocol bridge")
+            low_rs = text.lower()
+            if ("vault" in low_rs and "session" in low_rs) and any(k in low_rs for k in ("materialize", "reclaim", "gatewayresolver", "toolchain")):
+                _add("systems.runtime_orchestrator", "rust_runtime_orchestrator_impl", rel, "Implements vault-backed runtime/session orchestration in Rust")
 
         if f.suffix in {".ts", ".js"}:
             low_ts = text.lower()
@@ -597,6 +600,10 @@ def inspect_project_for_onboarding(project_root: Path) -> OnboardingReport:
                 _add("networking.protocol_bridge", "vscode_bridge_extension", rel, "Implements VS Code workspace bridge extension")
             if any(k in text for k in ("express()", "fastify(", "new Hono(", "app.get(", "app.post(")):
                 _add("networking.http_api", "node_ts_http_api", rel, "Declares Node/TypeScript HTTP API routes or server")
+            if ("daemon" in rel.lower() or "attach" in rel.lower() or "relay" in rel.lower() or "tunnel" in rel.lower()) and any(
+                k in low_ts for k in ("net.createserver", "net.connect", "websocket", "socket", "ipc", "spawn(")
+            ):
+                _add("networking.protocol_bridge", "ts_daemon_socket_bridge", rel, "Implements Node/TypeScript daemon/socket/IPC relay bridge")
 
         if f.suffix == ".csproj":
             if "<OutputType>Exe</OutputType>" in text:
@@ -695,6 +702,13 @@ def inspect_project_for_onboarding(project_root: Path) -> OnboardingReport:
                 "AgentGateway" in name for name, _, _ in facts.class_defs
             ):
                 _add("ai.agent_execution", "agent_gateway_ast", rel, "Implements structured AI agent execution gateway or tool dispatcher")
+            if rel.startswith("src/") and any(
+                seg in rel.lower() for seg in ("/agent", "/planner", "/executor", "/perception", "/orchestrat")
+            ) and any(
+                any(tok in cname for tok in ("Agent", "Planner", "Executor", "Orchestrator", "Grounder"))
+                for cname, _, _ in facts.class_defs
+            ):
+                _add("ai.agent_execution", "python_agent_architecture_ast", rel, "Implements AI agent planner/executor/perception architecture in src/")
 
             if any(k in facts.func_defs for k in ("record_span", "emit_trace", "export_traces")) or "opentelemetry" in active_mods:
                 _add("software.observability_tracing", "observability_tracing_ast", rel, "Implements structured tracing/observability instrumentation")
@@ -845,7 +859,30 @@ def inspect_project_for_onboarding(project_root: Path) -> OnboardingReport:
             )
         )
 
-    suggestions.sort(key=lambda s: (0 if s.confidence == "high" else 1, -len(s.evidence), s.category))
+    _SPECIFICITY_RANK = {
+        "systems.runtime_orchestrator": 0,
+        "ai.agent_execution": 0,
+        "networking.protocol_bridge": 0,
+        "deep_learning.image_classifier": 0,
+        "deep_learning.object_detector": 0,
+        "deep_learning.sequence_model": 0,
+        "deep_learning.generative_model": 0,
+        "deep_learning.vision_multimodal": 0,
+        "networking.http_api": 1,
+        "database.relational": 1,
+        "deep_learning.model_experiment": 2,
+        "software.cli_application": 3,
+        "software.desktop_application": 3,
+        "systems.utility": 4,
+    }
+    suggestions.sort(
+        key=lambda s: (
+            0 if s.confidence == "high" else 1,
+            _SPECIFICITY_RANK.get(s.category, 5),
+            -len(s.evidence),
+            s.category,
+        )
+    )
 
     if sqlite_internal_files:
         internal_components.append(f"internal_storage:sqlite ({', '.join(sqlite_internal_files[:3])})")

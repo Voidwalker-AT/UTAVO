@@ -1,7 +1,16 @@
-import React, { useEffect, useState } from "react";
+﻿import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
-type TabId = "overview" | "intelligence" | "planning" | "verification" | "results";
+type TabId =
+  | "overview"
+  | "intelligence"
+  | "planning"
+  | "verification"
+  | "results"
+  | "evidence"
+  | "comparison"
+  | "catalog"
+  | "settings";
 
 interface GatewayResult {
   ok: boolean;
@@ -29,6 +38,10 @@ export default function App() {
   const [planRes, setPlanRes] = useState<GatewayResult | null>(null);
   const [runId, setRunId] = useState("");
   const [conclusionRes, setConclusionRes] = useState<GatewayResult | null>(null);
+  const [evidenceRes, setEvidenceRes] = useState<GatewayResult | null>(null);
+  const [compareBaseline, setCompareBaseline] = useState("");
+  const [compareCandidate, setCompareCandidate] = useState("");
+  const [compareRes, setCompareRes] = useState<GatewayResult | null>(null);
   const [liveCmd, setLiveCmd] = useState("agent capabilities");
   const [liveRes, setLiveRes] = useState<GatewayResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -62,6 +75,24 @@ export default function App() {
     }
   };
 
+  const renderResult = (res: GatewayResult | null, placeholder: string) => {
+    if (!res) return <pre className="eng-terminal">{placeholder}</pre>;
+    return (
+      <div>
+        <div style={{ display: "flex", gap: 8, marginBottom: 6, alignItems: "center" }}>
+          <span className={`eng-badge ${res.ok ? "eng-badge-pass" : "eng-badge-fail"}`}>
+            {res.cancelled ? "CANCELLED" : res.ok ? "PASS" : `EXIT ${res.exit_code}`}
+          </span>
+          <span className="eng-badge eng-badge-info">{res.duration_ms} ms</span>
+          {res.truncated && <span className="eng-badge eng-badge-warn">TRUNCATED</span>}
+        </div>
+        <pre className="eng-terminal">
+          {res.parsed_json ? JSON.stringify(res.parsed_json, null, 2) : res.stdout || res.stderr || "(no output)"}
+        </pre>
+      </div>
+    );
+  };
+
   return (
     <div className="utavo-shell">
       <aside className="utavo-sidebar">
@@ -71,7 +102,7 @@ export default function App() {
             {theme === "dark" ? "Light" : "Dark"}
           </button>
         </div>
-        <span className="eng-badge eng-badge-info" style={{ marginBottom: 10 }}>v0.1.0-beta.3</span>
+        <span className="eng-badge eng-badge-info" style={{ marginBottom: 10 }}>v1.0.0</span>
         {(
           [
             ["overview", "Overview & Health"],
@@ -79,6 +110,10 @@ export default function App() {
             ["planning", "Qualification Planning"],
             ["verification", "Live Verification"],
             ["results", "Results & Evidence"],
+            ["evidence", "Evidence Explorer"],
+            ["comparison", "Comparison & Benchmarks"],
+            ["catalog", "Catalog Explorer"],
+            ["settings", "Settings & Policy"],
           ] as [TabId, string][]
         ).map(([id, label]) => (
           <button
@@ -102,156 +137,228 @@ export default function App() {
         {tab === "overview" && (
           <section className="eng-panel">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <h2>Environment &amp; Catalog Health</h2>
-              <button onClick={() => callUtavo(["doctor", "--json"], setDoctor)} disabled={busy}>
-                Refresh Health
-              </button>
+              <h2>UTAVO Platform Overview & Health</h2>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button disabled={busy} onClick={() => callUtavo(["doctor", "--json"], setDoctor)}>
+                  Run Doctor
+                </button>
+                <button disabled={busy} onClick={() => callUtavo(["project", "list", "--json"], setProjectsRes)}>
+                  List Projects
+                </button>
+              </div>
             </div>
-            <pre className="eng-terminal">
-              {doctor ? (doctor.parsed_json ? JSON.stringify(doctor.parsed_json, null, 2) : doctor.stdout || doctor.stderr) : "Checking UTAVO doctor..."}
-            </pre>
+            {renderResult(doctor, "Loading UTAVO doctor telemetry...")}
+            {projectsRes && (
+              <div style={{ marginTop: 12 }}>
+                <h3>Registered Projects</h3>
+                {renderResult(projectsRes, "")}
+              </div>
+            )}
           </section>
         )}
 
         {tab === "intelligence" && (
           <section className="eng-panel">
-            <h2>Universal Project Registration &amp; Read-Only AST Discovery</h2>
-            <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
+            <h2>Universal Product Understanding & Onboarding</h2>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
               <input
                 value={projectPath}
                 onChange={(e) => setProjectPath(e.target.value)}
-                placeholder="Enter local project directory path..."
-                style={{ flex: 2 }}
+                placeholder="Target repository or project path"
+                style={{ flex: 2, minWidth: 260 }}
               />
               <input
                 value={projectName}
                 onChange={(e) => setProjectName(e.target.value)}
                 placeholder="Optional project name"
-                style={{ flex: 1 }}
+                style={{ flex: 1, minWidth: 160 }}
               />
-              <button onClick={() => callUtavo(["inspect", projectPath, "--json"], setInspectRes)} disabled={busy || !projectPath.trim()}>
-                Inspect Read-Only
+              <button
+                disabled={busy || !projectPath.trim()}
+                onClick={() => callUtavo(["project", "inspect", projectPath.trim(), "--json"], setInspectRes)}
+              >
+                Inspect Target
               </button>
               <button
+                disabled={busy || !projectPath.trim()}
                 onClick={() =>
                   callUtavo(
-                    projectName.trim()
-                      ? ["project", "add", projectPath, "--name", projectName.trim(), "--json"]
-                      : ["project", "add", projectPath, "--json"],
-                    setProjectsRes
+                    [
+                      "project",
+                      "register",
+                      projectPath.trim(),
+                      ...(projectName.trim() ? ["--name", projectName.trim()] : []),
+                      "--json",
+                    ],
+                    setInspectRes
                   )
                 }
-                disabled={busy || !projectPath.trim()}
               >
                 Register Project
               </button>
-              <button onClick={() => callUtavo(["project", "list", "--json"], setProjectsRes)} disabled={busy}>
-                List Projects
-              </button>
             </div>
-            {projectsRes && (
-              <pre className="eng-terminal" style={{ marginBottom: 10 }}>
-                {JSON.stringify(projectsRes.parsed_json ?? projectsRes.stdout, null, 2)}
-              </pre>
-            )}
-            <pre className="eng-terminal">
-              {inspectRes ? JSON.stringify(inspectRes.parsed_json ?? inspectRes.stdout, null, 2) : "Enter a project path and click Inspect Read-Only or Register Project."}
-            </pre>
+            {renderResult(inspectRes, "Enter a target path to inspect its architecture, domain, and candidate bindings.")}
           </section>
         )}
 
         {tab === "planning" && (
           <section className="eng-panel">
-            <h2>Qualification Planning, Catalog &amp; Approval</h2>
-            <div style={{ display: "flex", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
-              <button onClick={() => callUtavo(["agent", "capabilities"], setCapsRes)} disabled={busy}>
-                Load Gateway Capabilities (21 Ops)
-              </button>
-              <button onClick={() => callUtavo(["qualify", "profiles", "--json"], setCapsRes)} disabled={busy}>
-                Browse Central Profiles
-              </button>
+            <h2>Qualification Planner</h2>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
               <input
                 value={projectId}
                 onChange={(e) => setProjectId(e.target.value)}
-                placeholder="Registered Project UUID"
-                style={{ flex: 1, minWidth: 220 }}
+                placeholder="Project ID"
+                style={{ flex: 1, minWidth: 200 }}
               />
-              <button onClick={() => callUtavo(["agent", "plan", projectId], setPlanRes)} disabled={busy || !projectId.trim()}>
-                Resolve Plan
+              <button
+                disabled={busy || !projectId.trim()}
+                onClick={() => callUtavo(["qualify", "plan", projectId.trim(), "--json"], setPlanRes)}
+              >
+                Generate Plan
               </button>
               <input
                 value={planId}
                 onChange={(e) => setPlanId(e.target.value)}
-                placeholder="Exact Plan ID to Approve"
-                style={{ flex: 1, minWidth: 220 }}
+                placeholder="Plan ID to execute"
+                style={{ flex: 1, minWidth: 200 }}
               />
               <button
-                onClick={() => callUtavo(["agent", "execute", projectId, "--plan-id", planId, "--approve"], setLiveRes)}
-                disabled={busy || !projectId.trim() || !planId.trim()}
+                disabled={busy || !planId.trim()}
+                onClick={() => callUtavo(["qualify", "run", planId.trim(), "--json"], setPlanRes)}
               >
-                Approve &amp; Execute Plan
+                Execute Plan
               </button>
             </div>
-            {planRes && (
-              <pre className="eng-terminal" style={{ marginBottom: 10 }}>
-                {JSON.stringify(planRes.parsed_json ?? planRes.stdout, null, 2)}
-              </pre>
-            )}
-            <pre className="eng-terminal">
-              {capsRes ? JSON.stringify(capsRes.parsed_json ?? capsRes.stdout, null, 2) : "Browse central profiles, load gateway capabilities, or resolve/approve a project plan."}
-            </pre>
+            {renderResult(planRes, "Generate or execute a qualification plan by Project ID / Plan ID.")}
           </section>
         )}
 
         {tab === "verification" && (
           <section className="eng-panel">
-            <h2>Live Verification &amp; Bounded Execution</h2>
+            <h2>Live Execution & Bounded CLI Runner</h2>
             <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
-              <input value={liveCmd} onChange={(e) => setLiveCmd(e.target.value)} style={{ flex: 1 }} />
+              <input
+                value={liveCmd}
+                onChange={(e) => setLiveCmd(e.target.value)}
+                placeholder="UTAVO CLI args (e.g. agent capabilities)"
+                style={{ flex: 1 }}
+              />
               <button
-                onClick={() => callUtavo(liveCmd.trim().split(/\s+/).filter(Boolean), setLiveRes)}
-                disabled={busy}
+                disabled={busy || !liveCmd.trim()}
+                onClick={() => callUtavo(liveCmd.trim().split(/\s+/), setLiveRes)}
               >
-                Execute
+                Run
               </button>
             </div>
-            {liveRes && (
-              <div style={{ marginBottom: 8 }}>
-                <span className={`eng-badge ${liveRes.ok ? "eng-badge-pass" : "eng-badge-fail"}`}>
-                  {liveRes.cancelled ? "CANCELLED" : liveRes.ok ? "OK" : `EXIT ${liveRes.exit_code}`}
-                </span>{" "}
-                <span>{liveRes.duration_ms} ms</span>
-              </div>
-            )}
-            <pre className="eng-terminal">
-              {liveRes ? (liveRes.stdout || liveRes.stderr || "(no output)") : "Ready to execute UTAVO commands with bounded output & cancellation."}
-            </pre>
+            {renderResult(liveRes, "Execute any bounded UTAVO command with live cancellation and structured JSON output.")}
           </section>
         )}
 
         {tab === "results" && (
           <section className="eng-panel">
-            <h2>Universal Qualification Conclusions (L0–L4 vs V0–V4)</h2>
+            <h2>Results & Structured Conclusions</h2>
             <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
               <input
                 value={runId}
                 onChange={(e) => setRunId(e.target.value)}
-                placeholder="Consolidated verification run UUID"
+                placeholder="Qualification Run ID"
                 style={{ flex: 1 }}
               />
               <button
-                onClick={() => callUtavo(["conclude", runId.trim(), "--format", "json"], setConclusionRes)}
                 disabled={busy || !runId.trim()}
+                onClick={() => callUtavo(["qualify", "show", runId.trim(), "--json"], setConclusionRes)}
               >
-                Load Conclusion
+                Inspect Run Conclusion
               </button>
             </div>
-            <pre className="eng-terminal">
-              {conclusionRes ? JSON.stringify(conclusionRes.parsed_json ?? conclusionRes.stdout ?? conclusionRes.stderr, null, 2) : "Provide a verification run UUID to inspect L0–L4 vs V0–V4 conclusions."}
-            </pre>
+            {renderResult(conclusionRes, "Enter a Run ID to view verdict, coverage, defects, and structured conclusions.")}
+          </section>
+        )}
+
+        {tab === "evidence" && (
+          <section className="eng-panel">
+            <h2>Evidence Explorer</h2>
+            <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
+              <input
+                value={runId}
+                onChange={(e) => setRunId(e.target.value)}
+                placeholder="Verification / Qualification Run ID"
+                style={{ flex: 1 }}
+              />
+              <button
+                disabled={busy || !runId.trim()}
+                onClick={() => callUtavo(["verify", "show", runId.trim(), "--json"], setEvidenceRes)}
+              >
+                Load Evidence Receipt
+              </button>
+            </div>
+            {renderResult(evidenceRes, "Inspect immutable execution receipts, stdout/stderr captures, and artifact paths.")}
+          </section>
+        )}
+
+        {tab === "comparison" && (
+          <section className="eng-panel">
+            <h2>Comparison & Regression Benchmarking</h2>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+              <input
+                value={compareBaseline}
+                onChange={(e) => setCompareBaseline(e.target.value)}
+                placeholder="Baseline Run ID"
+                style={{ flex: 1, minWidth: 180 }}
+              />
+              <input
+                value={compareCandidate}
+                onChange={(e) => setCompareCandidate(e.target.value)}
+                placeholder="Candidate Run ID"
+                style={{ flex: 1, minWidth: 180 }}
+              />
+              <button
+                disabled={busy || !compareBaseline.trim() || !compareCandidate.trim()}
+                onClick={() =>
+                  callUtavo(["verify", "compare", compareBaseline.trim(), compareCandidate.trim(), "--json"], setCompareRes)
+                }
+              >
+                Compare Runs
+              </button>
+            </div>
+            {renderResult(compareRes, "Compare baseline and candidate qualification runs for regressions and metric deltas.")}
+          </section>
+        )}
+
+        {tab === "catalog" && (
+          <section className="eng-panel">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+              <h2>Qualification Catalog Explorer</h2>
+              <button disabled={busy} onClick={() => callUtavo(["agent", "capabilities"], setCapsRes)}>
+                Load Catalog & Capabilities
+              </button>
+            </div>
+            {renderResult(capsRes, "Click 'Load Catalog & Capabilities' to inspect all supported domains, profiles, and evaluators.")}
+          </section>
+        )}
+
+        {tab === "settings" && (
+          <section className="eng-panel">
+            <h2>Settings, Runtime & Safety Authority</h2>
+            <p>
+              UTAVO Workbench v1.0.0 delegates all discovery, qualification, and evidence storage to the authoritative
+              UTAVO CLI/MCP backend. Real host Windows services are strictly read-only, installed applications default to
+              allowlisted non-mutating probes, and all execution runs under bounded timeout and process-tree cleanup.
+            </p>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+                Switch Theme ({theme === "dark" ? "Light" : "Dark"})
+              </button>
+              <button disabled={busy} onClick={() => callUtavo(["--version"], setLiveRes)}>
+                Verify Backend Version
+              </button>
+            </div>
           </section>
         )}
       </main>
     </div>
   );
 }
+
+
