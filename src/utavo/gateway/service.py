@@ -1787,4 +1787,40 @@ class AgentGateway:
         except Exception as exc:
             return self._err("generate_improvement_backlog", GatewayErrorCode.INVALID_INPUT, str(exc))
 
+    def execute_custom_test(
+        self,
+        project_id: str,
+        test_id: str,
+        *,
+        timeout_seconds: int = 60,
+    ) -> GatewayResponse:
+        try:
+            res = self._workbench().execute_custom_test(project_id, test_id, timeout_seconds=timeout_seconds)
+            if res.get("verdict") == "BLOCKED":
+                return self._err("execute_custom_test", GatewayErrorCode.EXECUTION_BLOCKED, str(res.get("reason", "Blocked")), res)
+            return self._ok("execute_custom_test", res)
+        except Exception as exc:
+            return self._err("execute_custom_test", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+    def execute_scoped_plan(
+        self,
+        project_id: str,
+        scope_kind: str,
+        *,
+        module_ids: Optional[List[str]] = None,
+        test_ids: Optional[List[str]] = None,
+        timeout_seconds: int = 60,
+    ) -> GatewayResponse:
+        try:
+            res = self._workbench().execute_scoped_plan(
+                project_id,
+                ScopeKind(scope_kind),
+                module_ids=module_ids or [],
+                test_ids=test_ids or [],
+                timeout_seconds=timeout_seconds,
+            )
+            return self._ok("execute_scoped_plan", res)
+        except Exception as exc:
+            return self._err("execute_scoped_plan", GatewayErrorCode.INVALID_INPUT, str(exc))
+
 

@@ -150,3 +150,33 @@ def policy_set(
 def backlog(ctx: typer.Context, project_id: str = typer.Argument(...)) -> None:
     items = _svc(ctx).generate_improvement_backlog(project_id)
     _echo_json([i.model_dump(mode="json") for i in items])
+
+
+@workbench_app.command("test-run")
+def test_run(
+    ctx: typer.Context,
+    project_id: str = typer.Argument(...),
+    test_id: str = typer.Argument(...),
+    timeout: int = typer.Option(60, "--timeout"),
+) -> None:
+    res = _svc(ctx).execute_custom_test(project_id, test_id, timeout_seconds=timeout)
+    _echo_json(res)
+
+
+@workbench_app.command("plan-run")
+def plan_run(
+    ctx: typer.Context,
+    project_id: str = typer.Argument(...),
+    scope: str = typer.Option("single_module", "--scope"),
+    module_id: List[str] = typer.Option([], "--module"),
+    test_id: List[str] = typer.Option([], "--test"),
+    timeout: int = typer.Option(60, "--timeout"),
+) -> None:
+    res = _svc(ctx).execute_scoped_plan(
+        project_id,
+        ScopeKind(scope),
+        module_ids=list(module_id),
+        test_ids=list(test_id),
+        timeout_seconds=timeout,
+    )
+    _echo_json(res)

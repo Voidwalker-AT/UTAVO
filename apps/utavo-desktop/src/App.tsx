@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 type TabId =
   | "overview"
+  | "workbench"
   | "intelligence"
   | "planning"
   | "security"
@@ -58,6 +59,10 @@ export default function App() {
   const [compareRes, setCompareRes] = useState<GatewayResult | null>(null);
   const [liveCmd, setLiveCmd] = useState("agent capabilities");
   const [liveRes, setLiveRes] = useState<GatewayResult | null>(null);
+  const [wbScope, setWbScope] = useState("single_module");
+  const [wbModuleId, setWbModuleId] = useState("");
+  const [wbTestId, setWbTestId] = useState("");
+  const [wbRes, setWbRes] = useState<GatewayResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
@@ -132,6 +137,7 @@ export default function App() {
         {(
           [
             ["overview", "Overview & Health"],
+            ["workbench", "Modular Workbench"],
             ["intelligence", "Project Intelligence"],
             ["planning", "Qualification Planning"],
             ["security", "Security & Resilience"],
@@ -197,6 +203,82 @@ export default function App() {
                 {renderResult(projectsRes, "")}
               </div>
             )}
+          </section>
+        )}
+
+        {tab === "workbench" && (
+          <section className="eng-panel">
+            <h2>Universal Modular Testing & Architecture Workbench</h2>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+              <input
+                value={projectId}
+                onChange={(e) => setProjectId(e.target.value)}
+                placeholder="Project ID (UUID)"
+              />
+              <input
+                value={wbModuleId}
+                onChange={(e) => setWbModuleId(e.target.value)}
+                placeholder="Module ID (optional)"
+              />
+              <input
+                value={wbTestId}
+                onChange={(e) => setWbTestId(e.target.value)}
+                placeholder="Custom Test ID (optional)"
+              />
+              <select value={wbScope} onChange={(e) => setWbScope(e.target.value)}>
+                <option value="whole_product">whole_product</option>
+                <option value="single_module">single_module</option>
+                <option value="selected_modules">selected_modules</option>
+                <option value="cross_module_integration">cross_module_integration</option>
+                <option value="selected_features">selected_features</option>
+                <option value="selected_tests">selected_tests</option>
+              </select>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+              <button disabled={busy || !projectId.trim()} onClick={() => callUtavo(["workbench", "arch-discover", projectId.trim()], setWbRes)}>
+                Discover Architecture
+              </button>
+              <button disabled={busy || !projectId.trim()} onClick={() => callUtavo(["workbench", "arch-show", projectId.trim()], setWbRes)}>
+                Inspect Modules
+              </button>
+              <button disabled={busy || !projectId.trim()} onClick={() => callUtavo(["workbench", "test-list", projectId.trim()], setWbRes)}>
+                List Custom Tests
+              </button>
+              <button
+                disabled={busy || !projectId.trim()}
+                onClick={() => {
+                  const args = ["workbench", "scope-plan", projectId.trim(), "--scope", wbScope];
+                  if (wbModuleId.trim()) args.push("--module", wbModuleId.trim());
+                  void callUtavo(args, setWbRes);
+                }}
+              >
+                Resolve Scoped Plan
+              </button>
+              <button
+                disabled={busy || !projectId.trim()}
+                onClick={() => {
+                  const args = ["workbench", "plan-run", projectId.trim(), "--scope", wbScope];
+                  if (wbModuleId.trim()) args.push("--module", wbModuleId.trim());
+                  if (wbTestId.trim()) args.push("--test", wbTestId.trim());
+                  void callUtavo(args, setWbRes);
+                }}
+              >
+                Execute Scoped Plan
+              </button>
+              <button
+                disabled={busy || !projectId.trim() || !wbTestId.trim()}
+                onClick={() => callUtavo(["workbench", "test-run", projectId.trim(), wbTestId.trim()], setWbRes)}
+              >
+                Run Custom Test
+              </button>
+              <button disabled={busy || !projectId.trim()} onClick={() => callUtavo(["workbench", "policy-get", projectId.trim()], setWbRes)}>
+                Automation Policy
+              </button>
+              <button disabled={busy || !projectId.trim()} onClick={() => callUtavo(["workbench", "backlog", projectId.trim()], setWbRes)}>
+                Improvement Backlog
+              </button>
+            </div>
+            {renderResult(wbRes, "Enter a registered Project ID to discover architecture, inspect modules, resolve/execute scoped plans, or view the improvement backlog.")}
           </section>
         )}
 

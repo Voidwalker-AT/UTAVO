@@ -368,4 +368,22 @@ OPERATION_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "summary": "Generate an evidence-backed engineering improvement backlog (confirmed defects, coverage gaps, stale bindings, invalidated approvals).",
         "inputs": {"project_id": "uuid str"},
     },
+    "execute_custom_test": {
+        "access": "execution",
+        "requires_approval": True,
+        "summary": "Execute a validated and approved custom test safely with shell=False and bounded timeout.",
+        "inputs": {"project_id": "uuid str", "test_id": "str", "timeout_seconds": "optional int"},
+    },
+    "execute_scoped_plan": {
+        "access": "execution",
+        "requires_approval": True,
+        "summary": "Resolve and execute a scoped modular or whole-product plan with explicit untested-module accounting.",
+        "inputs": {
+            "project_id": "uuid str",
+            "scope_kind": "whole_product|single_module|module_set|integration_boundary|feature_flow|custom_test_set",
+            "module_ids": "optional list[str]",
+            "test_ids": "optional list[str]",
+            "timeout_seconds": "optional int",
+        },
+    },
 }

@@ -581,6 +581,38 @@ def _tool_definitions() -> List[Dict[str, Any]]:
             },
             "annotations": {"readOnlyHint": True, "destructiveHint": False},
         },
+        {
+            "name": "execute_custom_test",
+            "description": "Execute a validated and approved custom test safely with shell=False and bounded timeout.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "test_id": {"type": "string"},
+                    "timeout_seconds": {"type": "integer"},
+                },
+                "required": ["project_id", "test_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "execute_scoped_plan",
+            "description": "Resolve and execute a scoped modular or whole-product plan with explicit untested-module accounting.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "scope_kind": {"type": "string"},
+                    "module_ids": {"type": "array", "items": {"type": "string"}},
+                    "test_ids": {"type": "array", "items": {"type": "string"}},
+                    "timeout_seconds": {"type": "integer"},
+                },
+                "required": ["project_id", "scope_kind"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
     ]
 
 
@@ -884,6 +916,20 @@ class UtavoMcpServer:
             )
         if name == "generate_improvement_backlog":
             return gw.generate_improvement_backlog(str(a["project_id"]))
+        if name == "execute_custom_test":
+            return gw.execute_custom_test(
+                str(a["project_id"]),
+                str(a["test_id"]),
+                timeout_seconds=int(a.get("timeout_seconds", 60)),
+            )
+        if name == "execute_scoped_plan":
+            return gw.execute_scoped_plan(
+                str(a["project_id"]),
+                str(a["scope_kind"]),
+                module_ids=a.get("module_ids"),
+                test_ids=a.get("test_ids"),
+                timeout_seconds=int(a.get("timeout_seconds", 60)),
+            )
         return gw._err(name, GatewayErrorCode.UNSUPPORTED_OPERATION, f"Unhandled tool: {name!r}")
 
     def _wrap_tool_result(self, resp: GatewayResponse) -> Dict[str, Any]:

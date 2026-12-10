@@ -42,6 +42,14 @@ LANGUAGE_DEFINITIONS: Dict[str, Dict[str, Any]] = {
         "extensions": [".rs"],
         "manifests": ["Cargo.toml"],
     },
+    "Go": {
+        "extensions": [".go"],
+        "manifests": ["go.mod"],
+    },
+    "C#": {
+        "extensions": [".cs"],
+        "manifests": ["Directory.Build.props"],
+    },
 }
 
 

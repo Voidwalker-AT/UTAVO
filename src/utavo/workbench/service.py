@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
+import subprocess
+import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 from uuid import UUID
@@ -215,10 +219,35 @@ class WorkbenchService:
                         )
                     )
 
+        _CODE_EXTS = {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rs", ".go", ".cs", ".java", ".c", ".cpp", ".cc", ".h", ".hpp"}
+        _SKIP_DIRS = {
+            "__pycache__", "node_modules", "target", "dist", "build", "bin", "obj",
+            "docs", "doc", "tests", "test", "__tests__", "scripts", "data", "datasets",
+            "logs", "evidence", "configs", "config", "assets", "outputs", "benchmarks",
+            "packaging", "installer", "resources", "templates", "scratch", "storage_vault",
+            "user_data", "tools", "vendor", "third_party", "vault", "out", ".next",
+        }
+
+        def _count_code_files(directory: Path, limit: int = 4) -> int:
+            count = 0
+            try:
+                for p in directory.rglob("*"):
+                    if any(part.startswith(".") or part in _SKIP_DIRS for part in p.relative_to(directory).parts[:-1]):
+                        continue
+                    if p.is_file() and p.suffix.lower() in _CODE_EXTS:
+                        count += 1
+                        if count >= limit:
+                            return count
+            except OSError:
+                pass
+            return count
+
         src_dir = root / "src"
         if src_dir.is_dir():
             for pkg in sorted(src_dir.iterdir()):
-                if pkg.is_dir() and (pkg / "__init__.py").is_file():
+                if not pkg.is_dir() or pkg.name.startswith(".") or pkg.name.endswith(".egg-info") or pkg.name in _SKIP_DIRS:
+                    continue
+                if (pkg / "__init__.py").is_file():
                     sub_pkgs = [c for c in sorted(pkg.iterdir()) if c.is_dir() and (c / "__init__.py").is_file()]
                     if sub_pkgs:
                         for sub in sub_pkgs:
@@ -249,6 +278,77 @@ class WorkbenchService:
                                 origin=origin,
                             )
                         )
+                else:
+                    # Non-Python src/* subsystem (TypeScript, JavaScript, C#/.NET, Go, C++, etc.)
+                    csprojs = list(pkg.glob("*.csproj"))
+                    if csprojs:
+                        discovered.append(
+                            ModuleNode(
+                                id=f"mod-dotnet-{pkg.name.lower()}",
+                                name=pkg.name,
+                                description=f".NET project `{pkg.name}`",
+                                kind=ModuleKind.PACKAGE,
+                                source_bindings=[f"src/{pkg.name}"],
+                                domains=domains or ["software"],
+                                discovery_evidence=[f".NET project manifest {csprojs[0].name} at src/{pkg.name}"],
+                                confidence="high",
+                                origin=origin,
+                            )
+                        )
+                    elif _count_code_files(pkg, limit=1) >= 1:
+                        discovered.append(
+                            ModuleNode(
+                                id=f"mod-src-{pkg.name.lower()}",
+                                name=pkg.name,
+                                description=f"Source subsystem `src/{pkg.name}`",
+                                kind=ModuleKind.SUBSYSTEM,
+                                source_bindings=[f"src/{pkg.name}"],
+                                domains=domains or ["software"],
+                                discovery_evidence=[f"Source directory with code files at src/{pkg.name}"],
+                                confidence="high",
+                                origin=origin,
+                            )
+                        )
+
+        # Fallback / complementary top-level service/package directories (e.g. packages/*, services/*, server/, Universal_Modder/)
+        for container_name in ("packages", "services", "modules"):
+            cdir = root / container_name
+            if cdir.is_dir():
+                for child in sorted(cdir.iterdir()):
+                    if child.is_dir() and not child.name.startswith(".") and child.name not in _SKIP_DIRS:
+                        if _count_code_files(child, limit=1) >= 1:
+                            discovered.append(
+                                ModuleNode(
+                                    id=f"mod-{container_name}-{child.name.lower()}",
+                                    name=child.name,
+                                    description=f"{container_name.rstrip('s').title()} `{child.name}`",
+                                    kind=ModuleKind.PACKAGE,
+                                    source_bindings=[f"{container_name}/{child.name}"],
+                                    domains=domains or ["software"],
+                                    discovery_evidence=[f"Code directory at {container_name}/{child.name}"],
+                                    confidence="high",
+                                    origin=origin,
+                                )
+                            )
+
+        if not discovered:
+            for child in sorted(root.iterdir()):
+                if not child.is_dir() or child.name.startswith(".") or child.name.lower() in _SKIP_DIRS:
+                    continue
+                if (child / "__init__.py").is_file() or (child / "package.json").is_file() or (child / "Cargo.toml").is_file() or list(child.glob("*.csproj")) or _count_code_files(child, limit=2) >= 2:
+                    discovered.append(
+                        ModuleNode(
+                            id=f"mod-top-{child.name.lower()}",
+                            name=child.name,
+                            description=f"Top-level module `{child.name}`",
+                            kind=ModuleKind.SUBSYSTEM,
+                            source_bindings=[child.name],
+                            domains=domains or ["software"],
+                            discovery_evidence=[f"Top-level source directory `{child.name}`"],
+                            confidence="medium",
+                            origin=origin,
+                        )
+                    )
 
         # Preserve user-locked / manual modules during rediscovery and surface conflicts
         conflicts: List[ArchitectureConflict] = []
@@ -916,3 +1016,168 @@ class WorkbenchService:
                     )
                 )
         return items
+
+    # ------------------------------------------------------------------
+    # PHASE 12: Operational Custom-Test & Scoped Modular Plan Execution
+    # ------------------------------------------------------------------
+
+    def execute_custom_test(
+        self,
+        project_id: str,
+        test_id: str,
+        *,
+        timeout_seconds: int = 60,
+    ) -> Dict[str, Any]:
+        """Execute a validated, approved custom test safely with shell=False and bounded timeout."""
+        root = self._get_project_root(project_id).resolve()
+        spec = self.get_custom_test(test_id)
+        if spec is None or spec.project_id != project_id:
+            raise ValueError(f"Custom test '{test_id}' not found for project '{project_id}'.")
+
+        compat = self.validate_custom_test(test_id)
+        if not compat.ready_for_approval:
+            return {
+                "test_id": test_id,
+                "name": spec.name,
+                "verdict": "BLOCKED",
+                "reason": f"Compatibility validation failed ({[s.value for s in compat.statuses]}): {'; '.join(compat.issues)}",
+                "compatibility_statuses": [s.value for s in compat.statuses],
+                "exit_code": None,
+                "duration_ms": 0.0,
+            }
+
+        approval = self.is_approval_valid(test_id)
+        if not approval.get("valid", False):
+            return {
+                "test_id": test_id,
+                "name": spec.name,
+                "verdict": "BLOCKED",
+                "reason": f"Approval required or invalidated: {approval.get('reason', 'unapproved')}",
+                "approval": approval,
+                "exit_code": None,
+                "duration_ms": 0.0,
+            }
+
+        if not spec.command_or_script or not spec.command_or_script.strip():
+            return {
+                "test_id": test_id,
+                "name": spec.name,
+                "verdict": "BLOCKED",
+                "reason": "Custom test has no executable command_or_script configured.",
+                "exit_code": None,
+                "duration_ms": 0.0,
+            }
+
+        cwd = root
+        working_dir = spec.inputs.get("working_dir") if isinstance(spec.inputs, dict) else None
+        if working_dir:
+            cand = (root / str(working_dir)).resolve()
+            if not str(cand).startswith(str(root)):
+                return {
+                    "test_id": test_id,
+                    "name": spec.name,
+                    "verdict": "BLOCKED",
+                    "reason": f"working_dir escapes project root: {working_dir}",
+                    "exit_code": None,
+                    "duration_ms": 0.0,
+                }
+            cwd = cand
+
+        argv = shlex.split(spec.command_or_script, posix=False)
+        argv = [a.strip('"').strip("'") for a in argv]
+        if argv and argv[0].lower() in ("python", "python3"):
+            argv[0] = sys.executable
+        elif argv and argv[0].lower() == "pytest":
+            argv = [sys.executable, "-m", "pytest", *argv[1:]]
+
+        t0 = time.perf_counter()
+        try:
+            proc = subprocess.run(
+                argv,
+                cwd=str(cwd),
+                capture_output=True,
+                text=True,
+                timeout=max(1, min(int(timeout_seconds), 300)),
+                shell=False,
+            )
+            dur_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            verdict = "VERIFIED_PASS" if proc.returncode == 0 else "VERIFIED_FAIL"
+            return {
+                "test_id": test_id,
+                "name": spec.name,
+                "module_ids": list(spec.module_ids),
+                "command_argv": argv,
+                "cwd": str(cwd),
+                "verdict": verdict,
+                "exit_code": proc.returncode,
+                "duration_ms": dur_ms,
+                "stdout": proc.stdout[-4000:],
+                "stderr": proc.stderr[-2000:],
+                "executed_at": _utc_now_iso(),
+            }
+        except subprocess.TimeoutExpired as exc:
+            dur_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return {
+                "test_id": test_id,
+                "name": spec.name,
+                "module_ids": list(spec.module_ids),
+                "command_argv": argv,
+                "cwd": str(cwd),
+                "verdict": "VERIFIED_FAIL",
+                "reason": f"Command timed out after {timeout_seconds}s",
+                "exit_code": None,
+                "duration_ms": dur_ms,
+                "stdout": (exc.stdout or "")[-2000:] if isinstance(exc.stdout, str) else "",
+                "stderr": (exc.stderr or "")[-1000:] if isinstance(exc.stderr, str) else "",
+                "executed_at": _utc_now_iso(),
+            }
+
+    def execute_scoped_plan(
+        self,
+        project_id: str,
+        scope_kind: ScopeKind,
+        *,
+        module_ids: Sequence[str] = (),
+        test_ids: Sequence[str] = (),
+        timeout_seconds: int = 60,
+    ) -> Dict[str, Any]:
+        """Resolve and execute a scoped modular or whole-product plan with honest untested-module accounting."""
+        plan = self.resolve_scoped_plan(
+            project_id,
+            scope_kind,
+            module_ids=module_ids,
+            test_ids=test_ids,
+        )
+        results: List[Dict[str, Any]] = []
+        passed = failed = blocked = 0
+        for tid in plan.selected_test_ids:
+            res = self.execute_custom_test(project_id, tid, timeout_seconds=timeout_seconds)
+            results.append(res)
+            if res["verdict"] == "VERIFIED_PASS":
+                passed += 1
+            elif res["verdict"] == "VERIFIED_FAIL":
+                failed += 1
+            else:
+                blocked += 1
+
+        if not results:
+            overall = "NOT_VERIFIED"
+        elif failed > 0:
+            overall = "VERIFIED_FAIL"
+        elif blocked > 0:
+            overall = "BLOCKED"
+        else:
+            overall = "VERIFIED_PASS"
+
+        return {
+            "project_id": project_id,
+            "scope_kind": plan.scope_kind.value,
+            "plan_hash": plan.plan_hash,
+            "selected_module_ids": list(plan.selected_module_ids),
+            "untested_module_ids": list(plan.untested_module_ids),
+            "module_pass_implies_whole_product_pass": plan.module_pass_implies_whole_product_pass,
+            "overall_verdict": overall,
+            "summary": {"total": len(results), "passed": passed, "failed": failed, "blocked": blocked},
+            "test_results": results,
+            "executed_at": _utc_now_iso(),
+        }
