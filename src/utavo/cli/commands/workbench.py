@@ -104,6 +104,12 @@ def test_create(
     _echo_json(created)
 
 
+@workbench_app.command("test-list")
+def test_list(ctx: typer.Context, project_id: str = typer.Argument(...)) -> None:
+    specs = _svc(ctx).list_custom_tests(project_id)
+    _echo_json([s.model_dump(mode="json") for s in specs])
+
+
 @workbench_app.command("test-validate")
 def test_validate(ctx: typer.Context, test_id: str = typer.Argument(...)) -> None:
     rep = _svc(ctx).validate_custom_test(test_id)
@@ -127,7 +133,7 @@ def scope_plan(
     scope: str = typer.Option("whole_product", "--scope"),
     module_id: List[str] = typer.Option([], "--module"),
 ) -> None:
-    prop = _svc(ctx).resolve_scoped_plan(project_id, ScopeKind(scope), module_ids=list(module_id))
+    prop = _svc(ctx).resolve_scoped_plan(project_id, scope, module_ids=list(module_id))
     _echo_json(prop)
 
 
@@ -158,8 +164,14 @@ def test_run(
     project_id: str = typer.Argument(...),
     test_id: str = typer.Argument(...),
     timeout: int = typer.Option(60, "--timeout"),
+    explicit_authorization: bool = typer.Option(False, "--explicit-authorization"),
 ) -> None:
-    res = _svc(ctx).execute_custom_test(project_id, test_id, timeout_seconds=timeout)
+    res = _svc(ctx).execute_custom_test(
+        project_id,
+        test_id,
+        timeout_seconds=timeout,
+        explicit_authorization=explicit_authorization,
+    )
     _echo_json(res)
 
 
@@ -171,12 +183,37 @@ def plan_run(
     module_id: List[str] = typer.Option([], "--module"),
     test_id: List[str] = typer.Option([], "--test"),
     timeout: int = typer.Option(60, "--timeout"),
+    approved_plan_hash: Optional[str] = typer.Option(None, "--approved-plan-hash"),
 ) -> None:
     res = _svc(ctx).execute_scoped_plan(
         project_id,
-        ScopeKind(scope),
+        scope,
         module_ids=list(module_id),
         test_ids=list(test_id),
         timeout_seconds=timeout,
+        approved_plan_hash=approved_plan_hash,
     )
     _echo_json(res)
+
+
+@workbench_app.command("run-get")
+def run_get(ctx: typer.Context, run_id: str = typer.Argument(...)) -> None:
+    _echo_json(_svc(ctx).get_workbench_run(run_id))
+
+
+@workbench_app.command("run-list")
+def run_list(
+    ctx: typer.Context,
+    project_id: str = typer.Argument(...),
+    limit: int = typer.Option(50, "--limit"),
+) -> None:
+    _echo_json(_svc(ctx).list_workbench_runs(project_id, limit=limit))
+
+
+@workbench_app.command("run-compare")
+def run_compare(
+    ctx: typer.Context,
+    run_id_a: str = typer.Argument(...),
+    run_id_b: str = typer.Argument(...),
+) -> None:
+    _echo_json(_svc(ctx).compare_workbench_runs(run_id_a, run_id_b))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -16,8 +17,24 @@ from ..discovery.engine import DiscoveryEngine
 from ..discovery.onboarding import inspect_project_for_onboarding
 from ..persistence.database import Database
 from ..persistence.repositories.project_repository import ProjectRepository
+import hashlib
+import shutil
+from uuid import uuid4
+from ..execution.process_control import (
+    run_bounded_command,
+    validate_command_arguments,
+    validate_execution_scope,
+)
+from ..execution.safety_authority import (
+    SafetyDecision,
+    TargetClass,
+    evaluate_execution_authority,
+)
+from ..execution.ulvo_agent_client import resolve_authoritative_vault_root
+from ..models.policy import ExecutionPolicy
 from .models import (
     ApprovalState,
+    normalize_scope_kind,
     ArchitectureConflict,
     AutomationDecisionRecord,
     AutomationPermissions,
@@ -226,6 +243,8 @@ class WorkbenchService:
             "logs", "evidence", "configs", "config", "assets", "outputs", "benchmarks",
             "packaging", "installer", "resources", "templates", "scratch", "storage_vault",
             "user_data", "tools", "vendor", "third_party", "vault", "out", ".next",
+            "fixtures", "examples", "samples", "migrations", "stubs", "typings",
+            "generated", "worktrees", "backups",
         }
 
         def _count_code_files(directory: Path, limit: int = 4) -> int:
@@ -248,8 +267,8 @@ class WorkbenchService:
                 if not pkg.is_dir() or pkg.name.startswith(".") or pkg.name.endswith(".egg-info") or pkg.name in _SKIP_DIRS:
                     continue
                 if (pkg / "__init__.py").is_file():
-                    sub_pkgs = [c for c in sorted(pkg.iterdir()) if c.is_dir() and (c / "__init__.py").is_file()]
-                    if sub_pkgs:
+                    sub_pkgs = [c for c in sorted(pkg.iterdir()) if c.is_dir() and (c / "__init__.py").is_file() and c.name not in _SKIP_DIRS]
+                    if sub_pkgs and len(sub_pkgs) <= 14:
                         for sub in sub_pkgs:
                             discovered.append(
                                 ModuleNode(
@@ -261,6 +280,52 @@ class WorkbenchService:
                                     domains=domains or ["software"],
                                     discovery_evidence=[f"Python package __init__.py at src/{pkg.name}/{sub.name}"],
                                     confidence="high",
+                                    origin=origin,
+                                )
+                            )
+                    elif sub_pkgs:
+                        # Large Python package (>14 subpackages): build hierarchical map separating major subsystems from leaf helpers
+                        parent_id = f"mod-py-{pkg.name}"
+                        major_subs = []
+                        leaf_subs = []
+                        for sub in sub_pkgs:
+                            has_nested = any(c.is_dir() and (c / "__init__.py").is_file() for c in sub.iterdir())
+                            py_count = sum(1 for _ in sub.rglob("*.py"))
+                            if has_nested or py_count >= 10:
+                                major_subs.append((sub, py_count, has_nested))
+                            else:
+                                leaf_subs.append((sub, py_count))
+                        for sub, py_count, has_nested in major_subs:
+                            ev = [f"Major Python subsystem at src/{pkg.name}/{sub.name} ({py_count} .py files)"]
+                            if has_nested:
+                                ev.append("Contains nested subpackages")
+                            discovered.append(
+                                ModuleNode(
+                                    id=f"mod-py-{pkg.name}-{sub.name}",
+                                    name=f"{pkg.name}.{sub.name}",
+                                    description=f"Python subsystem `{pkg.name}.{sub.name}`",
+                                    kind=ModuleKind.SUBSYSTEM,
+                                    parent_module_id=parent_id,
+                                    source_bindings=[f"src/{pkg.name}/{sub.name}"],
+                                    domains=domains or ["software"],
+                                    discovery_evidence=ev,
+                                    confidence="high",
+                                    origin=origin,
+                                )
+                            )
+                        if leaf_subs:
+                            discovered.append(
+                                ModuleNode(
+                                    id=f"mod-py-{pkg.name}-internal-components",
+                                    name=f"{pkg.name}.internal_components",
+                                    description=f"Grouped leaf implementation packages ({len(leaf_subs)} small packages under src/{pkg.name})",
+                                    kind=ModuleKind.CROSS_CUTTING,
+                                    parent_module_id=parent_id,
+                                    source_bindings=[f"src/{pkg.name}/{s.name}" for s, _ in leaf_subs],
+                                    domains=domains or ["software"],
+                                    discovery_evidence=[f"Grouped {len(leaf_subs)} leaf Python packages (<10 files, no nested subpackages) to prevent over-fragmentation"],
+                                    confidence="medium",
+                                    uncertainty="Leaf packages grouped hierarchically; split or promote manually if distinct qualification boundaries are needed.",
                                     origin=origin,
                                 )
                             )
@@ -685,11 +750,28 @@ class WorkbenchService:
             evidence_distinction=evidence_distinction,
         )
 
+    def _compute_source_identity(self, root: Path) -> str:
+        git_head = root / ".git" / "HEAD"
+        if git_head.is_file():
+            try:
+                head_txt = git_head.read_text(encoding="utf-8", errors="ignore").strip()
+                if head_txt.startswith("ref: "):
+                    ref_path = root / ".git" / head_txt[5:].strip()
+                    if ref_path.is_file():
+                        return f"git:{ref_path.read_text(encoding='utf-8', errors='ignore').strip()[:16]}"
+                elif head_txt:
+                    return f"git:{head_txt[:16]}"
+            except OSError:
+                pass
+        return f"root:{stable_hash(str(root.resolve()))[:16]}"
+
     def _compute_approval_binding(self, spec: CustomTestSpec, project_id: str) -> str:
         root = self._get_project_root(project_id)
         arch = self.get_latest_architecture(project_id)
         policy = self.get_automation_policy(project_id)
         return stable_hash({
+            "project_id": project_id,
+            "source_identity": self._compute_source_identity(root),
             "spec_hash": spec.compute_spec_hash(),
             "target_root": str(root.resolve()),
             "architecture_hash": arch.architecture_hash if arch else "none",
@@ -726,12 +808,13 @@ class WorkbenchService:
     def resolve_scoped_plan(
         self,
         project_id: str,
-        scope_kind: ScopeKind,
+        scope_kind: ScopeKind | str,
         *,
         module_ids: Sequence[str] = (),
         requirement_ids: Sequence[str] = (),
         test_ids: Sequence[str] = (),
     ) -> ScopedPlanProposal:
+        scope_kind = normalize_scope_kind(scope_kind)
         arch = self.get_latest_architecture(project_id)
         all_mods = {m.id: m for m in (arch.modules if arch else [])}
 
@@ -783,7 +866,7 @@ class WorkbenchService:
             selected_test_ids=matched_tests,
             module_pass_implies_whole_product_pass=(scope_kind == ScopeKind.WHOLE_PRODUCT and not untested),
         )
-        prop.plan_hash = stable_hash(prop.model_dump(mode="json", exclude={"plan_hash", "created_at"}))
+        prop.plan_hash = stable_hash(prop.model_dump(mode="json", exclude={"plan_id", "plan_hash", "created_at"}))
         return prop
 
     # ------------------------------------------------------------------
@@ -1021,163 +1104,687 @@ class WorkbenchService:
     # PHASE 12: Operational Custom-Test & Scoped Modular Plan Execution
     # ------------------------------------------------------------------
 
+    def _persist_workbench_run(self, record: Dict[str, Any]) -> None:
+        with self.db.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO workbench_runs (
+                    run_id, run_kind, project_id, source_identity, architecture_revision_id,
+                    test_id, approval_binding_hash, plan_hash, scope_kind, runtime_identity,
+                    verdict, cleanup_outcome, duration_ms, payload, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["run_id"],
+                    record["run_kind"],
+                    record["project_id"],
+                    record.get("source_identity"),
+                    record.get("architecture_revision_id"),
+                    record.get("test_id"),
+                    record.get("approval_binding_hash"),
+                    record.get("plan_hash"),
+                    record.get("scope_kind"),
+                    record.get("runtime_identity"),
+                    record["verdict"],
+                    record.get("cleanup_outcome"),
+                    float(record.get("duration_ms", 0.0)),
+                    json.dumps(record, default=str),
+                    record.get("executed_at") or _utc_now_iso(),
+                ),
+            )
+
+    def get_workbench_run(self, run_id: str) -> Optional[Dict[str, Any]]:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT payload FROM workbench_runs WHERE run_id = ?", (run_id,)).fetchone()
+            return json.loads(row["payload"]) if row else None
+
+    def list_workbench_runs(self, project_id: str, *, limit: int = 50) -> List[Dict[str, Any]]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT payload FROM workbench_runs WHERE project_id = ? ORDER BY created_at DESC LIMIT ?",
+                (project_id, max(1, min(int(limit), 200))),
+            ).fetchall()
+            return [json.loads(r["payload"]) for r in rows]
+
+    def compare_workbench_runs(self, run_id_a: str, run_id_b: str) -> Dict[str, Any]:
+        a = self.get_workbench_run(run_id_a)
+        b = self.get_workbench_run(run_id_b)
+        if a is None or b is None:
+            raise ValueError(f"Cannot compare runs: missing run(s) ({run_id_a}, {run_id_b})")
+        return {
+            "run_id_a": run_id_a,
+            "run_id_b": run_id_b,
+            "project_id": a.get("project_id"),
+            "verdict_a": a.get("verdict") or a.get("overall_verdict"),
+            "verdict_b": b.get("verdict") or b.get("overall_verdict"),
+            "verdict_changed": (a.get("verdict") or a.get("overall_verdict")) != (b.get("verdict") or b.get("overall_verdict")),
+            "duration_ms_a": a.get("duration_ms"),
+            "duration_ms_b": b.get("duration_ms"),
+            "source_identity_a": a.get("source_identity"),
+            "source_identity_b": b.get("source_identity"),
+            "plan_hash_a": a.get("plan_hash"),
+            "plan_hash_b": b.get("plan_hash"),
+        }
+
+    def _resolve_ulvo_binary(self) -> Optional[Path]:
+        for env_key in ("UTAVO_CANDIDATE_ULVO", "UTAVO_REAL_ULVO"):
+            v = os.environ.get(env_key)
+            if v and Path(v).is_file():
+                return Path(v)
+        found = shutil.which("ulvo")
+        return Path(found) if found else None
+
+    def _evaluate_custom_test_observations(
+        self,
+        spec: CustomTestSpec,
+        *,
+        stdout: str,
+        stderr: str,
+        exit_code: Optional[int],
+        root: Path,
+    ) -> Dict[str, Any]:
+        """Independent evaluator: never trusts exit_code==0 or self-reported passing JSON alone."""
+        obs = spec.expected_observations if isinstance(spec.expected_observations, dict) else {}
+        assertions: List[Dict[str, Any]] = []
+
+        negative_control = bool(obs.get("negative_control", False))
+        if "expected_exit_code" in obs:
+            exp_ec = obs["expected_exit_code"]
+            ok = (exit_code in exp_ec) if isinstance(exp_ec, list) else (exit_code == int(exp_ec))
+            assertions.append({"name": "expected_exit_code", "passed": ok, "expected": exp_ec, "actual": exit_code})
+        elif negative_control:
+            ok = exit_code is not None and exit_code != 0
+            assertions.append({"name": "negative_control_nonzero_exit", "passed": ok, "expected": "!= 0", "actual": exit_code})
+        else:
+            ok = exit_code == 0
+            assertions.append({"name": "default_exit_code_zero", "passed": ok, "expected": 0, "actual": exit_code})
+
+        for key, stream, negate in (
+            ("stdout_contains", stdout, False),
+            ("stdout_not_contains", stdout, True),
+            ("stderr_contains", stderr, False),
+            ("stderr_not_contains", stderr, True),
+        ):
+            val = obs.get(key)
+            if val is None:
+                continue
+            needles = [val] if isinstance(val, str) else list(val)
+            for needle in needles:
+                present = str(needle) in stream
+                ok = (not present) if negate else present
+                assertions.append({"name": key, "passed": ok, "expected": needle, "actual_matched": present})
+
+        if obs.get("stdout_regex"):
+            pat = str(obs["stdout_regex"])
+            matched = bool(re.search(pat, stdout, re.MULTILINE))
+            assertions.append({"name": "stdout_regex", "passed": matched, "expected": pat, "actual_matched": matched})
+
+        json_assertions = obs.get("json_assertions")
+        parsed_json: Any = None
+        json_parse_err: Optional[str] = None
+        if json_assertions or obs.get("numeric_assertions"):
+            try:
+                parsed_json = json.loads(stdout.strip())
+            except Exception as exc:
+                json_parse_err = str(exc)
+
+        def _get_json_path(obj: Any, dotted: str) -> Tuple[bool, Any]:
+            cur = obj
+            for part in dotted.split("."):
+                if isinstance(cur, dict) and part in cur:
+                    cur = cur[part]
+                else:
+                    return False, None
+            return True, cur
+
+        if isinstance(json_assertions, dict):
+            if json_parse_err is not None:
+                assertions.append({"name": "json_parse", "passed": False, "expected": "valid JSON", "actual": json_parse_err})
+            else:
+                for dotted, expected_val in json_assertions.items():
+                    found, actual_val = _get_json_path(parsed_json, dotted)
+                    assertions.append({
+                        "name": f"json:{dotted}",
+                        "passed": found and actual_val == expected_val,
+                        "expected": expected_val,
+                        "actual": actual_val if found else "<missing>",
+                    })
+
+        numeric_assertions = obs.get("numeric_assertions")
+        if isinstance(numeric_assertions, list):
+            for idx_n, na in enumerate(numeric_assertions):
+                if not isinstance(na, dict):
+                    continue
+                path_key = na.get("path")
+                actual_num: Optional[float] = None
+                if path_key and json_parse_err is None:
+                    found, raw_v = _get_json_path(parsed_json, str(path_key))
+                    if found and isinstance(raw_v, (int, float)) and not isinstance(raw_v, bool):
+                        actual_num = float(raw_v)
+                elif na.get("regex"):
+                    m = re.search(str(na["regex"]), stdout)
+                    if m:
+                        try:
+                            actual_num = float(m.group(1))
+                        except Exception:
+                            actual_num = None
+                ok = actual_num is not None
+                if ok and "expected" in na:
+                    exp_v = float(na["expected"])
+                    abs_tol = float(na.get("abs_tol", 1e-6))
+                    rel_tol = float(na.get("rel_tol", 0.0))
+                    tol = max(abs_tol, abs(exp_v) * rel_tol)
+                    ok = abs(actual_num - exp_v) <= tol
+                if ok and "min" in na:
+                    ok = actual_num >= float(na["min"])
+                if ok and "max" in na:
+                    ok = actual_num <= float(na["max"])
+                assertions.append({
+                    "name": f"numeric:{path_key or na.get('regex') or idx_n}",
+                    "passed": ok,
+                    "expected": {k: v for k, v in na.items() if k in ("expected", "abs_tol", "rel_tol", "min", "max")},
+                    "actual": actual_num,
+                })
+
+        req_artifacts = obs.get("required_artifacts")
+        if isinstance(req_artifacts, list):
+            resolved_root = root.resolve()
+            for item in req_artifacts:
+                art = {"path": item} if isinstance(item, str) else dict(item)
+                rel_p = str(art.get("path", ""))
+                cand = (resolved_root / rel_p).resolve()
+                if not cand.is_relative_to(resolved_root):
+                    assertions.append({"name": f"artifact:{rel_p}", "passed": False, "expected": "contained_in_root", "actual": "path_escape"})
+                    continue
+                if not cand.exists() or not cand.is_file():
+                    assertions.append({"name": f"artifact:{rel_p}", "passed": False, "expected": "file_exists", "actual": "missing"})
+                    continue
+                ok = True
+                detail: Dict[str, Any] = {"bytes": cand.stat().st_size}
+                if "min_bytes" in art and cand.stat().st_size < int(art["min_bytes"]):
+                    ok = False
+                if "sha256" in art:
+                    actual_sha = hashlib.sha256(cand.read_bytes()).hexdigest()
+                    detail["sha256"] = actual_sha
+                    if actual_sha.lower() != str(art["sha256"]).lower():
+                        ok = False
+                if "contains" in art:
+                    body = cand.read_text(encoding="utf-8", errors="replace")
+                    if str(art["contains"]) not in body:
+                        ok = False
+                assertions.append({"name": f"artifact:{rel_p}", "passed": ok, "expected": art, "actual": detail})
+
+        all_passed = all(a["passed"] for a in assertions) if assertions else (exit_code == 0)
+        return {
+            "execution_succeeded": exit_code is not None,
+            "requirements_satisfied": all_passed,
+            "assertions": assertions,
+            "passed_assertions": sum(1 for a in assertions if a["passed"]),
+            "failed_assertions": sum(1 for a in assertions if not a["passed"]),
+        }
+
     def execute_custom_test(
         self,
         project_id: str,
         test_id: str,
         *,
         timeout_seconds: int = 60,
+        automatic: bool = False,
+        explicit_authorization: bool = False,
     ) -> Dict[str, Any]:
-        """Execute a validated, approved custom test safely with shell=False and bounded timeout."""
+        """Execute a validated, approved custom test via authoritative ULVO / bounded process control + independent evaluation."""
+        run_id = f"wbrun-{uuid4().hex[:12]}"
         root = self._get_project_root(project_id).resolve()
+        source_identity = self._compute_source_identity(root)
+        arch = self.get_latest_architecture(project_id)
         spec = self.get_custom_test(test_id)
         if spec is None or spec.project_id != project_id:
             raise ValueError(f"Custom test '{test_id}' not found for project '{project_id}'.")
 
+        def _finalize(payload: Dict[str, Any]) -> Dict[str, Any]:
+            payload.setdefault("run_id", run_id)
+            payload.setdefault("run_kind", "custom_test")
+            payload.setdefault("project_id", project_id)
+            payload.setdefault("test_id", test_id)
+            payload.setdefault("name", spec.name)
+            payload.setdefault("module_ids", list(spec.module_ids))
+            payload.setdefault("source_identity", source_identity)
+            payload.setdefault("architecture_revision_id", arch.id if arch else None)
+            payload.setdefault("approval_binding_hash", spec.approval_binding_hash)
+            payload.setdefault("executed_at", _utc_now_iso())
+            self._persist_workbench_run(payload)
+            return payload
+
+        if automatic:
+            decision = self.evaluate_automation_action(
+                project_id,
+                "auto_execute_approved",
+                scope_kind=ScopeKind.SELECTED_TESTS,
+            )
+            if not decision.allowed:
+                return _finalize({
+                    "verdict": "BLOCKED",
+                    "failure_classification": "policy_blocked",
+                    "reason": f"AutomationPolicy denied automatic execution: {decision.reason}",
+                    "exit_code": None,
+                    "duration_ms": 0.0,
+                    "cleanup_outcome": "not_started",
+                })
+
         compat = self.validate_custom_test(test_id)
         if not compat.ready_for_approval:
-            return {
-                "test_id": test_id,
-                "name": spec.name,
+            return _finalize({
                 "verdict": "BLOCKED",
+                "failure_classification": "compatibility_blocked",
                 "reason": f"Compatibility validation failed ({[s.value for s in compat.statuses]}): {'; '.join(compat.issues)}",
                 "compatibility_statuses": [s.value for s in compat.statuses],
                 "exit_code": None,
                 "duration_ms": 0.0,
-            }
+                "cleanup_outcome": "not_started",
+            })
 
         approval = self.is_approval_valid(test_id)
         if not approval.get("valid", False):
-            return {
-                "test_id": test_id,
-                "name": spec.name,
+            return _finalize({
                 "verdict": "BLOCKED",
+                "failure_classification": "approval_required",
                 "reason": f"Approval required or invalidated: {approval.get('reason', 'unapproved')}",
                 "approval": approval,
                 "exit_code": None,
                 "duration_ms": 0.0,
-            }
+                "cleanup_outcome": "not_started",
+            })
 
-        if not spec.command_or_script or not spec.command_or_script.strip():
-            return {
-                "test_id": test_id,
-                "name": spec.name,
+        if spec.test_type == CustomTestType.EXECUTABLE_SCRIPT and not explicit_authorization:
+            return _finalize({
                 "verdict": "BLOCKED",
-                "reason": "Custom test has no executable command_or_script configured.",
+                "failure_classification": "untrusted_containment_required",
+                "reason": "Untrusted executable_script tests are blocked without OS/container isolation or explicit operator authorization; ULVO process supervision is not an OS security sandbox.",
                 "exit_code": None,
                 "duration_ms": 0.0,
-            }
+                "cleanup_outcome": "not_started",
+            })
+
+        raw_argv: List[str] = []
+        if spec.command_argv:
+            raw_argv = [str(a) for a in spec.command_argv]
+        elif isinstance(spec.inputs, dict) and isinstance(spec.inputs.get("argv"), list) and spec.inputs["argv"]:
+            raw_argv = [str(a) for a in spec.inputs["argv"]]
+        elif spec.command_or_script and spec.command_or_script.strip():
+            raw_argv = [a.strip('"').strip("'") for a in shlex.split(spec.command_or_script, posix=False)]
+
+        if not raw_argv:
+            return _finalize({
+                "verdict": "BLOCKED",
+                "failure_classification": "missing_command",
+                "reason": "Custom test has no executable command_argv or command_or_script configured.",
+                "exit_code": None,
+                "duration_ms": 0.0,
+                "cleanup_outcome": "not_started",
+            })
+
+        try:
+            validate_command_arguments(raw_argv)
+        except ValueError as exc:
+            return _finalize({
+                "verdict": "BLOCKED",
+                "failure_classification": "invalid_command_arguments",
+                "reason": str(exc),
+                "exit_code": None,
+                "duration_ms": 0.0,
+                "cleanup_outcome": "not_started",
+            })
 
         cwd = root
         working_dir = spec.inputs.get("working_dir") if isinstance(spec.inputs, dict) else None
         if working_dir:
-            cand = (root / str(working_dir)).resolve()
-            if not str(cand).startswith(str(root)):
-                return {
-                    "test_id": test_id,
-                    "name": spec.name,
+            try:
+                cwd = validate_execution_scope(root / str(working_dir), str(root))
+            except ValueError as exc:
+                return _finalize({
                     "verdict": "BLOCKED",
-                    "reason": f"working_dir escapes project root: {working_dir}",
+                    "failure_classification": "path_escape_blocked",
+                    "reason": f"working_dir escapes project root or violates reparse safety: {exc}",
                     "exit_code": None,
                     "duration_ms": 0.0,
-                }
-            cwd = cand
+                    "cleanup_outcome": "not_started",
+                })
 
-        argv = shlex.split(spec.command_or_script, posix=False)
-        argv = [a.strip('"').strip("'") for a in argv]
-        if argv and argv[0].lower() in ("python", "python3"):
-            argv[0] = sys.executable
-        elif argv and argv[0].lower() == "pytest":
-            argv = [sys.executable, "-m", "pytest", *argv[1:]]
+        exe_head = raw_argv[0].lower()
+        needs_managed_runtime = exe_head in ("python", "python3", "pytest", "uv", "node", "npm", "cargo") or bool(spec.runtime_requirements)
+        ulvo_bin = self._resolve_ulvo_binary()
+        exec_argv = list(raw_argv)
+        transport = "bounded_readonly_direct"
+        runtime_identity = f"direct:{raw_argv[0]}"
+        exec_env = os.environ.copy()
 
-        t0 = time.perf_counter()
+        if needs_managed_runtime:
+            if ulvo_bin is None:
+                return _finalize({
+                    "verdict": "ERROR",
+                    "failure_classification": "infrastructure_ulvo_unavailable",
+                    "reason": f"Target command '{raw_argv[0]}' requires ULVO managed runtime execution, but ULVO CLI is unavailable (refusing to substitute UTAVO sys.executable).",
+                    "exit_code": None,
+                    "duration_ms": 0.0,
+                    "cleanup_outcome": "not_started",
+                })
+            try:
+                auth_vault = resolve_authoritative_vault_root()
+                if auth_vault is not None:
+                    exec_env["ULVO_VAULT_ROOT"] = str(auth_vault)
+            except ValueError as exc:
+                return _finalize({
+                    "verdict": "ERROR",
+                    "failure_classification": "infrastructure_vault_conflict",
+                    "reason": str(exc),
+                    "exit_code": None,
+                    "duration_ms": 0.0,
+                    "cleanup_outcome": "not_started",
+                })
+            has_ulvo_manifest = (root / ".ulvo" / "manifest.toml").is_file()
+            if has_ulvo_manifest:
+                exec_argv = [str(ulvo_bin), "run", str(root), "--", *raw_argv]
+                transport = "ulvo_cli_run"
+            else:
+                exec_argv = [str(ulvo_bin), "exec", "--", *raw_argv]
+                transport = "ulvo_cli_exec"
+            runtime_identity = f"ulvo:{ulvo_bin.name}:{raw_argv[0]}"
+
+        bounded_timeout = max(1, min(int(timeout_seconds), int(spec.execution_policy.timeout_seconds or 300), 300))
+        eff_policy = ExecutionPolicy(
+            timeout_seconds=float(bounded_timeout),
+            max_stdout_bytes=min(int(spec.execution_policy.max_stdout_bytes or 262144), 524288),
+            max_stderr_bytes=min(int(spec.execution_policy.max_stderr_bytes or 262144), 524288),
+            allow_network_loopback_only=spec.execution_policy.allow_network_loopback_only,
+            allowed_working_dir=str(root),
+            enforce_process_tree_cleanup=True,
+        )
+        safety_eval = evaluate_execution_authority(
+            target_class=TargetClass.SOURCE_REPO,
+            target_identifier=str(cwd),
+            requested_action="execute" if explicit_authorization or needs_managed_runtime else "read_only",
+            requested_args=exec_argv[1:],
+            explicit_authorization=True,
+        )
+        if safety_eval.decision not in {SafetyDecision.ALLOW, SafetyDecision.ALLOW_READ_ONLY}:
+            return _finalize({
+                "verdict": "BLOCKED",
+                "failure_classification": "safety_authority_blocked",
+                "reason": f"SafetyAuthority blocked execution ({safety_eval.decision.value}): {safety_eval.reason}",
+                "exit_code": None,
+                "duration_ms": 0.0,
+                "cleanup_outcome": "not_started",
+            })
+
         try:
-            proc = subprocess.run(
-                argv,
-                cwd=str(cwd),
-                capture_output=True,
-                text=True,
-                timeout=max(1, min(int(timeout_seconds), 300)),
-                shell=False,
+            proc_res = run_bounded_command(
+                exec_argv,
+                cwd=cwd,
+                policy=eff_policy,
+                env=exec_env,
+                safety_evaluation=safety_eval,
             )
-            dur_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-            verdict = "VERIFIED_PASS" if proc.returncode == 0 else "VERIFIED_FAIL"
-            return {
-                "test_id": test_id,
-                "name": spec.name,
-                "module_ids": list(spec.module_ids),
-                "command_argv": argv,
+        except PermissionError as exc:
+            return _finalize({
+                "verdict": "BLOCKED",
+                "failure_classification": "safety_authority_blocked",
+                "reason": str(exc),
+                "exit_code": None,
+                "duration_ms": 0.0,
+                "cleanup_outcome": "not_started",
+            })
+        except FileNotFoundError as exc:
+            return _finalize({
+                "verdict": "ERROR",
+                "failure_classification": "infrastructure_missing_executable",
+                "reason": f"Executable not found: {exc}",
+                "command_argv": exec_argv,
+                "runtime_identity": runtime_identity,
+                "exit_code": None,
+                "duration_ms": 0.0,
+                "cleanup_outcome": "not_started",
+            })
+
+        dur_ms = round(float(proc_res.duration_ms), 2)
+        cleanup_outcome = proc_res.process_tree_cleanup_mechanism if proc_res.timed_out else "clean_exit"
+        if proc_res.timed_out:
+            return _finalize({
+                "command_argv": exec_argv,
                 "cwd": str(cwd),
-                "verdict": verdict,
-                "exit_code": proc.returncode,
-                "duration_ms": dur_ms,
-                "stdout": proc.stdout[-4000:],
-                "stderr": proc.stderr[-2000:],
-                "executed_at": _utc_now_iso(),
-            }
-        except subprocess.TimeoutExpired as exc:
-            dur_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-            return {
-                "test_id": test_id,
-                "name": spec.name,
-                "module_ids": list(spec.module_ids),
-                "command_argv": argv,
-                "cwd": str(cwd),
-                "verdict": "VERIFIED_FAIL",
-                "reason": f"Command timed out after {timeout_seconds}s",
+                "transport": transport,
+                "runtime_identity": runtime_identity,
+                "verdict": "TIMEOUT",
+                "failure_classification": "execution_timeout",
+                "reason": f"Command timed out after {bounded_timeout}s (terminated cleanly via process-tree cleanup; not automatically classified as a target logic defect).",
                 "exit_code": None,
                 "duration_ms": dur_ms,
-                "stdout": (exc.stdout or "")[-2000:] if isinstance(exc.stdout, str) else "",
-                "stderr": (exc.stderr or "")[-1000:] if isinstance(exc.stderr, str) else "",
-                "executed_at": _utc_now_iso(),
-            }
+                "stdout": proc_res.stdout[-4000:],
+                "stderr": proc_res.stderr[-2000:],
+                "truncated_stdout": proc_res.stdout_truncated,
+                "truncated_stderr": proc_res.stderr_truncated,
+                "cleanup_outcome": cleanup_outcome,
+            })
+
+        eval_report = self._evaluate_custom_test_observations(
+            spec,
+            stdout=proc_res.stdout,
+            stderr=proc_res.stderr,
+            exit_code=proc_res.exit_code,
+            root=root,
+        )
+        verdict = "VERIFIED_PASS" if eval_report["requirements_satisfied"] else "VERIFIED_FAIL"
+        failure_cls = "none" if verdict == "VERIFIED_PASS" else "target_assertion_failed"
+        return _finalize({
+            "command_argv": exec_argv,
+            "cwd": str(cwd),
+            "transport": transport,
+            "runtime_identity": runtime_identity,
+            "verdict": verdict,
+            "failure_classification": failure_cls,
+            "exit_code": proc_res.exit_code,
+            "duration_ms": dur_ms,
+            "stdout": proc_res.stdout[-4000:],
+            "stderr": proc_res.stderr[-2000:],
+            "truncated_stdout": proc_res.stdout_truncated,
+            "truncated_stderr": proc_res.stderr_truncated,
+            "evaluation": eval_report,
+            "cleanup_outcome": cleanup_outcome,
+            "receipt": {
+                "transport": transport,
+                "runtime_identity": runtime_identity,
+                "safety_decision": safety_eval.decision.value,
+                "cwd": str(cwd),
+                "exit_code": proc_res.exit_code,
+                "duration_ms": dur_ms,
+            },
+        })
 
     def execute_scoped_plan(
         self,
         project_id: str,
-        scope_kind: ScopeKind,
+        scope_kind: ScopeKind | str,
         *,
         module_ids: Sequence[str] = (),
         test_ids: Sequence[str] = (),
         timeout_seconds: int = 60,
+        approved_plan_hash: Optional[str] = None,
+        automatic: bool = False,
+        explicit_authorization: bool = False,
     ) -> Dict[str, Any]:
-        """Resolve and execute a scoped modular or whole-product plan with honest untested-module accounting."""
+        """Resolve and execute a scoped plan with honest coverage accounting and durable SQLite persistence."""
+        run_id = f"wbplan-{uuid4().hex[:12]}"
+        canonical_scope = normalize_scope_kind(scope_kind)
+        root = self._get_project_root(project_id).resolve()
+        source_identity = self._compute_source_identity(root)
+        arch = self.get_latest_architecture(project_id)
         plan = self.resolve_scoped_plan(
             project_id,
-            scope_kind,
+            canonical_scope,
             module_ids=module_ids,
             test_ids=test_ids,
         )
+
+        if approved_plan_hash and plan.plan_hash != approved_plan_hash:
+            blocked_rec = {
+                "run_id": run_id,
+                "run_kind": "scoped_plan",
+                "project_id": project_id,
+                "source_identity": source_identity,
+                "architecture_revision_id": plan.architecture_revision_id,
+                "scope_kind": canonical_scope.value,
+                "plan_hash": plan.plan_hash,
+                "approved_plan_hash": approved_plan_hash,
+                "verdict": "BLOCKED",
+                "overall_verdict": "BLOCKED",
+                "whole_product_qualified": False,
+                "reason": f"Resolved plan hash '{plan.plan_hash}' does not match approved_plan_hash '{approved_plan_hash}'.",
+                "selected_module_ids": list(plan.selected_module_ids),
+                "untested_module_ids": list(plan.selected_module_ids),
+                "duration_ms": 0.0,
+                "cleanup_outcome": "not_started",
+                "executed_at": _utc_now_iso(),
+            }
+            self._persist_workbench_run(blocked_rec)
+            return blocked_rec
+
+        if automatic:
+            decision = self.evaluate_automation_action(
+                project_id,
+                "auto_execute_approved",
+                scope_kind=canonical_scope,
+            )
+            if not decision.allowed:
+                blocked_rec = {
+                    "run_id": run_id,
+                    "run_kind": "scoped_plan",
+                    "project_id": project_id,
+                    "source_identity": source_identity,
+                    "architecture_revision_id": plan.architecture_revision_id,
+                    "scope_kind": canonical_scope.value,
+                    "plan_hash": plan.plan_hash,
+                    "verdict": "BLOCKED",
+                    "overall_verdict": "BLOCKED",
+                    "whole_product_qualified": False,
+                    "reason": f"AutomationPolicy denied automatic scoped execution: {decision.reason}",
+                    "selected_module_ids": list(plan.selected_module_ids),
+                    "untested_module_ids": list(plan.selected_module_ids),
+                    "duration_ms": 0.0,
+                    "cleanup_outcome": "not_started",
+                    "executed_at": _utc_now_iso(),
+                }
+                self._persist_workbench_run(blocked_rec)
+                return blocked_rec
+
+        t0 = time.perf_counter()
         results: List[Dict[str, Any]] = []
-        passed = failed = blocked = 0
+        passed = failed = blocked = errors = timeouts = 0
+        exercised_mods: set[str] = set()
+        passed_mods: set[str] = set()
+        failed_mods: set[str] = set()
+        blocked_mods: set[str] = set()
+
         for tid in plan.selected_test_ids:
-            res = self.execute_custom_test(project_id, tid, timeout_seconds=timeout_seconds)
+            res = self.execute_custom_test(
+                project_id,
+                tid,
+                timeout_seconds=timeout_seconds,
+                automatic=automatic,
+                explicit_authorization=explicit_authorization,
+            )
             results.append(res)
-            if res["verdict"] == "VERIFIED_PASS":
+            mids = list(res.get("module_ids") or [])
+            v = res["verdict"]
+            if v == "VERIFIED_PASS":
                 passed += 1
-            elif res["verdict"] == "VERIFIED_FAIL":
+                exercised_mods.update(mids)
+                passed_mods.update(mids)
+            elif v == "VERIFIED_FAIL":
                 failed += 1
+                exercised_mods.update(mids)
+                failed_mods.update(mids)
+            elif v == "TIMEOUT":
+                timeouts += 1
+                exercised_mods.update(mids)
+                blocked_mods.update(mids)
+            elif v == "ERROR":
+                errors += 1
+                blocked_mods.update(mids)
             else:
                 blocked += 1
+                blocked_mods.update(mids)
+
+        dur_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        all_arch_mods = {m.id: m for m in (arch.modules if arch else [])}
+        selected_set = set(plan.selected_module_ids)
+        mods_with_reqs = [mid for mid in plan.selected_module_ids if mid in all_arch_mods and all_arch_mods[mid].requirement_ids]
+        mods_with_tests = [
+            mid for mid in plan.selected_module_ids
+            if any(mid in (r.get("module_ids") or []) for r in results)
+        ]
+        untested_in_scope = [mid for mid in plan.selected_module_ids if mid not in exercised_mods]
+        untested_out_of_scope = [mid for mid in all_arch_mods if mid not in selected_set]
+        all_untested = list(dict.fromkeys(untested_in_scope + untested_out_of_scope))
 
         if not results:
-            overall = "NOT_VERIFIED"
+            test_run_verdict = "NOT_VERIFIED"
         elif failed > 0:
-            overall = "VERIFIED_FAIL"
+            test_run_verdict = "VERIFIED_FAIL"
+        elif timeouts > 0:
+            test_run_verdict = "TIMEOUT"
+        elif errors > 0:
+            test_run_verdict = "ERROR"
         elif blocked > 0:
-            overall = "BLOCKED"
+            test_run_verdict = "BLOCKED"
         else:
-            overall = "VERIFIED_PASS"
+            test_run_verdict = "VERIFIED_PASS"
 
-        return {
+        whole_product_qualified = (
+            canonical_scope == ScopeKind.WHOLE_PRODUCT
+            and test_run_verdict == "VERIFIED_PASS"
+            and len(plan.selected_module_ids) > 0
+            and len(untested_in_scope) == 0
+            and len(untested_out_of_scope) == 0
+        )
+
+        if canonical_scope == ScopeKind.WHOLE_PRODUCT and test_run_verdict == "VERIFIED_PASS" and not whole_product_qualified:
+            overall = "NOT_VERIFIED"
+        else:
+            overall = test_run_verdict
+
+        rec = {
+            "run_id": run_id,
+            "run_kind": "scoped_plan",
             "project_id": project_id,
-            "scope_kind": plan.scope_kind.value,
+            "source_identity": source_identity,
+            "architecture_revision_id": plan.architecture_revision_id,
+            "scope_kind": canonical_scope.value,
             "plan_hash": plan.plan_hash,
             "selected_module_ids": list(plan.selected_module_ids),
-            "untested_module_ids": list(plan.untested_module_ids),
-            "module_pass_implies_whole_product_pass": plan.module_pass_implies_whole_product_pass,
+            "modules_with_requirements": mods_with_reqs,
+            "modules_with_mapped_tests": mods_with_tests,
+            "exercised_module_ids": sorted(exercised_mods),
+            "passed_module_ids": sorted(passed_mods - failed_mods),
+            "failed_module_ids": sorted(failed_mods),
+            "blocked_module_ids": sorted(blocked_mods),
+            "untested_in_scope_module_ids": untested_in_scope,
+            "untested_module_ids": all_untested,
+            "module_pass_implies_whole_product_pass": whole_product_qualified,
+            "whole_product_qualified": whole_product_qualified,
+            "test_run_verdict": test_run_verdict,
+            "verdict": overall,
             "overall_verdict": overall,
-            "summary": {"total": len(results), "passed": passed, "failed": failed, "blocked": blocked},
+            "duration_ms": dur_ms,
+            "cleanup_outcome": "all_tests_completed",
+            "summary": {
+                "total": len(results),
+                "passed": passed,
+                "failed": failed,
+                "blocked": blocked,
+                "errors": errors,
+                "timeouts": timeouts,
+            },
             "test_results": results,
             "executed_at": _utc_now_iso(),
         }
+        self._persist_workbench_run(rec)
+        return rec

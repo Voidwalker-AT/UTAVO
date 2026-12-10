@@ -58,13 +58,56 @@ class AgentExecutionResult:
     receipt: Dict[str, Any] = field(default_factory=dict)
 
 
+def _normalize_vault_key(p: Path) -> str:
+    raw = str(p).replace("\\", "/")
+    if raw.startswith("//?/"):
+        raw = raw[4:]
+    if len(raw) > 3:
+        raw = raw.rstrip("/")
+    return raw.lower() if os.name == "nt" else raw
+
+
+def resolve_authoritative_vault_root(explicit_vault: Optional[Path] = None) -> Optional[Path]:
+    """Reconcile ULVO_VAULT_ROOT and legacy ULVO_VAULT / ULVO_VAULT_PATH identically to ULVO platform_config.rs."""
+    if explicit_vault is not None:
+        return Path(explicit_vault)
+    env_vars = [
+        (name, (os.environ.get(name) or "").strip())
+        for name in ("ULVO_VAULT_ROOT", "ULVO_VAULT", "ULVO_VAULT_PATH")
+    ]
+    present = [(n, Path(v)) for n, v in env_vars if v]
+    if present:
+        first_name, first_path = present[0]
+        first_key = _normalize_vault_key(first_path)
+        for other_name, other_path in present[1:]:
+            if _normalize_vault_key(other_path) != first_key:
+                raise ValueError(
+                    f"Conflicting ULVO vault environment variables: {first_name}={first_path} vs {other_name}={other_path}"
+                )
+        return first_path
+    cfg_root = os.environ.get("ULVO_CONFIG_ROOT")
+    if not cfg_root and os.name == "nt":
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            cfg_root = str(Path(local_app) / "ULVO")
+    if cfg_root:
+        pref_file = Path(cfg_root) / "preferences.json"
+        if pref_file.is_file():
+            try:
+                data = json.loads(pref_file.read_text(encoding="utf-8"))
+                vp = data.get("vault_path")
+                if vp:
+                    return Path(vp)
+            except Exception as exc:
+                raise ValueError(f"Invalid ULVO user preferences at {pref_file}: {exc}") from exc
+    return None
+
+
 def _discover_agent_connection(vault_root: Optional[Path] = None) -> Optional[Dict[str, Any]]:
     candidates: List[Path] = []
-    if vault_root is not None:
-        candidates.append(vault_root)
-    env_vault = os.environ.get("ULVO_VAULT_ROOT")
-    if env_vault:
-        candidates.append(Path(env_vault))
+    auth_vault = resolve_authoritative_vault_root(vault_root)
+    if auth_vault is not None:
+        candidates.append(auth_vault)
     ulvo_bin = os.environ.get("UTAVO_CANDIDATE_ULVO") or shutil.which("ulvo")
     if ulvo_bin:
         bp = Path(ulvo_bin).resolve()

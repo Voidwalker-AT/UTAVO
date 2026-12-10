@@ -1733,12 +1733,12 @@ class AgentGateway:
         requirement_ids: Optional[List[str]] = None,
         test_ids: Optional[List[str]] = None,
     ) -> GatewayResponse:
-        from ..workbench.models import ScopeKind
+        from ..workbench.models import normalize_scope_kind
 
         try:
             proposal = self._workbench().resolve_scoped_plan(
                 project_id,
-                ScopeKind(scope_kind),
+                normalize_scope_kind(scope_kind),
                 module_ids=list(module_ids or []),
                 requirement_ids=list(requirement_ids or []),
                 test_ids=list(test_ids or []),
@@ -1793,9 +1793,17 @@ class AgentGateway:
         test_id: str,
         *,
         timeout_seconds: int = 60,
+        automatic: bool = False,
+        explicit_authorization: bool = False,
     ) -> GatewayResponse:
         try:
-            res = self._workbench().execute_custom_test(project_id, test_id, timeout_seconds=timeout_seconds)
+            res = self._workbench().execute_custom_test(
+                project_id,
+                test_id,
+                timeout_seconds=timeout_seconds,
+                automatic=automatic,
+                explicit_authorization=explicit_authorization,
+            )
             if res.get("verdict") == "BLOCKED":
                 return self._err("execute_custom_test", GatewayErrorCode.EXECUTION_BLOCKED, str(res.get("reason", "Blocked")), res)
             return self._ok("execute_custom_test", res)
@@ -1810,17 +1818,50 @@ class AgentGateway:
         module_ids: Optional[List[str]] = None,
         test_ids: Optional[List[str]] = None,
         timeout_seconds: int = 60,
+        approved_plan_hash: Optional[str] = None,
+        automatic: bool = False,
+        explicit_authorization: bool = False,
     ) -> GatewayResponse:
+        from ..workbench.models import normalize_scope_kind
+
         try:
             res = self._workbench().execute_scoped_plan(
                 project_id,
-                ScopeKind(scope_kind),
+                normalize_scope_kind(scope_kind),
                 module_ids=module_ids or [],
                 test_ids=test_ids or [],
                 timeout_seconds=timeout_seconds,
+                approved_plan_hash=approved_plan_hash,
+                automatic=automatic,
+                explicit_authorization=explicit_authorization,
             )
+            if res.get("overall_verdict") == "BLOCKED":
+                return self._err("execute_scoped_plan", GatewayErrorCode.EXECUTION_BLOCKED, str(res.get("reason", "Blocked")), res)
             return self._ok("execute_scoped_plan", res)
         except Exception as exc:
             return self._err("execute_scoped_plan", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+    def get_workbench_run(self, run_id: str) -> GatewayResponse:
+        try:
+            rec = self._workbench().get_workbench_run(run_id)
+            if rec is None:
+                return self._err("get_workbench_run", GatewayErrorCode.NOT_FOUND, f"Workbench run not found: {run_id}")
+            return self._ok("get_workbench_run", rec)
+        except Exception as exc:
+            return self._err("get_workbench_run", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+    def list_workbench_runs(self, project_id: str, *, limit: int = 50) -> GatewayResponse:
+        try:
+            items = self._workbench().list_workbench_runs(project_id, limit=limit)
+            return self._ok("list_workbench_runs", {"project_id": project_id, "runs": items})
+        except Exception as exc:
+            return self._err("list_workbench_runs", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+    def compare_workbench_runs(self, run_id_a: str, run_id_b: str) -> GatewayResponse:
+        try:
+            diff = self._workbench().compare_workbench_runs(run_id_a, run_id_b)
+            return self._ok("compare_workbench_runs", diff)
+        except Exception as exc:
+            return self._err("compare_workbench_runs", GatewayErrorCode.INVALID_INPUT, str(exc))
 
 

@@ -157,6 +157,7 @@ class CustomTestSpec(BaseModel):
     runtime_requirements: List[str] = Field(default_factory=list)
     dependencies: List[str] = Field(default_factory=list)
     command_or_script: Optional[str] = None
+    command_argv: Optional[List[str]] = None
     execution_policy: ExecutionPolicy = Field(default_factory=ExecutionPolicy)
     cleanup_requirements: List[str] = Field(default_factory=list)
     evidence_requirements: List[str] = Field(default_factory=lambda: ["stdout", "stderr", "exit_code"])
@@ -180,7 +181,10 @@ class CustomTestSpec(BaseModel):
             "inputs": self.inputs,
             "expected_observations": self.expected_observations,
             "evaluation_method": self.evaluation_method,
+            "runtime_requirements": sorted(self.runtime_requirements),
+            "dependencies": sorted(self.dependencies),
             "command_or_script": self.command_or_script,
+            "command_argv": list(self.command_argv) if self.command_argv is not None else None,
             "execution_policy": self.execution_policy.model_dump(mode="json"),
         }
         return stable_hash(payload)
@@ -220,6 +224,35 @@ class ScopeKind(str, Enum):
     SECURITY = "security"
     PERFORMANCE = "performance"
     CUSTOM = "custom"
+
+
+SCOPE_KIND_ALIASES: Dict[str, ScopeKind] = {
+    "whole_product": ScopeKind.WHOLE_PRODUCT,
+    "single_module": ScopeKind.SINGLE_MODULE,
+    "selected_modules": ScopeKind.SELECTED_MODULES,
+    "module_set": ScopeKind.SELECTED_MODULES,
+    "cross_module_integration": ScopeKind.CROSS_MODULE_INTEGRATION,
+    "integration_boundary": ScopeKind.CROSS_MODULE_INTEGRATION,
+    "selected_features": ScopeKind.SELECTED_FEATURES,
+    "feature_flow": ScopeKind.SELECTED_FEATURES,
+    "selected_requirements": ScopeKind.SELECTED_REQUIREMENTS,
+    "selected_tests": ScopeKind.SELECTED_TESTS,
+    "custom_test_set": ScopeKind.SELECTED_TESTS,
+    "regression": ScopeKind.REGRESSION,
+    "security": ScopeKind.SECURITY,
+    "performance": ScopeKind.PERFORMANCE,
+    "custom": ScopeKind.CUSTOM,
+}
+
+
+def normalize_scope_kind(value: Any) -> ScopeKind:
+    """Resolve canonical ScopeKind from enum value or documented compatibility alias."""
+    if isinstance(value, ScopeKind):
+        return value
+    key = str(value or "").strip().lower()
+    if key in SCOPE_KIND_ALIASES:
+        return SCOPE_KIND_ALIASES[key]
+    raise ValueError(f"Unsupported scope_kind: {value!r}. Canonical values: {[s.value for s in ScopeKind]}")
 
 
 class ScopedPlanProposal(BaseModel):

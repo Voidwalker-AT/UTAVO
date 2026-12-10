@@ -1,49 +1,122 @@
-# UTAVO — Universal Test and Verification Orchestrator (`v1.0.0`)
+# UTAVO — Universal Test and Verification Orchestrator
 
-UTAVO is a centralized, domain-independent product qualification, security assessment, and independent evidence verification platform for humans, AI agents, and desktop operators.
+[![Release](https://img.shields.io/badge/release-v1.0.0-blue.svg)](https://github.com/Voidwalker-AT/UTAVO/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](docs/INSTALLATION.md)
+[![Python](https://img.shields.io/badge/python-3.12%2B-3776AB.svg)](pyproject.toml)
 
-## Why UTAVO Differs from Conventional Test Runners
-- **Centralized Field-Centric Requirements (`L0–L3`)**: UTAVO maintains a versioned, content-hashed central catalog (`20` product profiles, `103` reusable requirements) owned independently of target projects. Projects cannot self-certify or weaken mandatory central requirements.
-- **Project-Specific Tests Kept Separate (`L4`)**: Individual repositories still own their unit/integration suites (`pytest`, `verify.py`, etc.). UTAVO executes and reports L4 tests separately from central qualification verdicts.
-- **Explicit Verification Depth (`V0–V4`) & Universal Conclusions**: Every requirement and conclusion separates applicability level (`L0–L4`) from achieved verification depth (`V0_unverified`, `V1_structural`, `V2_behavioral`, `V3_robustness`, `V4_real_world`), reporting exact denominators without invented universal scores.
-- **AST-Based Universal Onboarding, Product Boundary Reasoning & Black-Box Inspection**: `utavo inspect` analyzes Python ASTs (separating primary product surfaces from embedded internal models/storage) plus `pyproject.toml`, `Cargo.toml`, `package.json`, `tauri.conf.json`, and SQL schemas, and supports strictly read-only PE/help-taxonomy black-box inspection and host Windows service queries.
-- **Integrated Security Profiles, Evidence-Backed Assessments & Loopback Resilience Lab (`utavo security`)**: Consolidates 4 authorization-gated security profiles (`safe-external`, `authorized-active`, `internal-repository`, `approved-resilience`), 8-class read-only source security analysis with mandatory secret redaction, scope-validated scanner parsers (Nmap XML, HTTPX, Nuclei, Subfinder), and a strictly `127.0.0.1`-only loopback resilience lab (`BASELINE`, `BURST`, `DEFENSE_COMPARISON`).
-- **Execution-Boundary Safety Enforcement**: `SafetyAuthority`, path/reparse-point scope validation, and argument validation are enforced directly before any subprocess is spawned; denied operations never create a child process.
-- **ULVO Execution Backend & Zero-Leak Scoped Sessions**: Target execution runs through [ULVO (`v1.3.0+`)](https://github.com/Voidwalker-AT/ULVO/releases/tag/v1.3.0) using canonical zero-permanent-environment runtime materialization and automatic cleanup.
-- **UTAVO Desktop Workbench (`apps/utavo-desktop`)**: Tauri v2 + React 19 + TypeScript thin shell over UTAVO's validated CLI/ULVO-managed backend with startup health checks, actionable recovery guidance, and integrated Security & Resilience views.
+A universal software testing and verification workbench for humans and AI agents. Understand software architecture, qualify modules and products, design custom tests, and generate evidence-backed conclusions.
 
-## Supported Domains & Profiles (`20` Profiles)
+---
+
+## Architecture Overview
+
+```mermaid
+flowchart LR
+    U[Human / AI Agent] --> I[CLI · MCP · Desktop Workbench]
+    I --> O[AST Onboarding & Architecture Discovery]
+    I --> W[Modular Workbench & Central Catalog]
+    I --> S[Security Profiles & Loopback Resilience Lab]
+    W --> G[SafetyAuthority & Approval Gate]
+    S --> G
+    G --> R[ULVO v1.4.0+ Isolated Runtime]
+    R --> E[SQLite Run History · Artifacts · Verdicts]
+```
+
+UTAVO separates **who defines requirements** from **what is being tested**:
+- **Centralized Qualification Catalog (`L0–L3`)**: `20` domain profiles and `109` versioned, content-hashed requirements maintained independently of target repositories.
+- **Project-Owned Suites (`L4`)**: Target repositories keep their own unit/integration tests (`pytest`, `cargo test`, custom scripts), executed and reported separately from central qualification verdicts.
+- **Explicit Verification Depth (`V0–V4`)**: Every requirement distinguishes applicability level (`L0–L4`) from achieved depth (`V0_unverified` through `V4_real_world`), reporting exact denominators rather than opaque scores.
+
+---
+
+## Key Capabilities
+
+- **Software Understanding & Onboarding (`utavo inspect`, `utavo suggest`)**: Static AST and manifest inspection across Python (`pyproject.toml`), Rust (`Cargo.toml`), JavaScript/TypeScript (`package.json`, `tauri.conf.json`), SQL schemas, and read-only PE/CLI-help inspection.
+- **Modular Testing Workbench (`utavo workbench`)**: Discover and edit subsystem architecture, scope plans (`whole_product`, `single_module`, `selected_modules`, `cross_module_integration`, `selected_features`, `selected_tests`), enforce source-bound approval invalidation, and compare persisted SQLite runs.
+- **Security & Loopback Resilience Lab (`utavo security`)**: Four authorization-gated profiles (`safe-external`, `authorized-active`, `internal-repository`, `approved-resilience`), 8-class read-only source security analysis with secret redaction, scope-validated scanner parsers (Nmap XML, HTTPX, Nuclei, Subfinder), and a `127.0.0.1`-only loopback resilience lab.
+- **Execution-Boundary Safety**: `SafetyAuthority`, path/reparse-point containment, and argument validation run before any subprocess is spawned.
+- **Zero-Leak Managed Execution via ULVO**: Delegates isolated runtime execution to [ULVO v1.4.0+](https://github.com/Voidwalker-AT/ULVO) so target runs do not leave behind unmanaged virtual environments.
+- **AI Agent Gateway & MCP (`utavo agent`, `utavo mcp serve`)**: `39` unified operations exposed with schema parity across CLI, Python `AgentGateway`, and local stdio JSON-RPC 2.0 MCP.
+- **Desktop Workbench (`utavo-desktop.exe`)**: Tauri v2 + React 19 + TypeScript shell over UTAVO's validated backend with project/module views, verdicts, approval controls, run history comparison, and Security views.
+
+---
+
+## Supported Qualification Domains (`20` Profiles)
+
 - **Deep Learning**: `deep_learning.model_experiment`, `deep_learning.image_classifier`, `deep_learning.sequence_model`, `deep_learning.vision_multimodal`, `deep_learning.generative_model`, `deep_learning.object_detector`, `deep_learning.tensor_computation_library`, `deep_learning.automatic_differentiation_engine`, `deep_learning.inference_engine`, `deep_learning.training_framework`
 - **Systems & Infrastructure**: `systems.runtime_orchestrator`, `systems.utility`, `observability.tracing_system`, `interoperability.protocol_bridge`
 - **Software & Services**: `software.cli_application`, `software.desktop_application`, `software.background_service`, `networking.http_api`, `database.relational_database`, `ai.agent_execution_system`
 
-## Quick Start
-```bash
-# Install wheel from GitHub Releases (Python >= 3.12 + ULVO v1.2.0 required)
-pip install utavo-0.1.0b3-py3-none-any.whl
+---
 
-# Verify environment, database, catalog, and ULVO binary
+## Quick Start
+
+```powershell
+# Verify installation, database, catalog (20 profiles / 109 requirements), and ULVO runtime
 utavo --version
 utavo doctor --json
 
-# Read-only AST onboarding inspection & binding discovery
-utavo inspect ./my-project
-utavo suggest ./my-project --json
+# Read-only architecture and onboarding inspection
+utavo inspect .\my-project
+utavo suggest .\my-project --json
+
+# Modular workbench workflow
+utavo workbench arch-discover <project-uuid>
+utavo workbench scope-plan <project-uuid> --scope single_module --module <module-id>
+utavo workbench run-list <project-uuid>
 
 # Universal conclusions (human, JSON, or compact agent format)
 utavo conclude <run-uuid> --format human
 utavo conclude <run-uuid> --format agent
 
-# AI Agent Gateway (21 unified operations) & MCP server
-utavo agent discover
+# AI Agent Gateway & MCP Server (read-only + planning by default)
+utavo agent capabilities
 utavo mcp serve
 ```
 
+See [docs/QUICK_START.md](docs/QUICK_START.md) for a complete walkthrough.
+
+---
+
+## Installation & Distribution Status
+
+- **Supported Platform**: Windows 10/11 x64 (`x86_64`) with Python `3.12+` (64-bit) and [ULVO v1.4.0+](https://github.com/Voidwalker-AT/ULVO) for managed execution (read-only inspection works without ULVO). **Windows x86 (32-bit) is unsupported.**
+- **Windows x64 Installer & Portable ZIP**: Built with Inno Setup 6 (`UTAVO-v1.0.0-windows-x64-setup.exe`, unsigned per-user installer) and portable archive (`UTAVO-v1.0.0-windows-x64-portable.zip`), plus Python wheel (`utavo-1.0.0-py3-none-any.whl`) and sdist (`utavo-1.0.0.tar.gz`).
+- **Package Managers (Current Status)**:
+  - **GitHub Releases**: Release assets and checksums are staged and locally verified; public release publication depends on authenticated GitHub release upload.
+  - **PyPI (`utavo`)**: Wheel and sdist metadata are validated locally; not yet published to PyPI (`pip install utavo` is not yet live).
+  - **WinGet (`VoidwalkerAT.UTAVO`)**: Manifests validated with `winget validate`; not yet submitted to `microsoft/winget-pkgs`.
+  - **Scoop**: Manifest prepared; not yet published to a public Scoop bucket.
+
+See [docs/INSTALLATION.md](docs/INSTALLATION.md) for full install, upgrade, and uninstall instructions.
+
+---
+
+## Verdict Semantics
+
+| Verdict | Meaning |
+| --- | --- |
+| `VERIFIED_PASS` | Executed assertions and observations passed independently within the exercised scope. |
+| `VERIFIED_FAIL` | Target failed one or more independent behavioral, structural, or observation assertions. |
+| `BLOCKED` | Execution prevented by safety authority, path containment, missing approval, stale plan hash, or policy. |
+| `ERROR` / `TIMEOUT` | Infrastructure error or bounded timeout (never promoted to a passing verdict). |
+| `NOT_VERIFIED` | Scope or mandatory whole-product requirements were not fully exercised (`whole_product_qualified: false`). |
+
+---
+
 ## Documentation
-- **Desktop Architecture**: [docs/UTAVO_DESKTOP_ARCHITECTURE.md](docs/UTAVO_DESKTOP_ARCHITECTURE.md)
-- **Installation & Configuration**: [docs/INSTALLATION.md](docs/INSTALLATION.md)
-- **CLI Reference**: [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md)
-- **Qualification, Depth & Bindings**: [docs/QUALIFICATION_AND_BINDINGS.md](docs/QUALIFICATION_AND_BINDINGS.md)
-- **Troubleshooting**: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
-- **AI Agent & MCP Guide**: [AGENTS.md](AGENTS.md)
-- **Releases**: [GitHub Releases](https://github.com/Voidwalker-AT/UTAVO/releases)
+
+- [Installation Guide](docs/INSTALLATION.md)
+- [Quick Start Guide](docs/QUICK_START.md)
+- [Desktop Workbench Guide](docs/DESKTOP_GUIDE.md)
+- [CLI Reference](docs/CLI_REFERENCE.md)
+- [Benchmarks & Verification Evidence](docs/BENCHMARKS.md)
+- [Troubleshooting](docs/TROUBLESHOOTING.md)
+- [Qualification, Depth & Bindings](docs/QUALIFICATION_AND_BINDINGS.md)
+- [AI Agent & MCP Guide](AGENTS.md)
+- [Companion Runtime: ULVO](https://github.com/Voidwalker-AT/ULVO)
+
+## License
+
+UTAVO is licensed under the [MIT License](LICENSE). Security assessment modules in `src/utavo/security/` incorporate and adapt components from SecurityWorkbench under the Apache License, Version 2.0 — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full attribution and license terms.

@@ -583,13 +583,15 @@ def _tool_definitions() -> List[Dict[str, Any]]:
         },
         {
             "name": "execute_custom_test",
-            "description": "Execute a validated and approved custom test safely with shell=False and bounded timeout.",
+            "description": "Execute a validated and approved custom test via authoritative ULVO/bounded process control with independent evaluation and durable SQLite persistence.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "project_id": {"type": "string"},
                     "test_id": {"type": "string"},
                     "timeout_seconds": {"type": "integer"},
+                    "automatic": {"type": "boolean"},
+                    "explicit_authorization": {"type": "boolean"},
                 },
                 "required": ["project_id", "test_id"],
                 "additionalProperties": False,
@@ -598,7 +600,7 @@ def _tool_definitions() -> List[Dict[str, Any]]:
         },
         {
             "name": "execute_scoped_plan",
-            "description": "Resolve and execute a scoped modular or whole-product plan with explicit untested-module accounting.",
+            "description": "Resolve and execute a scoped modular or whole-product plan with honest coverage accounting and durable SQLite persistence.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -607,11 +609,53 @@ def _tool_definitions() -> List[Dict[str, Any]]:
                     "module_ids": {"type": "array", "items": {"type": "string"}},
                     "test_ids": {"type": "array", "items": {"type": "string"}},
                     "timeout_seconds": {"type": "integer"},
+                    "approved_plan_hash": {"type": "string"},
+                    "automatic": {"type": "boolean"},
+                    "explicit_authorization": {"type": "boolean"},
                 },
                 "required": ["project_id", "scope_kind"],
                 "additionalProperties": False,
             },
             "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "get_workbench_run",
+            "description": "Retrieve a persisted workbench run and evidence record by run_id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"run_id": {"type": "string"}},
+                "required": ["run_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "list_workbench_runs",
+            "description": "List persisted workbench runs for a project ordered newest first.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["project_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "compare_workbench_runs",
+            "description": "Compare two persisted workbench runs by run_id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_id_a": {"type": "string"},
+                    "run_id_b": {"type": "string"},
+                },
+                "required": ["run_id_a", "run_id_b"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
         },
     ]
 
@@ -921,6 +965,8 @@ class UtavoMcpServer:
                 str(a["project_id"]),
                 str(a["test_id"]),
                 timeout_seconds=int(a.get("timeout_seconds", 60)),
+                automatic=bool(a.get("automatic", False)),
+                explicit_authorization=bool(a.get("explicit_authorization", False)),
             )
         if name == "execute_scoped_plan":
             return gw.execute_scoped_plan(
@@ -929,7 +975,16 @@ class UtavoMcpServer:
                 module_ids=a.get("module_ids"),
                 test_ids=a.get("test_ids"),
                 timeout_seconds=int(a.get("timeout_seconds", 60)),
+                approved_plan_hash=a.get("approved_plan_hash"),
+                automatic=bool(a.get("automatic", False)),
+                explicit_authorization=bool(a.get("explicit_authorization", False)),
             )
+        if name == "get_workbench_run":
+            return gw.get_workbench_run(str(a["run_id"]))
+        if name == "list_workbench_runs":
+            return gw.list_workbench_runs(str(a["project_id"]), limit=int(a.get("limit", 50)))
+        if name == "compare_workbench_runs":
+            return gw.compare_workbench_runs(str(a["run_id_a"]), str(a["run_id_b"]))
         return gw._err(name, GatewayErrorCode.UNSUPPORTED_OPERATION, f"Unhandled tool: {name!r}")
 
     def _wrap_tool_result(self, resp: GatewayResponse) -> Dict[str, Any]:
