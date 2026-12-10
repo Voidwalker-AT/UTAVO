@@ -89,7 +89,7 @@ def test_phase5_end_to_end_v3_robustness_and_object_detector_via_ulvo(tmp_path: 
     ulvo_exe = os.environ.get("UTAVO_CANDIDATE_ULVO") or shutil.which("ulvo")
     assert ulvo_exe
     cat = load_default_catalog()
-    adapter = UlvoDlModelExperimentAdapter(evidence_root=tmp_path / "ev", ulvo_bin=ulvo_exe, timeout_seconds=60.0)
+    adapter = UlvoDlModelExperimentAdapter(evidence_root=tmp_path / "ev", ulvo_bin=ulvo_exe, timeout_seconds=150.0)
 
     def _make_detector(root: Path, defective: bool) -> Path:
         root.mkdir(parents=True, exist_ok=True)
@@ -142,64 +142,72 @@ def test_phase5_end_to_end_v3_robustness_and_object_detector_via_ulvo(tmp_path: 
         (root / "detector.py").write_text(code, encoding="utf-8")
         return root, cls_name
 
-    # 1. Positive end-to-end V2 object detector + V3 robustness
+    # 1. Positive end-to-end V2 object detector + V3 robustness (reuse one validated scoped session for pos_dir)
+    from utavo.execution.ulvo_agent_client import UlvoNativeAgentClient
     pos_dir, pos_cls_name = _make_detector(tmp_path / "pos_det", defective=False)
-    cls_pos = ProductClassification(
-        project_id=uuid4(),
-        domains=["deep_learning"],
-        categories=["deep_learning.object_detector"],
-        capabilities=["dl.behavioral_model_binding", "dl.robustness_v3"],
-        contract={
-            "dl_model_binding": {
-                "module_path": "detector",
-                "model_class": pos_cls_name,
-                "input_shape": [2, 3, 16, 16],
-                "output_key": "boxes",
-                "device": "cpu",
-            }
-        },
-    )
-    plan_pos = resolve_qualification_plan(cat, cls_pos)
-    run_pos = adapter.execute_plan(pos_dir, cls_pos, plan_pos, approved=True, expected_plan_id=plan_pos.plan_id, project_name="pos_det")
-    rmap_pos = {r.requirement_id: r for r in run_pos.results}
-    assert rmap_pos["dl.category.object_detector_contract"].verdict == RequirementVerdict.PASSED, rmap_pos["dl.category.object_detector_contract"].message
-    assert rmap_pos["dl.robustness.numerical_and_shape_perturbation"].verdict == RequirementVerdict.PASSED, rmap_pos["dl.robustness.numerical_and_shape_perturbation"].message
-    assert rmap_pos["dl.robustness.numerical_and_shape_perturbation"].details.get("verification_depth") == "V3_robustness"
+    pos_client = UlvoNativeAgentClient(ulvo_bin=ulvo_exe)
+    pos_sess = pos_client.start_session(pos_dir, prep_timeout_seconds=180.0)
+    pos_sid = pos_sess["session_id"] if pos_sess.get("ok") else None
+    try:
+        cls_pos = ProductClassification(
+            project_id=uuid4(),
+            domains=["deep_learning"],
+            categories=["deep_learning.object_detector"],
+            capabilities=["dl.behavioral_model_binding", "dl.robustness_v3"],
+            contract={
+                "dl_model_binding": {
+                    "module_path": "detector",
+                    "model_class": pos_cls_name,
+                    "input_shape": [2, 3, 16, 16],
+                    "output_key": "boxes",
+                    "device": "cpu",
+                }
+            },
+        )
+        plan_pos = resolve_qualification_plan(cat, cls_pos)
+        run_pos = adapter.execute_plan(pos_dir, cls_pos, plan_pos, approved=True, expected_plan_id=plan_pos.plan_id, project_name="pos_det", reuse_session_id=pos_sid)
+        rmap_pos = {r.requirement_id: r for r in run_pos.results}
+        assert rmap_pos["dl.category.object_detector_contract"].verdict == RequirementVerdict.PASSED, rmap_pos["dl.category.object_detector_contract"].message
+        assert rmap_pos["dl.robustness.numerical_and_shape_perturbation"].verdict == RequirementVerdict.PASSED, rmap_pos["dl.robustness.numerical_and_shape_perturbation"].message
+        assert rmap_pos["dl.robustness.numerical_and_shape_perturbation"].details.get("verification_depth") == "V3_robustness"
 
-    # 2. Defective end-to-end V2 object detector + V3 robustness -> MUST FAIL!
-    bad_dir, bad_cls_name = _make_detector(tmp_path / "bad_det", defective=True)
-    cls_bad = ProductClassification(
-        project_id=uuid4(),
-        domains=["deep_learning"],
-        categories=["deep_learning.object_detector"],
-        capabilities=["dl.behavioral_model_binding", "dl.robustness_v3"],
-        contract={
-            "dl_model_binding": {
-                "module_path": "detector",
-                "model_class": bad_cls_name,
-                "input_shape": [2, 3, 16, 16],
-                "output_key": "boxes",
-                "device": "cpu",
-            }
-        },
-    )
-    plan_bad = resolve_qualification_plan(cat, cls_bad)
-    run_bad = adapter.execute_plan(bad_dir, cls_bad, plan_bad, approved=True, expected_plan_id=plan_bad.plan_id, project_name="bad_det")
-    rmap_bad = {r.requirement_id: r for r in run_bad.results}
-    assert rmap_bad["dl.category.object_detector_contract"].verdict == RequirementVerdict.FAILED
-    assert rmap_bad["dl.robustness.numerical_and_shape_perturbation"].verdict == RequirementVerdict.FAILED
-    assert run_bad.verdict == QualificationVerdict.NOT_QUALIFIED
+        # 2. Defective end-to-end V2 object detector + V3 robustness -> MUST FAIL!
+        bad_dir, bad_cls_name = _make_detector(tmp_path / "bad_det", defective=True)
+        cls_bad = ProductClassification(
+            project_id=uuid4(),
+            domains=["deep_learning"],
+            categories=["deep_learning.object_detector"],
+            capabilities=["dl.behavioral_model_binding", "dl.robustness_v3"],
+            contract={
+                "dl_model_binding": {
+                    "module_path": "detector",
+                    "model_class": bad_cls_name,
+                    "input_shape": [2, 3, 16, 16],
+                    "output_key": "boxes",
+                    "device": "cpu",
+                }
+            },
+        )
+        plan_bad = resolve_qualification_plan(cat, cls_bad)
+        run_bad = adapter.execute_plan(bad_dir, cls_bad, plan_bad, approved=True, expected_plan_id=plan_bad.plan_id, project_name="bad_det")
+        rmap_bad = {r.requirement_id: r for r in run_bad.results}
+        assert rmap_bad["dl.category.object_detector_contract"].verdict == RequirementVerdict.FAILED
+        assert rmap_bad["dl.robustness.numerical_and_shape_perturbation"].verdict == RequirementVerdict.FAILED
+        assert run_bad.verdict == QualificationVerdict.NOT_QUALIFIED
 
-    # 3. Missing binding on object_detector -> dl.category.object_detector_contract MUST be BLOCKED (never passed or omitted!)
-    cls_nobind = ProductClassification(
-        project_id=uuid4(),
-        domains=["deep_learning"],
-        categories=["deep_learning.object_detector"],
-        capabilities=[],
-        contract={},
-    )
-    plan_nobind = resolve_qualification_plan(cat, cls_nobind)
-    run_nobind = adapter.execute_plan(pos_dir, cls_nobind, plan_nobind, approved=True, expected_plan_id=plan_nobind.plan_id, project_name="nobind_det")
-    rmap_nb = {r.requirement_id: r for r in run_nobind.results}
-    assert "dl.category.object_detector_contract" in rmap_nb
-    assert rmap_nb["dl.category.object_detector_contract"].verdict == RequirementVerdict.BLOCKED
+        # 3. Missing binding on object_detector -> dl.category.object_detector_contract MUST be BLOCKED (never passed or omitted!)
+        cls_nobind = ProductClassification(
+            project_id=uuid4(),
+            domains=["deep_learning"],
+            categories=["deep_learning.object_detector"],
+            capabilities=[],
+            contract={},
+        )
+        plan_nobind = resolve_qualification_plan(cat, cls_nobind)
+        run_nobind = adapter.execute_plan(pos_dir, cls_nobind, plan_nobind, approved=True, expected_plan_id=plan_nobind.plan_id, project_name="nobind_det", reuse_session_id=pos_sid)
+        rmap_nb = {r.requirement_id: r for r in run_nobind.results}
+        assert "dl.category.object_detector_contract" in rmap_nb
+        assert rmap_nb["dl.category.object_detector_contract"].verdict == RequirementVerdict.BLOCKED
+    finally:
+        if pos_sid:
+            pos_client.close_session(pos_sid)

@@ -19,8 +19,15 @@ def test_capability_discovery_matches_mcp_tool_surface(tmp_path: Path) -> None:
     mcp_src = (Path(__file__).resolve().parents[2] / "src" / "utavo" / "mcp" / "server.py").read_text(encoding="utf-8")
     mcp_tools = set(re.findall(r'"name":\s*"([a-z0-9_]+)"', mcp_src))
 
-    assert len(mcp_tools) == 24
+    required_security_ops = {
+        "list_security_profiles",
+        "run_security_assessment",
+        "run_loopback_resilience_lab",
+    }
+    assert required_security_ops.issubset(gw_ops), f"Missing security ops in AgentGateway: {required_security_ops - gw_ops}"
+    assert required_security_ops.issubset(mcp_tools), f"Missing security ops in MCP: {required_security_ops - mcp_tools}"
     assert gw_ops == mcp_tools, f"Mismatch: gw-mcp={gw_ops - mcp_tools}, mcp-gw={mcp_tools - gw_ops}"
+    assert len(mcp_tools) == 24
 
 
 def test_real_stale_plan_rejection_for_valid_project_blocks_execution(tmp_path: Path) -> None:

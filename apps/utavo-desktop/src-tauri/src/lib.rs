@@ -7,6 +7,16 @@ use tauri::State;
 
 const MAX_OUTPUT_BYTES: usize = 65_536;
 
+#[cfg(target_os = "windows")]
+fn configure_no_console(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(target_os = "windows"))]
+fn configure_no_console(_cmd: &mut Command) {}
+
 #[derive(Default)]
 struct UtavoShellState {
     active_pid: Arc<Mutex<Option<u32>>>,
@@ -31,6 +41,12 @@ struct BackendHealth {
     executable: Option<String>,
     prefix_args: Vec<String>,
     version: Option<String>,
+    capabilities_count: usize,
+    capabilities_verified: bool,
+    database_available: bool,
+    catalog_available: bool,
+    ulvo_available: bool,
+    ulvo_executable: Option<String>,
     error: Option<String>,
     recovery_guidance: Option<String>,
 }
@@ -59,6 +75,7 @@ fn parse_utavo_version_output(stdout: &str, stderr: &str, exit_code: i32) -> Opt
 
 fn probe_backend_candidate(source: &str, exe: &Path, prefix_args: &[String]) -> Option<ResolvedBackend> {
     let mut cmd = Command::new(exe);
+    configure_no_console(&mut cmd);
     cmd.args(prefix_args);
     cmd.arg("--version");
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -198,6 +215,12 @@ fn resolve_validated_utavo_invocation() -> Result<ResolvedBackend, BackendHealth
         executable: None,
         prefix_args: vec![],
         version: None,
+        capabilities_count: 0,
+        capabilities_verified: false,
+        database_available: false,
+        catalog_available: false,
+        ulvo_available: false,
+        ulvo_executable: None,
         error: Some(format!(
             "No validated UTAVO backend found. Probed candidates: {}",
             if tried.is_empty() { "none".to_string() } else { tried.join("; ") }
@@ -216,18 +239,95 @@ fn bound_utf8(bytes: &[u8]) -> (String, bool) {
     }
 }
 
+fn probe_deep_backend_health(b: ResolvedBackend) -> BackendHealth {
+    let mut cmd = Command::new(&b.exe);
+    configure_no_console(&mut cmd);
+    cmd.args(&b.prefix_args)
+        .args(["agent", "capabilities"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let (caps_ok, caps_count, db_ok, cap_err) = match cmd.output() {
+        Ok(out) if out.status.success() => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+                let ops = val
+                    .get("result")
+                    .and_then(|r| r.get("operations"))
+                    .and_then(|o| o.as_array());
+                let ok_flag = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                if let Some(arr) = ops {
+                    let has_core = arr.iter().any(|v| v.as_str() == Some("discover_capabilities"))
+                        && arr.iter().any(|v| v.as_str() == Some("run_security_assessment"))
+                        && arr.iter().any(|v| v.as_str() == Some("resolve_verification_plan"));
+                    (ok_flag && has_core, arr.len(), ok_flag, if has_core { None } else { Some("Backend missing required capabilities".to_string()) })
+                } else {
+                    (false, 0, false, Some("Backend capabilities response missing operations list".to_string()))
+                }
+            } else {
+                (false, 0, false, Some("Backend capabilities did not return valid JSON".to_string()))
+            }
+        }
+        Ok(out) => (
+            false,
+            0,
+            false,
+            Some(format!(
+                "Backend capabilities failed (rc={}): {}",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
+        ),
+        Err(e) => (false, 0, false, Some(format!("Failed to invoke backend capabilities: {e}"))),
+    };
+
+    // Check catalog availability via `qualify catalog`
+    let mut cat_cmd = Command::new(&b.exe);
+    configure_no_console(&mut cat_cmd);
+    let catalog_ok = cat_cmd
+        .args(&b.prefix_args)
+        .args(["qualify", "catalog"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    // Check ULVO availability
+    let ulvo_exe_name = if cfg!(target_os = "windows") { "ulvo.exe" } else { "ulvo" };
+    let ulvo_exe = std::env::var("UTAVO_CANDIDATE_ULVO")
+        .ok()
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| find_on_path(ulvo_exe_name).into_iter().next());
+    let ulvo_ok = ulvo_exe.is_some();
+
+    let healthy = caps_ok && db_ok;
+    BackendHealth {
+        healthy,
+        resolution_source: b.source,
+        executable: Some(b.exe.to_string_lossy().to_string()),
+        prefix_args: b.prefix_args,
+        version: Some(b.version),
+        capabilities_count: caps_count,
+        capabilities_verified: caps_ok,
+        database_available: db_ok,
+        catalog_available: catalog_ok,
+        ulvo_available: ulvo_ok,
+        ulvo_executable: ulvo_exe.map(|p| p.to_string_lossy().to_string()),
+        error: if healthy { None } else { cap_err },
+        recovery_guidance: if healthy {
+            None
+        } else {
+            Some("Verify the UTAVO package installation (`utavo agent capabilities`) or set UTAVO_BIN to a working UTAVO executable.".to_string())
+        },
+    }
+}
+
 #[tauri::command]
 async fn check_utavo_backend_health() -> Result<BackendHealth, String> {
     tauri::async_runtime::spawn_blocking(move || match resolve_validated_utavo_invocation() {
-        Ok(b) => BackendHealth {
-            healthy: true,
-            resolution_source: b.source,
-            executable: Some(b.exe.to_string_lossy().to_string()),
-            prefix_args: b.prefix_args,
-            version: Some(b.version),
-            error: None,
-            recovery_guidance: None,
-        },
+        Ok(b) => probe_deep_backend_health(b),
         Err(h) => h,
     })
     .await
@@ -254,7 +354,9 @@ async fn run_utavo_cli(
         })?;
         let mut full_args = backend.prefix_args;
         full_args.extend(args);
-        let child = Command::new(&backend.exe)
+        let mut cmd = Command::new(&backend.exe);
+        configure_no_console(&mut cmd);
+        let child = cmd
             .args(&full_args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -296,7 +398,11 @@ fn cancel_utavo_task(state: State<'_, UtavoShellState>) -> Result<bool, String> 
     let mut g = state.active_pid.lock().map_err(|e| e.to_string())?;
     if let Some(pid) = g.take() {
         #[cfg(target_os = "windows")]
-        let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output();
+        {
+            let mut kcmd = Command::new("taskkill");
+            configure_no_console(&mut kcmd);
+            let _ = kcmd.args(["/PID", &pid.to_string(), "/T", "/F"]).output();
+        }
         #[cfg(not(target_os = "windows"))]
         let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).output();
         return Ok(true);
@@ -306,8 +412,28 @@ fn cancel_utavo_task(state: State<'_, UtavoShellState>) -> Result<bool, String> 
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let shell_state = UtavoShellState::default();
+    let exit_pid = shell_state.active_pid.clone();
     tauri::Builder::default()
-        .manage(UtavoShellState::default())
+        .manage(shell_state)
+        .on_window_event(move |_window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                if let Ok(mut g) = exit_pid.lock() {
+                    if let Some(pid) = g.take() {
+                        #[cfg(target_os = "windows")]
+                        {
+                            let mut kcmd = Command::new("taskkill");
+                            configure_no_console(&mut kcmd);
+                            let _ = kcmd.args(["/PID", &pid.to_string(), "/T", "/F"]).output();
+                        }
+                        #[cfg(not(target_os = "windows"))]
+                        {
+                            let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).output();
+                        }
+                    }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             check_utavo_backend_health,
             run_utavo_cli,

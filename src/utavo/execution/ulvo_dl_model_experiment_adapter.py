@@ -722,6 +722,7 @@ class UlvoDlModelExperimentAdapter:
         root_resolved: Path,
         code: str,
         extra_args: Optional[List[str]] = None,
+        reuse_session_id: Optional[str] = None,
     ) -> Any:
         import tempfile
         with tempfile.TemporaryDirectory(prefix="utavo_dl_probe_") as pdir:
@@ -736,6 +737,7 @@ class UlvoDlModelExperimentAdapter:
                 commands=[argv],
                 prep_timeout_seconds=self.prep_timeout_seconds,
                 exec_timeout_seconds=self.timeout_seconds,
+                reuse_session_id=reuse_session_id,
             )
             return res_list[0]
 
@@ -747,6 +749,7 @@ class UlvoDlModelExperimentAdapter:
         approved: bool = False,
         expected_plan_id: Optional[str] = None,
         project_name: Optional[str] = None,
+        reuse_session_id: Optional[str] = None,
     ) -> QualificationRun:
         run_id = uuid4()
         started_at = datetime.now()
@@ -942,6 +945,7 @@ class UlvoDlModelExperimentAdapter:
             root_resolved,
             _COMBINED_PROBE_CODE,
             extra_args=([json.dumps([str(p) for p in sample_ckpts])] + ([json.dumps(binding_payload)] if binding_payload else [])),
+            reuse_session_id=reuse_session_id,
         )
         probe_json = _extract_last_json_object(probe_res.stdout or "")
         (ev_dir / "combined_probe.stdout.txt").write_text(probe_res.stdout or "", encoding="utf-8")

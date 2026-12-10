@@ -211,3 +211,150 @@ def parse_nmap_xml(xml_text: str, target: str) -> NormalizedSecurityResult:
         findings=findings,
         data={"host": target, "ports": ports},
     )
+
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
+_HOLEHE_LINE_RE = re.compile(r"^\[([+\-x!])\]\s+([^\s]+)(.*)$")
+_HOLEHE_CHECKED_RE = re.compile(r"(\d+)\s+websites\s+checked", re.IGNORECASE)
+
+
+def parse_dnsx(stdout: str, target: str) -> NormalizedSecurityResult:
+    """Parse DNSX JSONL output with strict same-host scope validation."""
+    records: List[Dict[str, Any]] = []
+    hosts: List[str] = []
+    malformed = 0
+    rejected = 0
+    for line in stdout.splitlines():
+        raw = line.strip()
+        if not raw:
+            continue
+        try:
+            item = json.loads(raw)
+        except json.JSONDecodeError:
+            malformed += 1
+            continue
+        if not isinstance(item, dict):
+            malformed += 1
+            continue
+        host = str(item.get("host") or "").strip().lower().rstrip(".")
+        if not host:
+            malformed += 1
+            continue
+        if not is_same_host(host, target):
+            rejected += 1
+            continue
+        records.append(item)
+        hosts.append(host)
+    unique_hosts = sorted(set(hosts))
+    return NormalizedSecurityResult(
+        tool="dnsx",
+        target=target,
+        summary={
+            "resolved": len(unique_hosts),
+            "malformed_records": malformed,
+            "rejected_out_of_scope": rejected,
+        },
+        findings=[],
+        data={"hosts": unique_hosts, "records": records},
+    )
+
+
+def parse_katana(stdout: str, target: str) -> NormalizedSecurityResult:
+    """Parse Katana JSONL output with strict same-host scope validation."""
+    records: List[Dict[str, Any]] = []
+    endpoints: List[str] = []
+    malformed = 0
+    rejected = 0
+    for line in stdout.splitlines():
+        raw = line.strip()
+        if not raw:
+            continue
+        try:
+            item = json.loads(raw)
+        except json.JSONDecodeError:
+            malformed += 1
+            continue
+        if not isinstance(item, dict):
+            malformed += 1
+            continue
+        req = item.get("request") if isinstance(item.get("request"), dict) else {}
+        endpoint = str(
+            req.get("endpoint")
+            or req.get("url")
+            or item.get("endpoint")
+            or item.get("url")
+            or ""
+        ).strip()
+        if not endpoint:
+            malformed += 1
+            continue
+        if not is_same_host(endpoint, target):
+            rejected += 1
+            continue
+        records.append(item)
+        endpoints.append(endpoint)
+    unique_endpoints = sorted(set(endpoints))
+    return NormalizedSecurityResult(
+        tool="katana",
+        target=target,
+        summary={
+            "endpoints": len(unique_endpoints),
+            "malformed_records": malformed,
+            "rejected_out_of_scope": rejected,
+        },
+        findings=[],
+        data={"endpoints": unique_endpoints, "records": records},
+    )
+
+
+def parse_holehe(stdout: str, target: str) -> NormalizedSecurityResult:
+    """Parse Holehe CLI output (strip ANSI, classify registered/not-registered/unknown)."""
+    registered: List[Dict[str, str]] = []
+    not_registered: List[Dict[str, str]] = []
+    unknown: List[Dict[str, str]] = []
+    clean = _ANSI_ESCAPE_RE.sub("", stdout or "")
+    for line in clean.splitlines():
+        m = _HOLEHE_LINE_RE.match(line.strip())
+        if not m:
+            continue
+        marker, svc_name, details = m.group(1), m.group(2), m.group(3).strip()
+        entry = {"service": svc_name, "details": details}
+        if marker == "+":
+            registered.append(entry)
+        elif marker == "-":
+            not_registered.append(entry)
+        else:
+            unknown.append({**entry, "status": "rate-limited" if marker == "x" else "error"})
+    checked_m = _HOLEHE_CHECKED_RE.search(clean)
+    services_checked = (
+        int(checked_m.group(1))
+        if checked_m
+        else len(registered) + len(not_registered) + len(unknown)
+    )
+    findings = [
+        ParsedFinding(
+            title=f"Registration detected: {item['service']}",
+            severity="info",
+            finding_type="account-registration",
+            location=target,
+            evidence=json.dumps(item, sort_keys=True),
+            metadata=item,
+        )
+        for item in registered
+    ]
+    return NormalizedSecurityResult(
+        tool="holehe",
+        target=target,
+        summary={
+            "services_checked": services_checked,
+            "registered": len(registered),
+            "not_registered": len(not_registered),
+            "unknown": len(unknown),
+        },
+        findings=findings,
+        data={
+            "registered_services": registered,
+            "not_registered_services": not_registered,
+            "unknown_services": unknown,
+        },
+    )
