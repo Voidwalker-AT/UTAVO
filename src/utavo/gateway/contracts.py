@@ -260,4 +260,22 @@ OPERATION_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "format": "json|markdown|compact",
         },
     },
+    "list_security_profiles": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "List UTAVO integrated security profiles and their authorization/scope gates.",
+        "inputs": {},
+    },
+    "run_security_assessment": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Run a read-only evidence-backed security assessment with secret redaction.",
+        "inputs": {"target": "path str", "mode": "INTERNAL|EXTERNAL|COMBINED", "profile_id": "str"},
+    },
+    "run_loopback_resilience_lab": {
+        "access": "execution",
+        "requires_approval": True,
+        "summary": "Run the strictly loopback-only (127.0.0.1) resilience lab (requires local --allow-execution and approved=true).",
+        "inputs": {"mode": "BASELINE|BURST|DEFENSE_COMPARISON", "approved": "bool"},
+    },
 }

@@ -5,12 +5,23 @@ type TabId =
   | "overview"
   | "intelligence"
   | "planning"
+  | "security"
   | "verification"
   | "results"
   | "evidence"
   | "comparison"
   | "catalog"
   | "settings";
+
+interface BackendHealth {
+  healthy: boolean;
+  resolution_source: string;
+  executable: string | null;
+  prefix_args: string[];
+  version: string | null;
+  error: string | null;
+  recovery_guidance: string | null;
+}
 
 interface GatewayResult {
   ok: boolean;
@@ -27,7 +38,10 @@ export default function App() {
   const [tab, setTab] = useState<TabId>("overview");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [busy, setBusy] = useState(false);
+  const [backendHealth, setBackendHealth] = useState<BackendHealth | null>(null);
   const [doctor, setDoctor] = useState<GatewayResult | null>(null);
+  const [securityTarget, setSecurityTarget] = useState("");
+  const [securityRes, setSecurityRes] = useState<GatewayResult | null>(null);
   const [projectPath, setProjectPath] = useState("");
   const [projectName, setProjectName] = useState("");
   const [projectId, setProjectId] = useState("");
@@ -64,7 +78,19 @@ export default function App() {
   };
 
   useEffect(() => {
-    void callUtavo(["doctor", "--json"], setDoctor);
+    void (async () => {
+      try {
+        const health = await invoke<BackendHealth>("check_utavo_backend_health");
+        setBackendHealth(health);
+        if (health.healthy) {
+          await callUtavo(["doctor", "--json"], setDoctor);
+        } else {
+          setErr(health.error || "UTAVO backend unavailable.");
+        }
+      } catch (e) {
+        setErr(String(e));
+      }
+    })();
   }, []);
 
   const handleCancel = async () => {
@@ -108,6 +134,7 @@ export default function App() {
             ["overview", "Overview & Health"],
             ["intelligence", "Project Intelligence"],
             ["planning", "Qualification Planning"],
+            ["security", "Security & Resilience"],
             ["verification", "Live Verification"],
             ["results", "Results & Evidence"],
             ["evidence", "Evidence Explorer"],
@@ -132,13 +159,29 @@ export default function App() {
       </aside>
 
       <main className="utavo-main">
-        {err && <div className="eng-panel eng-badge-fail">Error: {err}</div>}
+        {err && (
+          <div className="eng-panel eng-badge-fail">
+            <div>Error: {err}</div>
+            {backendHealth && !backendHealth.healthy && backendHealth.recovery_guidance && (
+              <div style={{ marginTop: 6, fontSize: "0.9em" }}>
+                Recovery: {backendHealth.recovery_guidance}
+              </div>
+            )}
+          </div>
+        )}
 
         {tab === "overview" && (
           <section className="eng-panel">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <h2>UTAVO Platform Overview & Health</h2>
               <div style={{ display: "flex", gap: 8 }}>
+                {backendHealth && (
+                  <span className={`eng-badge ${backendHealth.healthy ? "eng-badge-pass" : "eng-badge-fail"}`}>
+                    {backendHealth.healthy
+                      ? `Backend: ${backendHealth.version} (${backendHealth.resolution_source})`
+                      : "Backend Unavailable"}
+                  </span>
+                )}
                 <button disabled={busy} onClick={() => callUtavo(["doctor", "--json"], setDoctor)}>
                   Run Doctor
                 </button>
@@ -231,6 +274,44 @@ export default function App() {
               </button>
             </div>
             {renderResult(planRes, "Generate or execute a qualification plan by Project ID / Plan ID.")}
+          </section>
+        )}
+
+        {tab === "security" && (
+          <section className="eng-panel">
+            <h2>Integrated Security Assessment & Loopback Resilience Lab</h2>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+              <button disabled={busy} onClick={() => callUtavo(["security", "profiles", "--json"], setSecurityRes)}>
+                List Security Profiles
+              </button>
+              <input
+                value={securityTarget}
+                onChange={(e) => setSecurityTarget(e.target.value)}
+                placeholder="Repository path for read-only security assessment"
+                style={{ flex: 2, minWidth: 240 }}
+              />
+              <button
+                disabled={busy || !securityTarget.trim()}
+                onClick={() => callUtavo(["security", "assess", securityTarget.trim(), "--json"], setSecurityRes)}
+              >
+                Assess Repository
+              </button>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  callUtavo(
+                    ["security", "resilience-lab", "--mode", "DEFENSE_COMPARISON", "--approved", "--json"],
+                    setSecurityRes
+                  )
+                }
+              >
+                Run Loopback Resilience Lab
+              </button>
+            </div>
+            {renderResult(
+              securityRes,
+              "Inspect security profiles, run read-only repository security assessments with secret redaction, or run the 127.0.0.1 loopback resilience lab."
+            )}
           </section>
         )}
 

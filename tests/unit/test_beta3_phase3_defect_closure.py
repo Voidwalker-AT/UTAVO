@@ -19,7 +19,7 @@ def test_capability_discovery_matches_mcp_tool_surface(tmp_path: Path) -> None:
     mcp_src = (Path(__file__).resolve().parents[2] / "src" / "utavo" / "mcp" / "server.py").read_text(encoding="utf-8")
     mcp_tools = set(re.findall(r'"name":\s*"([a-z0-9_]+)"', mcp_src))
 
-    assert len(mcp_tools) == 21
+    assert len(mcp_tools) == 24
     assert gw_ops == mcp_tools, f"Mismatch: gw-mcp={gw_ops - mcp_tools}, mcp-gw={mcp_tools - gw_ops}"
 
 

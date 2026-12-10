@@ -69,7 +69,7 @@ def main(
     ctx.obj = {"db_path": db.db_path, "db": db}
 
 
-from .commands import agent, mcp, project, qualify, testing, verify  # noqa: E402
+from .commands import agent, mcp, project, qualify, security, testing, verify  # noqa: E402
 
 app.add_typer(project.project_app, name="project", help="Manage projects and static discovery")
 app.add_typer(testing.def_app, name="def", help="Manage reusable test definitions")
@@ -84,6 +84,11 @@ app.add_typer(
     verify.verify_app,
     name="verify",
     help="Consolidated product verification combining centralized qualification and L4 suites",
+)
+app.add_typer(
+    security.security_app,
+    name="security",
+    help="Integrated security profiles, evidence-backed assessments, and loopback resilience lab",
 )
 app.add_typer(
     agent.agent_app,

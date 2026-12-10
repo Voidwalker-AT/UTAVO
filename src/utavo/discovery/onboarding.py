@@ -833,10 +833,38 @@ def inspect_project_for_onboarding(project_root: Path) -> OnboardingReport:
                 cb.validation_reason = f"Multiple nn.Module candidates found ({len(dl_candidate_models)}); confirm target class '{cls_name}' (init_args={init_args})."
             candidate_bindings.append(cb)
 
+    # Product-boundary reasoning: separate primary product surface from embedded internal subsystems
+    # (general architectural rules, zero hardcoded project names)
+    has_agent_primary = "ai.agent_execution" in ev_by_cat
+    has_orchestrator_primary = "systems.runtime_orchestrator" in ev_by_cat
+    has_desktop_primary = "software.desktop_application" in ev_by_cat
+    dl_cats_present = [
+        c for c in ev_by_cat
+        if c.startswith("deep_learning.") and c != "deep_learning.automatic_differentiation_engine"
+    ]
+
+    if has_agent_primary and dl_cats_present:
+        # An AI agent with embedded vision/ML models (e.g. perception/grounding/OCR) is primarily an AI agent;
+        # record the embedded model as an internal component and demote secondary DL suggestions.
+        internal_components.append(f"embedded_ml_subsystem:{', '.join(sorted(dl_cats_present))}")
+        for dc in dl_cats_present:
+            ev_by_cat[dc] = ev_by_cat[dc][:1]  # demote to single-signal secondary
+
+    if has_orchestrator_primary and has_desktop_primary:
+        internal_components.append("companion_desktop_gui:software.desktop_application")
+
     suggestions: List[ClassificationSuggestion] = []
     for cat, evs in ev_by_cat.items():
         distinct_signals = {e.signal for e in evs}
         confidence = "high" if len(distinct_signals) >= 2 else "medium"
+        if has_agent_primary and cat in dl_cats_present:
+            confidence = "low"
+        if has_agent_primary and cat == "ai.agent_execution":
+            confidence = "high"
+        if has_orchestrator_primary and cat == "software.desktop_application":
+            confidence = "low"
+        if has_desktop_primary and cat == "database.relational" and sqlite_internal_files:
+            confidence = "low"
         is_dl_model_cat = cat in {
             "deep_learning.model_experiment",
             "deep_learning.image_classifier",
@@ -859,6 +887,7 @@ def inspect_project_for_onboarding(project_root: Path) -> OnboardingReport:
             )
         )
 
+    _CONF_RANK = {"high": 0, "medium": 1, "low": 2}
     _SPECIFICITY_RANK = {
         "systems.runtime_orchestrator": 0,
         "ai.agent_execution": 0,
@@ -877,7 +906,7 @@ def inspect_project_for_onboarding(project_root: Path) -> OnboardingReport:
     }
     suggestions.sort(
         key=lambda s: (
-            0 if s.confidence == "high" else 1,
+            _CONF_RANK.get(s.confidence, 2),
             _SPECIFICITY_RANK.get(s.category, 5),
             -len(s.evidence),
             s.category,

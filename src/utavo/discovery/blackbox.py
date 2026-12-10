@@ -43,6 +43,7 @@ class BlackBoxInspectionReport(BaseModel):
     target: str
     target_class: TargetClass
     read_only_verified: bool = True
+    interface_category: str = "software.unknown"
     inferred_domain: str = "software"
     inferred_category: str = "software.unknown"
     confidence: str = "medium"
@@ -51,6 +52,7 @@ class BlackBoxInspectionReport(BaseModel):
     service_metadata: Optional[WindowsServiceMetadata] = None
     safe_probe_output: Optional[str] = None
     safe_probe_exit_code: Optional[int] = None
+    safe_help_excerpt: Optional[str] = None
     safety_decision: str = SafetyDecision.ALLOW_READ_ONLY.value
     evidence: List[str] = Field(default_factory=list)
     warnings: List[str] = Field(default_factory=list)
@@ -160,8 +162,47 @@ def inspect_windows_service_readonly(service_name: str) -> BlackBoxInspectionRep
     )
 
 
+def _infer_functional_domain_from_help(help_text: str, default_category: str) -> tuple[str, str, str, List[str]]:
+    """Infer functional domain/category from approved read-only --help/--version output (no hardcoded binary names)."""
+    low = (help_text or "").lower()
+    if not low.strip():
+        return "software", default_category, "medium", []
+
+    orch_tokens = ("runtime", "vault", "toolchain", "environment", "orchestrat", "manifest", "session", "materialize", "isolate", "doctor")
+    orch_hits = [t for t in orch_tokens if t in low]
+    if len(orch_hits) >= 3:
+        return (
+            "systems",
+            "systems.runtime_orchestrator",
+            "high",
+            [f"Read-only --help taxonomy matched runtime orchestrator signals: {', '.join(orch_hits[:6])}"],
+        )
+
+    qual_tokens = ("qualify", "verify", "suite", "catalog", "evidence", "retest", "benchmark")
+    qual_hits = [t for t in qual_tokens if t in low]
+    if len(qual_hits) >= 3:
+        return (
+            "software",
+            "software.verification_platform",
+            "high",
+            [f"Read-only --help taxonomy matched verification platform signals: {', '.join(qual_hits[:6])}"],
+        )
+
+    net_tokens = ("serve", "listen", "port", "bind", "http", "proxy", "endpoint")
+    net_hits = [t for t in net_tokens if t in low]
+    if len(net_hits) >= 3:
+        return (
+            "networking",
+            "networking.http_api",
+            "medium",
+            [f"Read-only --help taxonomy matched network service signals: {', '.join(net_hits[:6])}"],
+        )
+
+    return "software", default_category, "medium", []
+
+
 def inspect_blackbox_executable(exe_path: Path, run_safe_version_probe: bool = False) -> BlackBoxInspectionReport:
-    """Inspect a black-box executable with optional allowlisted --version probe."""
+    """Inspect a black-box executable with optional allowlisted --version/--help read-only probes."""
     if not exe_path.is_file():
         return BlackBoxInspectionReport(
             target=str(exe_path),
@@ -173,7 +214,11 @@ def inspect_blackbox_executable(exe_path: Path, run_safe_version_probe: bool = F
     ev = [f"PE header parsed: arch={pe.architecture}, subsystem={pe.subsystem}, size={pe.size_bytes}"]
     probe_out = None
     probe_rc = None
+    help_excerpt = None
     safety_dec = SafetyDecision.ALLOW_READ_ONLY.value
+    inferred_domain = "software"
+    inferred_category = pe.inferred_category
+    confidence = "high" if pe.is_pe else "low"
 
     if run_safe_version_probe and pe.subsystem == "console":
         auth = evaluate_execution_authority(
@@ -192,16 +237,38 @@ def inspect_blackbox_executable(exe_path: Path, run_safe_version_probe: bool = F
             except Exception as exc:
                 ev.append(f"Allowlisted --version probe failed safely: {exc}")
 
+        auth_help = evaluate_execution_authority(
+            TargetClass.INSTALLED_APPLICATION,
+            str(exe_path),
+            "probe",
+            ["--help"],
+        )
+        if auth_help.decision in {SafetyDecision.ALLOW, SafetyDecision.ALLOW_READ_ONLY}:
+            try:
+                ph = subprocess.run([str(exe_path), "--help"], capture_output=True, text=True, timeout=10, encoding="utf-8", errors="replace")
+                raw_help = (ph.stdout or ph.stderr or "").strip()
+                if raw_help:
+                    help_excerpt = raw_help[:1200]
+                    combined = f"{probe_out or ''}\n{raw_help}"
+                    inferred_domain, inferred_category, confidence, help_ev = _infer_functional_domain_from_help(
+                        combined, pe.inferred_category
+                    )
+                    ev.extend(help_ev)
+            except Exception as exc:
+                ev.append(f"Allowlisted --help probe failed safely: {exc}")
+
     return BlackBoxInspectionReport(
         target=str(exe_path),
         target_class=TargetClass.INSTALLED_APPLICATION if run_safe_version_probe else TargetClass.BLACKBOX_EXECUTABLE,
         read_only_verified=True,
-        inferred_domain="software",
-        inferred_category=pe.inferred_category,
-        confidence="high" if pe.is_pe else "low",
+        interface_category=pe.inferred_category,
+        inferred_domain=inferred_domain,
+        inferred_category=inferred_category,
+        confidence=confidence,
         pe_metadata=pe,
         safe_probe_output=probe_out,
         safe_probe_exit_code=probe_rc,
+        safe_help_excerpt=help_excerpt,
         safety_decision=safety_dec,
         evidence=ev,
     )

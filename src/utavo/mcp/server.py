@@ -23,7 +23,7 @@ MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "utavo-mcp"
 from .. import __version__ as SERVER_VERSION
 
-_EXECUTION_TOOLS = {"execute_approved_plan", "execute_retest"}
+_EXECUTION_TOOLS = {"execute_approved_plan", "execute_retest", "run_loopback_resilience_lab"}
 
 
 def _tool_definitions() -> List[Dict[str, Any]]:
@@ -364,6 +364,44 @@ def _tool_definitions() -> List[Dict[str, Any]]:
             },
             "annotations": {"readOnlyHint": True, "destructiveHint": False},
         },
+        {
+            "name": "list_security_profiles",
+            "description": "List UTAVO integrated security profiles and their authorization/scope gates.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "run_security_assessment",
+            "description": "Run a read-only evidence-backed security assessment (secret redaction, unsafe execution, path traversal, lockfile/config audit).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string"},
+                    "mode": {"type": "string", "enum": ["INTERNAL", "EXTERNAL", "COMBINED"], "default": "INTERNAL"},
+                    "profile_id": {"type": "string", "default": "internal-repository"},
+                },
+                "required": ["target"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "run_loopback_resilience_lab",
+            "description": "Run the strictly loopback-only (127.0.0.1) resilience lab (requires local --allow-execution and approved=true).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mode": {"type": "string", "enum": ["BASELINE", "BURST", "DEFENSE_COMPARISON"], "default": "BASELINE"},
+                    "target_url": {"type": "string"},
+                    "request_count": {"type": "integer", "minimum": 1, "maximum": 100, "default": 12},
+                    "concurrency": {"type": "integer", "minimum": 1, "maximum": 16, "default": 4},
+                    "approved": {"type": "boolean"},
+                },
+                "required": ["approved"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
     ]
 
 
@@ -584,6 +622,39 @@ class UtavoMcpServer:
             return gw.suggest_onboarding(str(a["project_path"]))
         if name == "get_verification_report":
             return gw.generate_verification_report(str(a["run_id"]), fmt=str(a.get("format", "json")))
+        if name == "list_security_profiles":
+            from ..security import list_security_profiles
+
+            return gw._ok(name, {"profiles": [p.model_dump(mode="json") for p in list_security_profiles()]})
+        if name == "run_security_assessment":
+            from ..security import AssessmentMode, evaluate_profile_readiness, run_security_assessment
+
+            target = str(a["target"])
+            profile_id = str(a.get("profile_id", "internal-repository"))
+            mode_enum = AssessmentMode(str(a.get("mode", "INTERNAL")).upper())
+            readiness = evaluate_profile_readiness(profile_id, target, approved=False)
+            if not readiness.ready:
+                return gw._err(
+                    name,
+                    GatewayErrorCode.APPROVAL_REQUIRED,
+                    f"Profile readiness blocked ({readiness.decision}): {'; '.join(readiness.reasons)}",
+                )
+            report = run_security_assessment(target, mode=mode_enum, profile_id=profile_id)
+            return gw._ok(name, report.model_dump(mode="json"))
+        if name == "run_loopback_resilience_lab":
+            from ..security import ResilienceMode, run_loopback_resilience_lab
+
+            try:
+                report = run_loopback_resilience_lab(
+                    mode=ResilienceMode(str(a.get("mode", "BASELINE")).upper()),
+                    target_url=a.get("target_url"),
+                    request_count=int(a.get("request_count", 12)),
+                    concurrency=int(a.get("concurrency", 4)),
+                    approved=bool(a.get("approved", False)),
+                )
+            except (PermissionError, ValueError) as exc:
+                return gw._err(name, GatewayErrorCode.APPROVAL_REQUIRED, str(exc))
+            return gw._ok(name, report.model_dump(mode="json"))
         return gw._err(name, GatewayErrorCode.UNSUPPORTED_OPERATION, f"Unhandled tool: {name!r}")
 
     def _wrap_tool_result(self, resp: GatewayResponse) -> Dict[str, Any]:
