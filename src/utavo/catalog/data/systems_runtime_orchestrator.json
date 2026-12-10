@@ -234,6 +234,54 @@
         "protocol"
       ],
       "acceptance_criteria": "capabilities succeeds, request_id echoed, unknown action returns structured error."
+    },
+    {
+      "id": "orchestrator.no_permanent_project_envs_under_legacy_flags",
+      "version": "1.0.0",
+      "level": "L3",
+      "title": "Zero permanent project-specific environments even under legacy flags",
+      "description": "Verifies invoking the orchestrator with legacy persistence flags or persistent manifest policy never creates permanent project-specific trees in the declared permanent environment directory, routing instead to reclaimable temporary sessions.",
+      "mandatory": true,
+      "domains": [
+        "systems"
+      ],
+      "categories": [
+        "systems.runtime_orchestrator"
+      ],
+      "capabilities": [
+        "orchestrator.canonical_convergence"
+      ],
+      "check_kind": "orchestrator.no_permanent_project_envs_under_legacy_flags",
+      "acceptance_criteria": "Execution exits 0, permanent_envs_created == 0, session_reclaimed == true.",
+      "adapter_type": "native_runtime_orchestrator",
+      "conflicts_with": [],
+      "metadata": {
+        "domain": "systems"
+      }
+    },
+    {
+      "id": "orchestrator.canonical_resource_mutation_isolation",
+      "version": "1.0.0",
+      "level": "L3",
+      "title": "Canonical resource mutation isolation across sessions",
+      "description": "Verifies direct file mutation and replacement inside a materialized session cannot corrupt canonical vault resources or a concurrent peer session.",
+      "mandatory": true,
+      "domains": [
+        "systems"
+      ],
+      "categories": [
+        "systems.runtime_orchestrator"
+      ],
+      "capabilities": [
+        "orchestrator.canonical_convergence"
+      ],
+      "check_kind": "orchestrator.canonical_resource_mutation_isolation",
+      "acceptance_criteria": "Mutated session exits 0, canonical_store_intact == true, peer_session_intact == true.",
+      "adapter_type": "native_runtime_orchestrator",
+      "conflicts_with": [],
+      "metadata": {
+        "domain": "systems"
+      }
     }
   ],
   "profiles": [
@@ -264,6 +312,10 @@
         "orchestrator.autonomous_governance": [
           "orchestrator.runtime_only_no_dep_bloat",
           "orchestrator.structured_agent_protocol"
+        ],
+        "orchestrator.canonical_convergence": [
+          "orchestrator.no_permanent_project_envs_under_legacy_flags",
+          "orchestrator.canonical_resource_mutation_isolation"
         ]
       },
       "required_contract_fields": [

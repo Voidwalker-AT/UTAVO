@@ -185,4 +185,39 @@ def evaluate_runtime_orchestrator_observations(
             observed,
         )
 
+    if check_kind == "orchestrator.no_permanent_project_envs_under_legacy_flags":
+        if (
+            observed.get("exit_code") == 0
+            and observed.get("marker_present") is True
+            and observed.get("permanent_envs_created") == 0
+            and observed.get("session_reclaimed") is True
+        ):
+            return (
+                RequirementVerdict.PASSED,
+                "Legacy persistence flags routed to temporary sessions with 0 permanent project environments created.",
+                observed,
+            )
+        return (
+            RequirementVerdict.FAILED,
+            f"Permanent project-specific environment retirement violated: {observed}",
+            observed,
+        )
+
+    if check_kind == "orchestrator.canonical_resource_mutation_isolation":
+        if (
+            observed.get("mutation_exit_code") == 0
+            and observed.get("canonical_store_intact") is True
+            and observed.get("peer_session_intact") is True
+        ):
+            return (
+                RequirementVerdict.PASSED,
+                "Session-local file mutation and replacement did not corrupt canonical vault resources or peer session.",
+                observed,
+            )
+        return (
+            RequirementVerdict.FAILED,
+            f"Canonical resource mutation isolation violated: {observed}",
+            observed,
+        )
+
     return RequirementVerdict.UNSUPPORTED, f"Unsupported orchestrator check_kind: {check_kind!r}", observed
