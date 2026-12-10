@@ -69,9 +69,10 @@ def main(
     ctx.obj = {"db_path": db.db_path, "db": db}
 
 
-from .commands import agent, mcp, project, qualify, security, testing, verify  # noqa: E402
+from .commands import agent, mcp, project, qualify, security, testing, verify, workbench  # noqa: E402
 
 app.add_typer(project.project_app, name="project", help="Manage projects and static discovery")
+app.add_typer(workbench.workbench_app, name="workbench", help="Editable architecture/module mapping, custom test validation, scoped planning, automation policy, and backlog")
 app.add_typer(testing.def_app, name="def", help="Manage reusable test definitions")
 app.add_typer(testing.suite_app, name="suite", help="Manage project-specific test suites")
 app.add_typer(testing.run_app, name="run", help="Execute approved suites via ULVO and compare runs")

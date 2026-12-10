@@ -23,7 +23,13 @@ MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "utavo-mcp"
 from .. import __version__ as SERVER_VERSION
 
-_EXECUTION_TOOLS = {"execute_approved_plan", "execute_retest", "run_loopback_resilience_lab"}
+_EXECUTION_TOOLS = {
+    "execute_approved_plan",
+    "execute_retest",
+    "run_loopback_resilience_lab",
+    "approve_custom_test",
+    "set_automation_policy",
+}
 
 
 def _tool_definitions() -> List[Dict[str, Any]]:
@@ -402,6 +408,179 @@ def _tool_definitions() -> List[Dict[str, Any]]:
             },
             "annotations": {"readOnlyHint": False, "destructiveHint": False},
         },
+        {
+            "name": "discover_architecture",
+            "description": "Discover or refresh a versioned editable product architecture map while preserving user-locked manual overrides.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"project_id": {"type": "string"}},
+                "required": ["project_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "get_architecture",
+            "description": "Retrieve the latest persisted product architecture map (modules, dependencies, conflicts, stale bindings).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"project_id": {"type": "string"}},
+                "required": ["project_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "create_module",
+            "description": "Create a user-owned logical module node in the project's editable architecture map.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "kind": {"type": "string", "default": "service"},
+                    "description": {"type": "string", "default": ""},
+                    "source_bindings": {"type": "array", "items": {"type": "string"}},
+                    "domains": {"type": "array", "items": {"type": "string"}},
+                    "dependencies": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["project_id", "id", "name"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "create_custom_test",
+            "description": "Create a structured, versioned custom test specification in draft state (requires validation and approval before execution).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "description": {"type": "string", "default": ""},
+                    "test_type": {
+                        "type": "string",
+                        "enum": [
+                            "catalog",
+                            "project_native",
+                            "declarative",
+                            "executable_script",
+                            "imported_pack",
+                            "manual_procedure",
+                            "agent_proposed",
+                        ],
+                        "default": "agent_proposed",
+                    },
+                    "target_scope": {"type": "string", "enum": ["whole_product", "module"], "default": "module"},
+                    "module_ids": {"type": "array", "items": {"type": "string"}},
+                    "command_or_script": {"type": "string"},
+                    "expected_observations": {"type": "object"},
+                    "evaluation_method": {"type": "string", "default": "independent_evaluator"},
+                },
+                "required": ["project_id", "name"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "validate_custom_test",
+            "description": "Validate a custom test specification for target binding, safety boundaries, and reproducibility without executing target code.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"test_id": {"type": "string"}},
+                "required": ["test_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "approve_custom_test",
+            "description": "Approve a validated custom test specification (requires local --allow-execution).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "test_id": {"type": "string"},
+                    "approved_by": {"type": "string"},
+                },
+                "required": ["test_id", "approved_by"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "resolve_scoped_plan",
+            "description": "Resolve a scoped test plan (whole product, single module, selected modules, cross-module integration, custom test, or retest).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "scope_kind": {
+                        "type": "string",
+                        "enum": [
+                            "whole_product",
+                            "selected_modules",
+                            "single_module",
+                            "selected_features",
+                            "cross_module_integration",
+                            "selected_requirements",
+                            "selected_tests",
+                            "regression",
+                            "security",
+                            "performance",
+                            "custom",
+                        ],
+                    },
+                    "module_ids": {"type": "array", "items": {"type": "string"}},
+                    "requirement_ids": {"type": "array", "items": {"type": "string"}},
+                    "test_ids": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["project_id", "scope_kind"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "get_automation_policy",
+            "description": "Retrieve the project's active automation policy preset, granular permissions, and hard safety boundaries.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"project_id": {"type": "string"}},
+                "required": ["project_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "set_automation_policy",
+            "description": "Configure the project's automation preset and safe permission overrides (requires local --allow-execution).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "preset": {
+                        "type": "string",
+                        "enum": ["manual", "assisted", "automatic"],
+                    },
+                    "overrides": {"type": "object"},
+                    "preapproved_scope_kinds": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["project_id", "preset"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "generate_improvement_backlog",
+            "description": "Generate an evidence-backed engineering improvement backlog (confirmed defects, coverage gaps, stale bindings, invalidated approvals).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"project_id": {"type": "string"}},
+                "required": ["project_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
     ]
 
 
@@ -655,6 +834,56 @@ class UtavoMcpServer:
             except (PermissionError, ValueError) as exc:
                 return gw._err(name, GatewayErrorCode.APPROVAL_REQUIRED, str(exc))
             return gw._ok(name, report.model_dump(mode="json"))
+        if name == "discover_architecture":
+            return gw.discover_architecture(str(a["project_id"]))
+        if name == "get_architecture":
+            return gw.get_architecture(str(a["project_id"]))
+        if name == "create_module":
+            return gw.create_module(
+                str(a["project_id"]),
+                id=str(a["id"]),
+                name=str(a["name"]),
+                kind=str(a.get("kind", "service")),
+                description=str(a.get("description", "")),
+                source_bindings=a.get("source_bindings"),
+                domains=a.get("domains"),
+                dependencies=a.get("dependencies"),
+            )
+        if name == "create_custom_test":
+            return gw.create_custom_test(
+                str(a["project_id"]),
+                name=str(a["name"]),
+                description=str(a.get("description", "")),
+                test_type=str(a.get("test_type", "agent_proposed")),
+                target_scope=str(a.get("target_scope", "module")),
+                module_ids=a.get("module_ids"),
+                command_or_script=a.get("command_or_script"),
+                expected_observations=a.get("expected_observations"),
+                evaluation_method=str(a.get("evaluation_method", "independent_evaluator")),
+            )
+        if name == "validate_custom_test":
+            return gw.validate_custom_test(str(a["test_id"]))
+        if name == "approve_custom_test":
+            return gw.approve_custom_test(str(a["test_id"]), approved_by=str(a["approved_by"]))
+        if name == "resolve_scoped_plan":
+            return gw.resolve_scoped_plan(
+                str(a["project_id"]),
+                str(a["scope_kind"]),
+                module_ids=a.get("module_ids"),
+                requirement_ids=a.get("requirement_ids"),
+                test_ids=a.get("test_ids"),
+            )
+        if name == "get_automation_policy":
+            return gw.get_automation_policy(str(a["project_id"]))
+        if name == "set_automation_policy":
+            return gw.set_automation_policy(
+                str(a["project_id"]),
+                str(a["preset"]),
+                overrides=a.get("overrides"),
+                preapproved_scope_kinds=a.get("preapproved_scope_kinds"),
+            )
+        if name == "generate_improvement_backlog":
+            return gw.generate_improvement_backlog(str(a["project_id"]))
         return gw._err(name, GatewayErrorCode.UNSUPPORTED_OPERATION, f"Unhandled tool: {name!r}")
 
     def _wrap_tool_result(self, resp: GatewayResponse) -> Dict[str, Any]:

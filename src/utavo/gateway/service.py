@@ -1619,3 +1619,172 @@ class AgentGateway:
         except Exception as exc:
             return self._err("export_receipt_bundle", GatewayErrorCode.INVALID_INPUT, str(exc))
 
+    # ------------------------------------------------------------------
+    # Universal Testing Workbench (Phases 4-15)
+    # ------------------------------------------------------------------
+    def _workbench(self):
+        from ..workbench.service import WorkbenchService
+
+        return WorkbenchService(self.db)
+
+    def discover_architecture(self, project_id: str) -> GatewayResponse:
+        try:
+            rev = self._workbench().discover_architecture(project_id)
+            return self._ok("discover_architecture", rev.model_dump(mode="json"))
+        except Exception as exc:
+            return self._err("discover_architecture", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+    def get_architecture(self, project_id: str) -> GatewayResponse:
+        try:
+            rev = self._workbench().get_latest_architecture(project_id)
+            if rev is None:
+                return self._err(
+                    "get_architecture",
+                    GatewayErrorCode.NOT_FOUND,
+                    f"No architecture revision persisted for project {project_id!r}.",
+                )
+            return self._ok("get_architecture", rev.model_dump(mode="json"))
+        except Exception as exc:
+            return self._err("get_architecture", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+    def create_module(
+        self,
+        project_id: str,
+        *,
+        id: str,
+        name: str,
+        kind: str = "service",
+        description: str = "",
+        source_bindings: Optional[List[str]] = None,
+        domains: Optional[List[str]] = None,
+        dependencies: Optional[List[str]] = None,
+    ) -> GatewayResponse:
+        from ..workbench.models import MappingOrigin, ModuleKind, ModuleNode
+
+        try:
+            node = ModuleNode(
+                id=id,
+                name=name,
+                kind=ModuleKind(kind),
+                description=description,
+                source_bindings=list(source_bindings or []),
+                domains=list(domains or []),
+                dependencies=list(dependencies or []),
+                origin=MappingOrigin.MANUAL,
+                user_locked=True,
+            )
+            rev = self._workbench().create_module(project_id, node)
+            return self._ok("create_module", rev.model_dump(mode="json"))
+        except Exception as exc:
+            return self._err("create_module", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+    def create_custom_test(
+        self,
+        project_id: str,
+        *,
+        name: str,
+        description: str = "",
+        test_type: str = "agent_proposed",
+        target_scope: str = "module",
+        module_ids: Optional[List[str]] = None,
+        command_or_script: Optional[str] = None,
+        expected_observations: Optional[Dict[str, Any]] = None,
+        evaluation_method: str = "independent_evaluator",
+    ) -> GatewayResponse:
+        from ..workbench.models import CustomTestSpec, CustomTestType
+
+        try:
+            spec = CustomTestSpec(
+                project_id=project_id,
+                name=name,
+                description=description,
+                test_type=CustomTestType(test_type),
+                target_scope=target_scope,
+                module_ids=list(module_ids or []),
+                command_or_script=command_or_script,
+                expected_observations=dict(expected_observations or {"exit_code": 0}),
+                evaluation_method=evaluation_method,
+            )
+            created = self._workbench().create_custom_test(spec)
+            return self._ok("create_custom_test", created.model_dump(mode="json"))
+        except Exception as exc:
+            return self._err("create_custom_test", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+    def validate_custom_test(self, test_id: str) -> GatewayResponse:
+        try:
+            report = self._workbench().validate_custom_test(test_id)
+            return self._ok("validate_custom_test", report.model_dump(mode="json"))
+        except Exception as exc:
+            return self._err("validate_custom_test", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+    def approve_custom_test(self, test_id: str, *, approved_by: str) -> GatewayResponse:
+        try:
+            spec = self._workbench().approve_custom_test(test_id, approved_by=approved_by)
+            return self._ok("approve_custom_test", spec.model_dump(mode="json"))
+        except Exception as exc:
+            return self._err("approve_custom_test", GatewayErrorCode.APPROVAL_REQUIRED, str(exc))
+
+    def resolve_scoped_plan(
+        self,
+        project_id: str,
+        scope_kind: str,
+        *,
+        module_ids: Optional[List[str]] = None,
+        requirement_ids: Optional[List[str]] = None,
+        test_ids: Optional[List[str]] = None,
+    ) -> GatewayResponse:
+        from ..workbench.models import ScopeKind
+
+        try:
+            proposal = self._workbench().resolve_scoped_plan(
+                project_id,
+                ScopeKind(scope_kind),
+                module_ids=list(module_ids or []),
+                requirement_ids=list(requirement_ids or []),
+                test_ids=list(test_ids or []),
+            )
+            return self._ok("resolve_scoped_plan", proposal.model_dump(mode="json"))
+        except Exception as exc:
+            return self._err("resolve_scoped_plan", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+    def get_automation_policy(self, project_id: str) -> GatewayResponse:
+        try:
+            pol = self._workbench().get_automation_policy(project_id)
+            return self._ok("get_automation_policy", pol.model_dump(mode="json"))
+        except Exception as exc:
+            return self._err("get_automation_policy", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+    def set_automation_policy(
+        self,
+        project_id: str,
+        preset: str,
+        *,
+        overrides: Optional[Dict[str, bool]] = None,
+        preapproved_scope_kinds: Optional[List[str]] = None,
+    ) -> GatewayResponse:
+        from ..workbench.models import AutomationPreset, ScopeKind
+
+        try:
+            pol = self._workbench().set_automation_policy(
+                project_id,
+                AutomationPreset(preset),
+                overrides=overrides,
+                preapproved_scope_kinds=[ScopeKind(s) for s in (preapproved_scope_kinds or [])],
+            )
+            return self._ok("set_automation_policy", pol.model_dump(mode="json"))
+        except PermissionError as exc:
+            return self._err("set_automation_policy", GatewayErrorCode.EXECUTION_BLOCKED, str(exc))
+        except Exception as exc:
+            return self._err("set_automation_policy", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+    def generate_improvement_backlog(self, project_id: str) -> GatewayResponse:
+        try:
+            items = self._workbench().generate_improvement_backlog(project_id)
+            return self._ok(
+                "generate_improvement_backlog",
+                {"project_id": project_id, "items": [i.model_dump(mode="json") for i in items]},
+            )
+        except Exception as exc:
+            return self._err("generate_improvement_backlog", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+
