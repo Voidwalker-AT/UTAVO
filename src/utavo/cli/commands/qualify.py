@@ -178,7 +178,7 @@ def classify_product(
         raise typer.Exit(code=1) from e
 
     if json_output:
-        typer.echo(cls.model_dump_json(indent=2))
+        typer.echo(json.dumps(cls.model_dump(mode="json"), indent=2, ensure_ascii=True))
     else:
         console.print(f"[green]Classified project {cls.project_id}[/green]")
         console.print(f"  Profiles: {', '.join(cls.profile_ids) or '(derived from categories)'}")
@@ -207,7 +207,7 @@ def show_plan(
         raise typer.Exit(code=1) from e
 
     if json_output:
-        typer.echo(plan.model_dump_json(indent=2))
+        typer.echo(json.dumps(plan.model_dump(mode="json"), indent=2, ensure_ascii=True))
         return
 
     table = Table(title=f"Qualification Plan (Catalog v{plan.catalog_version})")
@@ -283,7 +283,7 @@ def run_qualification(
         raise typer.Exit(code=1) from e
 
     if json_output:
-        typer.echo(qrun.model_dump_json(indent=2))
+        typer.echo(json.dumps(qrun.model_dump(mode="json"), indent=2, ensure_ascii=True))
     else:
         color = "green" if qrun.verdict == QualificationVerdict.QUALIFIED else "red"
         console.print(f"[{color}]Verdict: {qrun.verdict.value}[/{color}] (Run ID: {qrun.id})")
@@ -336,7 +336,7 @@ def show_run(
         raise typer.Exit(code=1) from e
 
     if json_output:
-        typer.echo(qrun.model_dump_json(indent=2))
+        typer.echo(json.dumps(qrun.model_dump(mode="json"), indent=2, ensure_ascii=True))
         return
     console.print(f"Qualification Run {qrun.id} — Verdict: {qrun.verdict.value}")
     if qrun.plan_id:

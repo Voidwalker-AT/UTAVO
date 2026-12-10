@@ -58,13 +58,14 @@ class ReportingService:
                     "exit_code": r.exit_code,
                     "duration_ms": round(r.duration_ms, 2),
                     "message": r.message,
+                    "details": dict(r.details) if isinstance(r.details, dict) else {},
                 }
                 req_rows.append(row)
                 if r.verdict.value != "passed":
                     failures.append(row)
 
-        return {
-            "report_schema_version": "1.0",
+        report = {
+            "report_schema_version": "1.1",
             "generated_at": datetime.now().isoformat(),
             "project": {
                 "id": str(project.id),
@@ -100,6 +101,9 @@ class ReportingService:
             "failures": failures,
             "evidence_dir": qrun.evidence_dir if qrun else None,
         }
+        from .conclusions import build_universal_conclusion
+        report["conclusion"] = build_universal_conclusion(report)
+        return report
 
     def render_markdown(self, report: Dict[str, Any]) -> str:
         proj = report["project"]

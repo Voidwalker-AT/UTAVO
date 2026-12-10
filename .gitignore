@@ -63,3 +63,10 @@ proofstack.db-shm
 # Local configuration (keep this ignored)
 .utavo/
 .proofstack/
+
+# Desktop app dependencies and build artifacts
+node_modules/
+apps/*/dist/
+apps/*/src-tauri/gen/
+apps/*/src-tauri/target/
+

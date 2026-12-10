@@ -111,45 +111,10 @@ def build_sanitized_ulvo_env(ulvo_bin: Optional[str] = None) -> Dict[str, str]:
 
 
 def capture_source_identity(project_root: Path) -> Dict[str, Any]:
-    """Capture available source identity without inventing a Git revision for non-Git directories."""
-    git_marker = project_root / ".git"
-    if not git_marker.exists():
-        return {
-            "kind": "non_git_directory",
-            "git_head": None,
-            "git_dirty": None,
-            "note": "Non-Git directory; no Git revision invented. Recorded source identity does not prove every source byte remained unchanged.",
-        }
-    try:
-        head_proc = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=str(project_root),
-            capture_output=True,
-            text=True,
-            timeout=5.0,
-        )
-        stat_proc = subprocess.run(
-            ["git", "status", "--porcelain"],
-            cwd=str(project_root),
-            capture_output=True,
-            text=True,
-            timeout=5.0,
-        )
-        head_sha = head_proc.stdout.strip() if head_proc.returncode == 0 else None
-        dirty = bool(stat_proc.stdout.strip()) if stat_proc.returncode == 0 else None
-        return {
-            "kind": "git_repository",
-            "git_head": head_sha,
-            "git_dirty": dirty,
-            "note": "Git HEAD and working-tree dirty state at run time; does not cryptographically prove every untracked/unstaged byte.",
-        }
-    except (OSError, subprocess.SubprocessError):
-        return {
-            "kind": "git_unreadable",
-            "git_head": None,
-            "git_dirty": None,
-            "note": "Git metadata present but unreadable at run time.",
-        }
+    """Delegate to canonical source identity capture in ulvo_runner (including non-Git content manifests)."""
+    from .ulvo_runner import capture_source_identity as _canonical_capture
+
+    return _canonical_capture(project_root)
 
 
 class UlvoCliQualificationAdapter:

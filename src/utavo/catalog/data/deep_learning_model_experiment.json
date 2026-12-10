@@ -15,7 +15,8 @@
         "deep_learning.image_classifier",
         "deep_learning.sequence_model",
         "deep_learning.vision_multimodal",
-        "deep_learning.generative_model"
+        "deep_learning.generative_model",
+        "deep_learning.object_detector"
       ],
       "capabilities": [],
       "mandatory": true,
@@ -42,7 +43,8 @@
         "deep_learning.image_classifier",
         "deep_learning.sequence_model",
         "deep_learning.vision_multimodal",
-        "deep_learning.generative_model"
+        "deep_learning.generative_model",
+        "deep_learning.object_detector"
       ],
       "capabilities": [],
       "mandatory": true,
@@ -69,7 +71,8 @@
         "deep_learning.image_classifier",
         "deep_learning.sequence_model",
         "deep_learning.vision_multimodal",
-        "deep_learning.generative_model"
+        "deep_learning.generative_model",
+        "deep_learning.object_detector"
       ],
       "capabilities": [],
       "mandatory": true,
@@ -97,7 +100,8 @@
         "deep_learning.image_classifier",
         "deep_learning.sequence_model",
         "deep_learning.vision_multimodal",
-        "deep_learning.generative_model"
+        "deep_learning.generative_model",
+        "deep_learning.object_detector"
       ],
       "capabilities": [],
       "mandatory": true,
@@ -123,7 +127,8 @@
         "deep_learning.image_classifier",
         "deep_learning.sequence_model",
         "deep_learning.vision_multimodal",
-        "deep_learning.generative_model"
+        "deep_learning.generative_model",
+        "deep_learning.object_detector"
       ],
       "capabilities": [],
       "mandatory": true,
@@ -150,7 +155,8 @@
         "deep_learning.image_classifier",
         "deep_learning.sequence_model",
         "deep_learning.vision_multimodal",
-        "deep_learning.generative_model"
+        "deep_learning.generative_model",
+        "deep_learning.object_detector"
       ],
       "capabilities": [
         "dl.checkpoint_artifact"
@@ -179,7 +185,8 @@
         "deep_learning.image_classifier",
         "deep_learning.sequence_model",
         "deep_learning.vision_multimodal",
-        "deep_learning.generative_model"
+        "deep_learning.generative_model",
+        "deep_learning.object_detector"
       ],
       "capabilities": [
         "dl.training_pipeline"
@@ -208,7 +215,8 @@
         "deep_learning.image_classifier",
         "deep_learning.sequence_model",
         "deep_learning.vision_multimodal",
-        "deep_learning.generative_model"
+        "deep_learning.generative_model",
+        "deep_learning.object_detector"
       ],
       "capabilities": [
         "dl.data_leakage_guard"
@@ -237,7 +245,8 @@
         "deep_learning.image_classifier",
         "deep_learning.sequence_model",
         "deep_learning.vision_multimodal",
-        "deep_learning.generative_model"
+        "deep_learning.generative_model",
+        "deep_learning.object_detector"
       ],
       "capabilities": [
         "dl.gpu_acceleration"
@@ -267,7 +276,8 @@
         "deep_learning.image_classifier",
         "deep_learning.sequence_model",
         "deep_learning.vision_multimodal",
-        "deep_learning.generative_model"
+        "deep_learning.generative_model",
+        "deep_learning.object_detector"
       ],
       "capabilities": [
         "dl.verification_entrypoint"
@@ -296,7 +306,8 @@
         "deep_learning.image_classifier",
         "deep_learning.sequence_model",
         "deep_learning.vision_multimodal",
-        "deep_learning.generative_model"
+        "deep_learning.generative_model",
+        "deep_learning.object_detector"
       ],
       "capabilities": [
         "dl.behavioral_model_binding"
@@ -327,7 +338,8 @@
         "deep_learning.image_classifier",
         "deep_learning.sequence_model",
         "deep_learning.vision_multimodal",
-        "deep_learning.generative_model"
+        "deep_learning.generative_model",
+        "deep_learning.object_detector"
       ],
       "capabilities": [
         "dl.behavioral_training_binding"
@@ -359,7 +371,8 @@
         "deep_learning.image_classifier",
         "deep_learning.sequence_model",
         "deep_learning.vision_multimodal",
-        "deep_learning.generative_model"
+        "deep_learning.generative_model",
+        "deep_learning.object_detector"
       ],
       "capabilities": [
         "dl.behavioral_checkpoint_binding"
@@ -475,6 +488,60 @@
       "categories": [
         "deep_learning.vision_multimodal"
       ]
+    },
+    {
+      "id": "dl.category.object_detector_contract",
+      "version": "1.0.0",
+      "level": "L3",
+      "title": "Object Detector Bounding-Box & Confidence Contract (V2 Behavioral)",
+      "description": "Verifies bounded synthetic image input, finite bounding-box coordinates (dim>=4), valid box geometry, and finite bounded confidence scores.",
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.object_detector"
+      ],
+      "capabilities": [],
+      "mandatory": true,
+      "adapter_type": "ulvo_dl_model_experiment",
+      "check_kind": "dl.category.object_detector_contract",
+      "tags": [
+        "deep_learning",
+        "object_detection",
+        "behavioral",
+        "category"
+      ],
+      "acceptance_criteria": "Target object detector produces finite bounding boxes (dim>=4) with valid geometry and bounded finite scores."
+    },
+    {
+      "id": "dl.robustness.numerical_and_shape_perturbation",
+      "version": "1.0.0",
+      "level": "L3",
+      "title": "Deep Learning Numerical & Shape Perturbation Robustness (V3)",
+      "description": "Verifies batch-1 vs batch-N finiteness, deterministic eval invariance, mismatched-shape rejection, and extreme-scale numerical safety.",
+      "domains": [
+        "deep_learning"
+      ],
+      "categories": [
+        "deep_learning.model_experiment",
+        "deep_learning.image_classifier",
+        "deep_learning.sequence_model",
+        "deep_learning.vision_multimodal",
+        "deep_learning.generative_model",
+        "deep_learning.object_detector"
+      ],
+      "capabilities": [
+        "dl.robustness_v3"
+      ],
+      "mandatory": true,
+      "adapter_type": "ulvo_dl_model_experiment",
+      "check_kind": "dl.robustness.numerical_and_shape_perturbation",
+      "tags": [
+        "deep_learning",
+        "robustness",
+        "v3"
+      ],
+      "acceptance_criteria": "Target model satisfies V3 numerical, batch-size, determinism, and mismatched-shape perturbation criteria."
     }
   ],
   "profiles": [
@@ -520,6 +587,9 @@
         ],
         "dl.behavioral_checkpoint_binding": [
           "dl.capability.checkpoint_roundtrip_behavior"
+        ],
+        "dl.robustness_v3": [
+          "dl.robustness.numerical_and_shape_perturbation"
         ]
       },
       "required_contract_fields": [],
@@ -571,6 +641,9 @@
         ],
         "dl.behavioral_checkpoint_binding": [
           "dl.capability.checkpoint_roundtrip_behavior"
+        ],
+        "dl.robustness_v3": [
+          "dl.robustness.numerical_and_shape_perturbation"
         ]
       },
       "required_contract_fields": [],
@@ -622,6 +695,9 @@
         ],
         "dl.behavioral_checkpoint_binding": [
           "dl.capability.checkpoint_roundtrip_behavior"
+        ],
+        "dl.robustness_v3": [
+          "dl.robustness.numerical_and_shape_perturbation"
         ]
       },
       "required_contract_fields": [],
@@ -673,6 +749,9 @@
         ],
         "dl.behavioral_checkpoint_binding": [
           "dl.capability.checkpoint_roundtrip_behavior"
+        ],
+        "dl.robustness_v3": [
+          "dl.robustness.numerical_and_shape_perturbation"
         ]
       },
       "required_contract_fields": [],
@@ -724,6 +803,64 @@
         ],
         "dl.behavioral_checkpoint_binding": [
           "dl.capability.checkpoint_roundtrip_behavior"
+        ],
+        "dl.robustness_v3": [
+          "dl.robustness.numerical_and_shape_perturbation"
+        ]
+      },
+      "required_contract_fields": [],
+      "metadata": {
+        "protocol_version": "1.0",
+        "execution_mode": "ulvo_canonical_readonly"
+      }
+    },
+    {
+      "id": "deep_learning.object_detector",
+      "version": "1.0.0",
+      "domain": "deep_learning",
+      "category": "deep_learning.object_detector",
+      "title": "Deep Learning Object Detector Qualification Profile",
+      "description": "Centralized L0-L3 qualification profile for object detection models (YOLO, Faster R-CNN, SSD, DETR, custom box detectors).",
+      "mandatory_requirement_ids": [
+        "universal.ulvo_runtime_resolvable",
+        "deep_learning.project_root_valid",
+        "dl.model.dependency_manifest_valid",
+        "dl.model.source_syntax_integrity",
+        "dl.model.framework_runtime_probe",
+        "dl.model.reproducibility_controls",
+        "dl.model.finite_artifact_metrics",
+        "dl.category.object_detector_contract"
+      ],
+      "prerequisite_requirement_ids": [],
+      "optional_requirement_ids": [],
+      "capability_requirement_ids": {
+        "dl.checkpoint_artifact": [
+          "dl.capability.checkpoint_integrity"
+        ],
+        "dl.training_pipeline": [
+          "dl.capability.training_pipeline_structure"
+        ],
+        "dl.data_leakage_guard": [
+          "dl.capability.data_leakage_guard"
+        ],
+        "dl.gpu_acceleration": [
+          "dl.capability.device_portability"
+        ],
+        "dl.verification_entrypoint": [
+          "dl.capability.verification_entrypoint_present"
+        ],
+        "dl.behavioral_model_binding": [
+          "dl.capability.model_forward_behavior",
+          "dl.category.object_detector_contract"
+        ],
+        "dl.behavioral_training_binding": [
+          "dl.capability.training_step_behavior"
+        ],
+        "dl.behavioral_checkpoint_binding": [
+          "dl.capability.checkpoint_roundtrip_behavior"
+        ],
+        "dl.robustness_v3": [
+          "dl.robustness.numerical_and_shape_perturbation"
         ]
       },
       "required_contract_fields": [],

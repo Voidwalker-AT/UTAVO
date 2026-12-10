@@ -62,7 +62,7 @@ def verify_plan(
         raise typer.Exit(1)
 
     if as_json:
-        typer.echo(plan.model_dump_json(indent=2))
+        typer.echo(json.dumps(plan.model_dump(mode="json"), indent=2, ensure_ascii=True))
         return
 
     typer.echo(f"Consolidated Plan ID: {plan.consolidated_plan_id}")
@@ -118,7 +118,7 @@ def verify_run(
         raise typer.Exit(1)
 
     if as_json:
-        typer.echo(vrun.model_dump_json(indent=2))
+        typer.echo(json.dumps(vrun.model_dump(mode="json"), indent=2, ensure_ascii=True))
     else:
         typer.echo(f"Verification Run ID:    {vrun.id}")
         typer.echo(f"Overall Verdict:        {vrun.overall_verdict.value}")
@@ -165,7 +165,7 @@ def verify_show(
         raise typer.Exit(1)
 
     if as_json:
-        typer.echo(vrun.model_dump_json(indent=2))
+        typer.echo(json.dumps(vrun.model_dump(mode="json"), indent=2, ensure_ascii=True))
         return
     typer.echo(f"Verification Run ID:    {vrun.id}")
     typer.echo(f"Overall Verdict:        {vrun.overall_verdict.value}")

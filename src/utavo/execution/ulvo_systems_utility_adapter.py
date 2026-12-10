@@ -27,7 +27,7 @@ from ..models.testing import RuntimeIdentity
 from .constants import DEFAULT_SEED, PROTOCOL_VERSION
 from .qualification_evaluator import aggregate_qualification_verdict
 from .systems_utility_reference import evaluate_systems_utility_observations
-from .ulvo_runner import capture_source_identity
+from .ulvo_runner import capture_source_identity, scoped_ulvo_session, ulvo_active_session_flags
 
 
 def _is_pid_alive(pid: int) -> bool:
@@ -93,7 +93,7 @@ class UlvoSystemsUtilityAdapter:
         from .ulvo_runner import ulvo_keep_env_flags
 
         bres = run_bounded_command(
-            [ulvo_exe, "run", *ulvo_keep_env_flags(root_resolved), str(root_resolved)] + cmd,
+            [ulvo_exe, "run", *ulvo_active_session_flags(root_resolved), *ulvo_keep_env_flags(root_resolved), str(root_resolved)] + cmd,
             cwd=root_resolved,
             policy=pol,
             env=env,
@@ -218,10 +218,114 @@ class UlvoSystemsUtilityAdapter:
         observations: List[QualificationObservation] = []
         results: List[RequirementResult] = []
 
-        for r in plan.applicable_requirements:
-            rt0 = time.monotonic()
-            if r.adapter_type == "ulvo_runtime":
+        with scoped_ulvo_session(
+            ulvo_bin=ulvo_exe,
+            ulvo_env=None,
+            project_root=root_resolved,
+            evidence_dir=ev_dir,
+            timeout_seconds=max(self.timeout_seconds * 2.0, 30.0),
+        ):
+            for r in plan.applicable_requirements:
+                rt0 = time.monotonic()
+                if r.adapter_type == "ulvo_runtime":
+                    dur = (time.monotonic() - rt0) * 1000.0
+                    results.append(
+                        RequirementResult(
+                            requirement_id=r.requirement_id,
+                            requirement_version=r.requirement_version,
+                            level=r.level,
+                            mandatory=r.mandatory,
+                            adapter_type=r.adapter_type,
+                            check_kind=r.check_kind,
+                            verdict=RequirementVerdict.PASSED,
+                            exit_code=0,
+                            duration_ms=dur,
+                            message="ULVO runtime available for systems utility qualification.",
+                        )
+                    )
+                    continue
+
+                raw_obs: Dict[str, Any]
+                if r.check_kind == "systems.disposable_fs_safety":
+                    if expected_out.exists():
+                        expected_out.unlink()
+                    p = self._run_ulvo(ulvo_exe, root_resolved, valid_cmd, work_dir)
+                    raw_obs = {
+                        "exit_code": p.returncode,
+                        "within_boundary": expected_out.is_relative_to(work_dir),
+                        "output_exists": expected_out.is_file(),
+                        "stdout": (p.stdout or "")[:1024],
+                        "stderr": (p.stderr or "")[:1024],
+                    }
+                elif r.check_kind == "systems.deterministic_exit_codes":
+                    pv = self._run_ulvo(ulvo_exe, root_resolved, valid_cmd, work_dir)
+                    pi = self._run_ulvo(ulvo_exe, root_resolved, invalid_cmd, work_dir)
+                    raw_obs = {
+                        "valid_exit_code": pv.returncode,
+                        "invalid_exit_code": pi.returncode,
+                        "invalid_stderr": (pi.stderr or "")[:2048],
+                    }
+                elif r.check_kind == "systems.idempotent_repeat_execution":
+                    p1 = self._run_ulvo(ulvo_exe, root_resolved, valid_cmd, work_dir)
+                    d1 = (
+                        hashlib.sha256(expected_out.read_bytes()).hexdigest()
+                        if expected_out.is_file()
+                        else hashlib.sha256((p1.stdout or "").encode("utf-8")).hexdigest()
+                    )
+                    p2 = self._run_ulvo(ulvo_exe, root_resolved, valid_cmd, work_dir)
+                    d2 = (
+                        hashlib.sha256(expected_out.read_bytes()).hexdigest()
+                        if expected_out.is_file()
+                        else hashlib.sha256((p2.stdout or "").encode("utf-8")).hexdigest()
+                    )
+                    raw_obs = {
+                        "first_exit_code": p1.returncode,
+                        "second_exit_code": p2.returncode,
+                        "first_digest": d1,
+                        "second_digest": d2,
+                        "digests_match": d1 == d2,
+                    }
+                elif r.check_kind == "systems.owned_child_cleanup":
+                    pid_file = (work_dir / child_pid_rel).resolve()
+                    if pid_file.is_relative_to(work_dir) and pid_file.exists():
+                        pid_file.unlink()
+                    pc = self._run_ulvo(ulvo_exe, root_resolved, child_cmd, work_dir)
+                    child_pid: Optional[int] = None
+                    lingering = False
+                    if pid_file.is_relative_to(work_dir) and pid_file.is_file():
+                        try:
+                            child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+                            lingering = _is_pid_alive(child_pid)
+                        except (ValueError, OSError):
+                            child_pid = None
+                    raw_obs = {
+                        "exit_code": pc.returncode,
+                        "tracked_child_pid": child_pid,
+                        "lingering_child_alive": lingering,
+                    }
+                else:
+                    raw_obs = {"error": f"Unknown systems utility check_kind {r.check_kind!r}"}
+
+                ev_file = ev_dir / f"{r.requirement_id.replace('.', '_')}_utility.json"
+                ev_file.write_text(json.dumps(raw_obs, indent=2), encoding="utf-8")
+                verdict, msg, details = evaluate_systems_utility_observations(r.check_kind, raw_obs)
+                details = dict(details)
+                details["cases_file"] = str(ev_file)
                 dur = (time.monotonic() - rt0) * 1000.0
+                observations.append(
+                    QualificationObservation(
+                        requirement_id=r.requirement_id,
+                        requirement_version=r.requirement_version,
+                        level=r.level,
+                        mandatory=r.mandatory,
+                        adapter_type=r.adapter_type,
+                        check_kind=r.check_kind,
+                        exit_code=0 if verdict == RequirementVerdict.PASSED else 1,
+                        stdout_path=str(ev_file),
+                        duration_ms=dur,
+                        extra=raw_obs,
+                    )
+                )
                 results.append(
                     RequirementResult(
                         requirement_id=r.requirement_id,
@@ -230,111 +334,14 @@ class UlvoSystemsUtilityAdapter:
                         mandatory=r.mandatory,
                         adapter_type=r.adapter_type,
                         check_kind=r.check_kind,
-                        verdict=RequirementVerdict.PASSED,
-                        exit_code=0,
+                        verdict=verdict,
+                        exit_code=0 if verdict == RequirementVerdict.PASSED else 1,
                         duration_ms=dur,
-                        message="ULVO runtime available for systems utility qualification.",
+                        message=msg,
+                        stdout_path=str(ev_file),
+                        details=details,
                     )
                 )
-                continue
-
-            raw_obs: Dict[str, Any]
-            if r.check_kind == "systems.disposable_fs_safety":
-                if expected_out.exists():
-                    expected_out.unlink()
-                p = self._run_ulvo(ulvo_exe, root_resolved, valid_cmd, work_dir)
-                raw_obs = {
-                    "exit_code": p.returncode,
-                    "within_boundary": expected_out.is_relative_to(work_dir),
-                    "output_exists": expected_out.is_file(),
-                    "stdout": (p.stdout or "")[:1024],
-                    "stderr": (p.stderr or "")[:1024],
-                }
-            elif r.check_kind == "systems.deterministic_exit_codes":
-                pv = self._run_ulvo(ulvo_exe, root_resolved, valid_cmd, work_dir)
-                pi = self._run_ulvo(ulvo_exe, root_resolved, invalid_cmd, work_dir)
-                raw_obs = {
-                    "valid_exit_code": pv.returncode,
-                    "invalid_exit_code": pi.returncode,
-                    "invalid_stderr": (pi.stderr or "")[:2048],
-                }
-            elif r.check_kind == "systems.idempotent_repeat_execution":
-                p1 = self._run_ulvo(ulvo_exe, root_resolved, valid_cmd, work_dir)
-                d1 = (
-                    hashlib.sha256(expected_out.read_bytes()).hexdigest()
-                    if expected_out.is_file()
-                    else hashlib.sha256((p1.stdout or "").encode("utf-8")).hexdigest()
-                )
-                p2 = self._run_ulvo(ulvo_exe, root_resolved, valid_cmd, work_dir)
-                d2 = (
-                    hashlib.sha256(expected_out.read_bytes()).hexdigest()
-                    if expected_out.is_file()
-                    else hashlib.sha256((p2.stdout or "").encode("utf-8")).hexdigest()
-                )
-                raw_obs = {
-                    "first_exit_code": p1.returncode,
-                    "second_exit_code": p2.returncode,
-                    "first_digest": d1,
-                    "second_digest": d2,
-                    "digests_match": d1 == d2,
-                }
-            elif r.check_kind == "systems.owned_child_cleanup":
-                pid_file = (work_dir / child_pid_rel).resolve()
-                if pid_file.is_relative_to(work_dir) and pid_file.exists():
-                    pid_file.unlink()
-                pc = self._run_ulvo(ulvo_exe, root_resolved, child_cmd, work_dir)
-                child_pid: Optional[int] = None
-                lingering = False
-                if pid_file.is_relative_to(work_dir) and pid_file.is_file():
-                    try:
-                        child_pid = int(pid_file.read_text(encoding="utf-8").strip())
-                        lingering = _is_pid_alive(child_pid)
-                    except (ValueError, OSError):
-                        child_pid = None
-                raw_obs = {
-                    "exit_code": pc.returncode,
-                    "tracked_child_pid": child_pid,
-                    "lingering_child_alive": lingering,
-                }
-            else:
-                raw_obs = {"error": f"Unknown systems utility check_kind {r.check_kind!r}"}
-
-            ev_file = ev_dir / f"{r.requirement_id.replace('.', '_')}_utility.json"
-            ev_file.write_text(json.dumps(raw_obs, indent=2), encoding="utf-8")
-            verdict, msg, details = evaluate_systems_utility_observations(r.check_kind, raw_obs)
-            details = dict(details)
-            details["cases_file"] = str(ev_file)
-            dur = (time.monotonic() - rt0) * 1000.0
-            observations.append(
-                QualificationObservation(
-                    requirement_id=r.requirement_id,
-                    requirement_version=r.requirement_version,
-                    level=r.level,
-                    mandatory=r.mandatory,
-                    adapter_type=r.adapter_type,
-                    check_kind=r.check_kind,
-                    exit_code=0 if verdict == RequirementVerdict.PASSED else 1,
-                    stdout_path=str(ev_file),
-                    duration_ms=dur,
-                    extra=raw_obs,
-                )
-            )
-            results.append(
-                RequirementResult(
-                    requirement_id=r.requirement_id,
-                    requirement_version=r.requirement_version,
-                    level=r.level,
-                    mandatory=r.mandatory,
-                    adapter_type=r.adapter_type,
-                    check_kind=r.check_kind,
-                    verdict=verdict,
-                    exit_code=0 if verdict == RequirementVerdict.PASSED else 1,
-                    duration_ms=dur,
-                    message=msg,
-                    stdout_path=str(ev_file),
-                    details=details,
-                )
-            )
 
         agg = aggregate_qualification_verdict(results, plan.conflicts)
         qrun = QualificationRun(

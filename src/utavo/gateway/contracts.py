@@ -221,4 +221,43 @@ OPERATION_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "summary": "Inspect latest full verification vs latest targeted retest, source revision alignment, and deterministic next-action hint.",
         "inputs": {"project_id": "uuid str"},
     },
+    "validate_test_pack": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Validate a qualification test pack schema, requirement applicability, and binding contract definitions without executing target code.",
+        "inputs": {"pack_path": "optional path str", "pack_data": "optional dict"},
+    },
+    "self_verify_test_pack": {
+        "access": "execute",
+        "requires_approval": True,
+        "summary": "Execute positive and defective self-verification controls for a test pack.",
+        "inputs": {"pack_id": "str", "approved": "bool (must be true)"},
+    },
+    "verify_agent_claim": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Independently verify an agent or user claim against persisted qualification/verification evidence and source provenance freshness.",
+        "inputs": {
+            "project_id": "uuid str",
+            "claim_type": "str",
+            "run_id": "optional uuid str",
+            "requirement_ids": "optional list[str]",
+        },
+    },
+    "suggest_product_onboarding": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Inspect a project directory read-only and suggest multi-domain classifications, capabilities, bindings, and verification limitations.",
+        "inputs": {"project_path": "path str"},
+    },
+    "get_verification_report": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Retrieve a structured human-readable, machine-readable, or compact verification conclusion report from persisted evidence.",
+        "inputs": {
+            "project_id": "uuid str",
+            "run_id": "optional uuid str",
+            "format": "json|markdown|compact",
+        },
+    },
 }

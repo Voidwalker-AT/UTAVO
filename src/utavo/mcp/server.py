@@ -657,11 +657,25 @@ class UtavoMcpServer:
         """Run the newline-delimited JSON-RPC 2.0 stdio loop until EOF."""
         in_stream = stdin or sys.stdin
         out_stream = stdout or sys.stdout
+        if stdin is None:
+            reconf_in = getattr(in_stream, "reconfigure", None)
+            if callable(reconf_in):
+                try:
+                    reconf_in(encoding="utf-8", errors="replace")
+                except Exception:
+                    pass
+        if stdout is None:
+            reconf_out = getattr(out_stream, "reconfigure", None)
+            if callable(reconf_out):
+                try:
+                    reconf_out(encoding="utf-8", errors="replace")
+                except Exception:
+                    pass
         for line in in_stream:
             stripped = line.strip()
             if not stripped:
                 continue
             response = self.handle_message(stripped)
             if response is not None:
-                out_stream.write(json.dumps(response, separators=(",", ":")) + "\n")
+                out_stream.write(json.dumps(response, separators=(",", ":"), ensure_ascii=True) + "\n")
                 out_stream.flush()

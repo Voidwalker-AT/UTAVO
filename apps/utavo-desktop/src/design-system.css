@@ -1,0 +1,116 @@
+/* Shared Engineering Design System for ULVO Desktop & UTAVO Desktop (Phase 13) */
+:root {
+  --bg-canvas: #0f131a;
+  --bg-surface: #161b24;
+  --bg-elevated: #1e2532;
+  --border-subtle: #2a3446;
+  --text-primary: #e6edf7;
+  --text-secondary: #98a6bd;
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --status-pass: #22c55e;
+  --status-warn: #f59e0b;
+  --status-fail: #ef4444;
+  --status-info: #38bdf8;
+  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+}
+
+[data-theme="light"] {
+  --bg-canvas: #f4f6fa;
+  --bg-surface: #ffffff;
+  --bg-elevated: #eef2f8;
+  --border-subtle: #d5deeb;
+  --text-primary: #111827;
+  --text-secondary: #4b5563;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+}
+
+.eng-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+}
+
+.eng-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+.eng-badge-pass { background: rgba(34, 197, 94, 0.16); color: var(--status-pass); }
+.eng-badge-warn { background: rgba(245, 158, 11, 0.16); color: var(--status-warn); }
+.eng-badge-fail { background: rgba(239, 68, 68, 0.16); color: var(--status-fail); }
+.eng-badge-info { background: rgba(56, 189, 248, 0.16); color: var(--status-info); }
+
+.eng-terminal {
+  background: #0b0e14;
+  color: #d6e2f5;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  padding: 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  max-height: 280px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+body {
+  margin: 0;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+.utavo-shell {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  min-height: 100vh;
+}
+.utavo-sidebar {
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border-subtle);
+  padding: 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.utavo-nav-btn {
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  font-weight: 500;
+}
+.utavo-nav-btn.active {
+  background: var(--bg-elevated);
+  border-color: var(--accent);
+}
+.utavo-main {
+  padding: 20px 24px;
+  overflow: auto;
+}
+input, button, select {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-family: inherit;
+  font-size: 13px;
+}
+button { cursor: pointer; }
+button:hover { border-color: var(--accent); }

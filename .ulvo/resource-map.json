@@ -1,6 +1,6 @@
 {
   "schema_version": "ulvo.resource_map.v1",
-  "portable_spec_hash": "a2f23ed4beb565ebd5bbcd54a4364cfadbdc2505d067060a17c102b4838e9477",
+  "portable_spec_hash": "124560b636aa65aa006cfec57151f5d195e810215099e26e520caa557762e1e8",
   "ecosystem": "python",
   "runtime_constraint": ">=3.12",
   "package_manager": "uv",
@@ -13,8 +13,8 @@
   "dependency_manifests": [
     {
       "relative_path": "pyproject.toml",
-      "content_sha256": "5f2b0588f259b66b8c09286c51f7c2227120045c1984f67dfb15113404f9f370",
-      "size_bytes": 2263
+      "content_sha256": "98e939fc08c4fc8b979e3de57aeff69e1ae1100becb2f47694a1706d5aa5e8dc",
+      "size_bytes": 2376
     }
   ]
 }

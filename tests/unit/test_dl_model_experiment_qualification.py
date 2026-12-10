@@ -126,7 +126,17 @@ def test_reference_evaluator_positive_and_negative_controls():
 def test_onboarding_suggests_valid_dl_profile_and_detects_verify_py(tmp_path: Path):
     proj = tmp_path / "dl_proj"
     proj.mkdir()
-    (proj / "model.py").write_text("import torch\nimport torch.nn as nn\n", encoding="utf-8")
+    (proj / "model.py").write_text(
+        "import torch\n"
+        "import torch.nn as nn\n\n"
+        "class TinyNet(nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.fc = nn.Linear(4, 2)\n"
+        "    def forward(self, x):\n"
+        "        return self.fc(x)\n",
+        encoding="utf-8",
+    )
     (proj / "verify.py").write_text("print('ok')\n", encoding="utf-8")
 
     rep = inspect_project_for_onboarding(proj)
@@ -134,6 +144,14 @@ def test_onboarding_suggests_valid_dl_profile_and_detects_verify_py(tmp_path: Pa
     assert "deep_learning.model_experiment" in cats
     assert "deep_learning.tensor_engine" not in cats
     assert rep.l4_tests_detected is True
+
+    # Negative: unused framework imports alone must NOT trigger DL classification
+    weak_dl = tmp_path / "weak_dl_proj"
+    weak_dl.mkdir()
+    (weak_dl / "model.py").write_text("import torch\nimport torch.nn as nn\n", encoding="utf-8")
+    rep_weak = inspect_project_for_onboarding(weak_dl)
+    assert "deep_learning.model_experiment" not in [s.category for s in rep_weak.suggestions]
+    assert any("unused import" in w for w in rep_weak.ignored_weak_signals)
 
     non_dl = tmp_path / "cli_proj"
     non_dl.mkdir()
