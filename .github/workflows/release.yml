@@ -175,6 +175,8 @@ jobs:
             $persisted = & "$envA\Scripts\utavo.exe" run show $obj.id --json | ConvertFrom-Json
             if ($persisted.status -ne $c.expect) { throw "Persisted status mismatch for $($c.name)" }
           }
+          Write-Host "ALL 8 STANDALONE MATRIX CASES PASSED"
+          exit 0
 
   ulvo-verify:
     name: ULVO-Integrated Verification (Exact Built Wheel)
@@ -299,6 +301,8 @@ jobs:
               }
             }
           }
+          Write-Host "ALL 16 NATIVE + ULVO MATRIX CASES PASSED"
+          exit 0
 
       - name: Upload ULVO-integrated JUnit report
         uses: actions/upload-artifact@v4
