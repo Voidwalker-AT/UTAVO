@@ -439,10 +439,8 @@ jobs:
           test "$ULVO_UNAVAIL_RC" -ne 0
 
           # Verify POSIX timeout + process-group cleanup & symlink escape rejection
-          "$ENV_A/bin/python" -c 'import sys; from pathlib import Path; from utavo.execution.providers import NativeExecutionProvider; from utavo.execution.process_control import validate_execution_scope; proj = Path(sys.argv[1]); prov = NativeExecutionProvider(); res = prov.execute(["python", "-c", "import time; time.sleep(30)"], cwd=proj, project_root=proj, timeout_seconds=1.5, explicit_authorization=True); assert res.timed_out is True and res.cleanup_verdict == "TERMINATED_ON_TIMEOUT"; esc = proj / "escape_link"; esc.symlink_to(Path("/tmp")); ok = False
-try: validate_execution_scope(esc, str(proj))
-except Exception: ok = True
-esc.unlink(); assert ok; print("LINUX TIMEOUT + PROCESS-GROUP CLEANUP + SYMLINK ESCAPE REJECTION PASSED")' "$PROJ"
+          printf 'import sys\nfrom pathlib import Path\nfrom utavo.execution.providers import NativeExecutionProvider\nfrom utavo.execution.process_control import validate_execution_scope\nproj = Path(sys.argv[1])\nprov = NativeExecutionProvider()\nres = prov.execute(["python", "-c", "import time; time.sleep(30)"], cwd=proj, project_root=proj, timeout_seconds=1.5, explicit_authorization=True)\nassert res.timed_out is True and res.cleanup_verdict == "TERMINATED_ON_TIMEOUT"\nesc = proj / "escape_link"\nesc.symlink_to(Path("/tmp"))\nok = False\ntry:\n    validate_execution_scope(esc, str(proj))\nexcept Exception:\n    ok = True\nesc.unlink()\nassert ok\nprint("LINUX TIMEOUT + PROCESS-GROUP CLEANUP + SYMLINK ESCAPE REJECTION PASSED")\n' > "$ROOT/check_linux_posix.py"
+          "$ENV_A/bin/python" "$ROOT/check_linux_posix.py" "$PROJ"
 
           # Verify persisted runs survive process restart
           RUN_COUNT=$("$ENV_A/bin/utavo" run list --json | python -c "import sys,json; print(len(json.load(sys.stdin)))")
