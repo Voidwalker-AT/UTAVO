@@ -5,12 +5,14 @@ on:
     branches:
       - master
       - phase6-linux-descendant-cleanup
+      - v1.2.1-freeze
     tags:
       - 'v*'
   pull_request:
     branches:
       - master
       - phase6-linux-descendant-cleanup
+      - v1.2.1-freeze
   workflow_dispatch:
     inputs:
       release_channel:

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from utavo.execution.process_control import ManagedProcessHandle, run_bounded_process
+from utavo.execution.process_control import ManagedProcessHandle, run_bounded_command
 from utavo.models.policy import ExecutionPolicy
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX process-group cleanup tests")
@@ -114,7 +114,7 @@ def test_case_a_normal_completion(tmp_path: Path) -> None:
     script = _write_tree_script(tmp_path)
     pid_dir = tmp_path / "case_a"
     pid_dir.mkdir()
-    res = run_bounded_process(
+    res = run_bounded_command(
         [sys.executable, str(script), "normal", str(pid_dir), "parent"],
         cwd=tmp_path,
         policy=ExecutionPolicy(timeout_seconds=10.0, allowed_working_dir=str(tmp_path)),
@@ -132,7 +132,7 @@ def test_case_b_and_g_timeout_kills_descendants_preserves_sentinel(tmp_path: Pat
     # Case G: unrelated sentinel process in its own process group
     sentinel = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
     try:
-        res = run_bounded_process(
+        res = run_bounded_command(
             [sys.executable, str(script), "hang", str(pid_dir), "parent"],
             cwd=tmp_path,
             policy=ExecutionPolicy(timeout_seconds=2.0, allowed_working_dir=str(tmp_path)),
@@ -172,7 +172,7 @@ def test_case_d_parent_exits_before_child(tmp_path: Path) -> None:
     script = _write_tree_script(tmp_path)
     pid_dir = tmp_path / "case_d"
     pid_dir.mkdir()
-    res = run_bounded_process(
+    res = run_bounded_command(
         [sys.executable, str(script), "parent_exits_early", str(pid_dir), "parent"],
         cwd=tmp_path,
         policy=ExecutionPolicy(timeout_seconds=10.0, allowed_working_dir=str(tmp_path)),
@@ -190,7 +190,7 @@ def test_case_f_concurrent_supervised_workloads(tmp_path: Path) -> None:
         d.mkdir()
     results = [None, None]
     def worker(idx: int):
-        results[idx] = run_bounded_process(
+        results[idx] = run_bounded_command(
             [sys.executable, str(script), "hang", str(dirs[idx]), "parent"],
             cwd=tmp_path,
             policy=ExecutionPolicy(timeout_seconds=2.0, allowed_working_dir=str(tmp_path)),
