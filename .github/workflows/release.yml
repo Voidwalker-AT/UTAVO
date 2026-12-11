@@ -68,7 +68,7 @@ jobs:
         shell: pwsh
         run: |
           Push-Location apps/utavo-desktop
-          npm ci
+          if (Test-Path package-lock.json) { npm ci } else { npm install --no-audit --no-fund }
           npm run build
           Pop-Location
           Push-Location apps/utavo-desktop/src-tauri
