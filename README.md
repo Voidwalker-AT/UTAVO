@@ -38,7 +38,7 @@ UTAVO analyzes software projects, structures module-aware verification plans, ex
 Install directly from the verified GitHub Release wheel (PyPI publication is currently out of scope):
 
 ```bash
-pip install https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.2.1/utavo-1.2.1-py3-none-any.whl
+pip install https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.2.2/utavo-1.2.2-py3-none-any.whl
 ```
 
 ### Scoop (Windows x64 CLI + Desktop)
@@ -50,11 +50,11 @@ scoop install ulvo-utavo/utavo
 
 ### Windows Installer & Portable ZIP
 
-Download from [GitHub Releases](https://github.com/Voidwalker-AT/UTAVO/releases/tag/v1.2.1) and verify against `SHA256SUMS.txt`:
+Download from [GitHub Releases](https://github.com/Voidwalker-AT/UTAVO/releases/tag/v1.2.2) and verify against `SHA256SUMS.txt`:
 
-- **Installer (per-user, unsigned)**: `UTAVO-v1.2.1-windows-x64-setup.exe`
-- **Portable Archive**: `UTAVO-v1.2.1-windows-x64-portable.zip` (`utavo-desktop.exe`, `WebView2Loader.dll`, `utavo.cmd`)
-- **Python Distribution**: `utavo-1.2.1-py3-none-any.whl` and `utavo-1.2.1.tar.gz`
+- **Installer (per-user, unsigned)**: `UTAVO-v1.2.2-windows-x64-setup.exe`
+- **Portable Archive**: `UTAVO-v1.2.2-windows-x64-portable.zip` (`utavo-desktop.exe`, `WebView2Loader.dll`, `utavo.cmd`)
+- **Python Distribution**: `utavo-1.2.2-py3-none-any.whl` and `utavo-1.2.2.tar.gz`
 
 > **WinGet**: Submission PR [`microsoft/winget-pkgs#503311`](https://github.com/microsoft/winget-pkgs/pull/503311) has passed automated validation and is awaiting community review.
 

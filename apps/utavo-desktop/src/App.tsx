@@ -1,5 +1,6 @@
 ﻿import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
 
 type TabId =
   | "overview"
@@ -80,6 +81,8 @@ interface WorkbenchRunItem {
 
 export default function App() {
   const [tab, setTab] = useState<TabId>("overview");
+  const [appVersion, setAppVersion] = useState<string>("");
+  useEffect(() => { getVersion().then(setAppVersion).catch(() => {}); }, []);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [busy, setBusy] = useState(false);
   const [backendHealth, setBackendHealth] = useState<BackendHealth | null>(null);
@@ -317,7 +320,7 @@ export default function App() {
             {theme === "dark" ? "Light" : "Dark"}
           </button>
         </div>
-        <span className="eng-badge eng-badge-info" style={{ marginBottom: 10 }}>{backendHealth?.parsed_version ? `v${backendHealth.parsed_version}` : "v1.2.1"}</span>
+        <span className="eng-badge eng-badge-info" data-testid="desktop-version-badge" style={{ marginBottom: 10 }}>{appVersion ? `v${appVersion}` : "Desktop"}</span>
         {(
           [
             ["overview", "Overview & Health"],
@@ -805,7 +808,7 @@ export default function App() {
           <section className="eng-panel">
             <h2>Settings, Execution Providers & Safety Authority</h2>
             <p>
-              UTAVO Workbench {backendHealth?.parsed_version ? `v${backendHealth.parsed_version}` : "v1.2.1"} runs standalone using the built-in native execution provider and optionally
+              UTAVO Workbench <strong data-testid="about-desktop-version">{appVersion ? `v${appVersion}` : "Desktop"}</strong> runs standalone using the built-in native execution provider and optionally
               accelerates runs with ULVO when installed. All discovery, qualification, and evidence storage delegate to
               the authoritative UTAVO CLI/MCP backend under bounded timeout, semver compatibility gating, and process-tree cleanup.
             </p>
@@ -854,7 +857,7 @@ export default function App() {
                   <strong>{backendHealth.ulvo_available ? "Available" : "Not Installed (Optional)"}</strong>
                 </div>
                 <div style={{ marginTop: 4 }}>
-                  Backend Identity: <strong>{backendHealth.version || "Unavailable"}</strong>{" "}
+                  Desktop App: <strong>{appVersion ? `v${appVersion}` : "Loading..."}</strong> | Backend Identity: <strong>{backendHealth.version || "Unavailable"}</strong>{" "}
                   ({backendHealth.version_compatible ? "Compatible" : "Incompatible"} {backendHealth.required_version_range || ">=1.1.3, <2.0.0"}){" "}
                   | Pinned: <strong>{backendHealth.pinned ? "Yes" : "No"}</strong> | Source: <code>{backendHealth.resolution_source}</code>
                 </div>
