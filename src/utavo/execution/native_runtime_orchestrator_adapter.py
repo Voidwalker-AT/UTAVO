@@ -427,6 +427,104 @@ class NativeRuntimeOrchestratorAdapter:
                         if ag_proc.poll() is None:
                             ag_proc.kill()
                         ag_proc.wait()
+            elif r.check_kind == "orchestrator.no_permanent_project_envs_under_legacy_flags":
+                conv_vault = ev_dir / "conv_legacy_vault"
+                conv_vault.mkdir(parents=True, exist_ok=True)
+                perm_sub = str(binding.get("permanent_env_subdir") or "environments/python")
+                perm_dir = conv_vault / perm_sub
+                conv_proj = ev_dir / "conv_legacy_proj"
+                (conv_proj / ".ulvo").mkdir(parents=True, exist_ok=True)
+                (conv_proj / ".ulvo" / "manifest.toml").write_text(
+                    'schema_version = 1\n[project]\nname = "legacy-conv-check"\nversion = "0.1.0"\necosystem = "python"\n'
+                    '[runtimes]\npython = ">=3.11"\n[lifecycle]\npolicy = "persistent"\n',
+                    encoding="utf-8",
+                )
+                (conv_proj / "check.py").write_text("print('UTAVO_CONV_LEGACY_OK')\n", encoding="utf-8")
+                rcpt_f = ev_dir / "conv_legacy_receipt.json"
+                conv_flags = ["--vault-root", str(conv_vault)] if str(binding.get("vault_root_flag", "--vault-root")) == "--vault-root" else []
+                res_leg = run_bounded_command(
+                    bin_cmd + conv_flags + ["run", "--keep-env", "--receipt-file", str(rcpt_f), str(conv_proj), "python", "check.py"],
+                    cwd=conv_proj,
+                    policy=pol,
+                    env=env,
+                )
+                perm_created = len([p for p in perm_dir.iterdir() if p.is_dir()]) if perm_dir.is_dir() else 0
+                sess_reclaimed = True
+                if rcpt_f.is_file():
+                    try:
+                        rdata = json.loads(rcpt_f.read_text(encoding="utf-8"))
+                        sid = rdata.get("session_id")
+                        if sid and str(sid).startswith("sess_"):
+                            cl = run_bounded_command(
+                                bin_cmd + conv_flags + ["session", "close", str(sid)],
+                                cwd=conv_proj,
+                                policy=pol,
+                                env=env,
+                            )
+                            sess_reclaimed = (cl.exit_code == 0)
+                    except Exception:
+                        sess_reclaimed = False
+                raw_obs = {
+                    "exit_code": res_leg.exit_code,
+                    "marker_present": "UTAVO_CONV_LEGACY_OK" in (res_leg.stdout or ""),
+                    "permanent_envs_created": perm_created,
+                    "session_reclaimed": sess_reclaimed,
+                    "stderr_tail": (res_leg.stderr or "")[-240:],
+                }
+            elif r.check_kind == "orchestrator.canonical_resource_mutation_isolation":
+                mut_vault = ev_dir / "conv_mut_vault"
+                canon_sub = str(binding.get("canonical_store_subdir") or "packages/python/shared_store")
+                canon_dir = mut_vault / canon_sub / "utavo_sentinel_pkg"
+                canon_dir.mkdir(parents=True, exist_ok=True)
+                sentinel_file = canon_dir / "sentinel.txt"
+                sentinel_file.write_text("CANONICAL_IMMUTABLE_V1\n", encoding="utf-8")
+                before_hash = _sha256_file(sentinel_file)
+
+                mut_proj = ev_dir / "conv_mut_proj"
+                (mut_proj / ".ulvo").mkdir(parents=True, exist_ok=True)
+                (mut_proj / ".ulvo" / "manifest.toml").write_text(
+                    'schema_version = 1\n[project]\nname = "mut-iso-check"\nversion = "0.1.0"\necosystem = "python"\n'
+                    '[runtimes]\npython = ">=3.11"\n',
+                    encoding="utf-8",
+                )
+                (mut_proj / "mutate.py").write_text(
+                    "import pathlib, sys\n"
+                    "sp = pathlib.Path(sys.prefix) / 'Lib' / 'site-packages'\n"
+                    "sp.mkdir(parents=True, exist_ok=True)\n"
+                    "(sp / 'session_local_mut.txt').write_text('MUTATED_IN_SESSION', encoding='utf-8')\n"
+                    "print('MUTATION_SESSION_DONE')\n",
+                    encoding="utf-8",
+                )
+                (mut_proj / "peer.py").write_text(
+                    "import pathlib, sys\n"
+                    "sp = pathlib.Path(sys.prefix) / 'Lib' / 'site-packages'\n"
+                    "print('PEER_CLEAN=' + str(not (sp / 'session_local_mut.txt').exists()))\n",
+                    encoding="utf-8",
+                )
+                mut_flags = ["--vault-root", str(mut_vault)] if str(binding.get("vault_root_flag", "--vault-root")) == "--vault-root" else []
+                s1 = run_bounded_command(bin_cmd + mut_flags + ["--json", "session", "start", str(mut_proj)], cwd=mut_proj, policy=pol, env=env)
+                s2 = run_bounded_command(bin_cmd + mut_flags + ["--json", "session", "start", str(mut_proj)], cwd=mut_proj, policy=pol, env=env)
+                mut_rc = -1
+                peer_intact = False
+                sid1 = sid2 = None
+                try:
+                    sid1 = (json.loads(s1.stdout or "{}")).get("session_id")
+                    sid2 = (json.loads(s2.stdout or "{}")).get("session_id")
+                    if sid1 and sid2:
+                        r1 = run_bounded_command(bin_cmd + mut_flags + ["session", "exec", sid1, "--", "python", "mutate.py"], cwd=mut_proj, policy=pol, env=env)
+                        r2 = run_bounded_command(bin_cmd + mut_flags + ["session", "exec", sid2, "--", "python", "peer.py"], cwd=mut_proj, policy=pol, env=env)
+                        mut_rc = r1.exit_code
+                        peer_intact = (r2.exit_code == 0 and "PEER_CLEAN=True" in (r2.stdout or ""))
+                finally:
+                    for sid in (sid1, sid2):
+                        if sid:
+                            run_bounded_command(bin_cmd + mut_flags + ["session", "close", sid], cwd=mut_proj, policy=pol, env=env)
+                after_hash = _sha256_file(sentinel_file)
+                raw_obs = {
+                    "mutation_exit_code": mut_rc,
+                    "canonical_store_intact": (before_hash is not None and before_hash == after_hash),
+                    "peer_session_intact": peer_intact,
+                }
             else:
                 raw_obs = {"error": f"Unknown orchestrator check_kind {r.check_kind!r}"}
 

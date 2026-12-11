@@ -23,7 +23,13 @@ MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "utavo-mcp"
 from .. import __version__ as SERVER_VERSION
 
-_EXECUTION_TOOLS = {"execute_approved_plan", "execute_retest"}
+_EXECUTION_TOOLS = {
+    "execute_approved_plan",
+    "execute_retest",
+    "run_loopback_resilience_lab",
+    "approve_custom_test",
+    "set_automation_policy",
+}
 
 
 def _tool_definitions() -> List[Dict[str, Any]]:
@@ -364,6 +370,293 @@ def _tool_definitions() -> List[Dict[str, Any]]:
             },
             "annotations": {"readOnlyHint": True, "destructiveHint": False},
         },
+        {
+            "name": "list_security_profiles",
+            "description": "List UTAVO integrated security profiles and their authorization/scope gates.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "run_security_assessment",
+            "description": "Run a read-only evidence-backed security assessment (secret redaction, unsafe execution, path traversal, lockfile/config audit).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string"},
+                    "mode": {"type": "string", "enum": ["INTERNAL", "EXTERNAL", "COMBINED"], "default": "INTERNAL"},
+                    "profile_id": {"type": "string", "default": "internal-repository"},
+                },
+                "required": ["target"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "run_loopback_resilience_lab",
+            "description": "Run the strictly loopback-only (127.0.0.1) resilience lab (requires local --allow-execution and approved=true).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mode": {"type": "string", "enum": ["BASELINE", "BURST", "DEFENSE_COMPARISON"], "default": "BASELINE"},
+                    "target_url": {"type": "string"},
+                    "request_count": {"type": "integer", "minimum": 1, "maximum": 100, "default": 12},
+                    "concurrency": {"type": "integer", "minimum": 1, "maximum": 16, "default": 4},
+                    "approved": {"type": "boolean"},
+                },
+                "required": ["approved"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "discover_architecture",
+            "description": "Discover or refresh a versioned editable product architecture map while preserving user-locked manual overrides.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"project_id": {"type": "string"}},
+                "required": ["project_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "get_architecture",
+            "description": "Retrieve the latest persisted product architecture map (modules, dependencies, conflicts, stale bindings).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"project_id": {"type": "string"}},
+                "required": ["project_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "create_module",
+            "description": "Create a user-owned logical module node in the project's editable architecture map.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "kind": {"type": "string", "default": "service"},
+                    "description": {"type": "string", "default": ""},
+                    "source_bindings": {"type": "array", "items": {"type": "string"}},
+                    "domains": {"type": "array", "items": {"type": "string"}},
+                    "dependencies": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["project_id", "id", "name"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "create_custom_test",
+            "description": "Create a structured, versioned custom test specification in draft state (requires validation and approval before execution).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "description": {"type": "string", "default": ""},
+                    "test_type": {
+                        "type": "string",
+                        "enum": [
+                            "catalog",
+                            "project_native",
+                            "declarative",
+                            "executable_script",
+                            "imported_pack",
+                            "manual_procedure",
+                            "agent_proposed",
+                        ],
+                        "default": "agent_proposed",
+                    },
+                    "target_scope": {"type": "string", "enum": ["whole_product", "module"], "default": "module"},
+                    "module_ids": {"type": "array", "items": {"type": "string"}},
+                    "command_or_script": {"type": "string"},
+                    "expected_observations": {"type": "object"},
+                    "evaluation_method": {"type": "string", "default": "independent_evaluator"},
+                },
+                "required": ["project_id", "name"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "validate_custom_test",
+            "description": "Validate a custom test specification for target binding, safety boundaries, and reproducibility without executing target code.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"test_id": {"type": "string"}},
+                "required": ["test_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "approve_custom_test",
+            "description": "Approve a validated custom test specification (requires local --allow-execution).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "test_id": {"type": "string"},
+                    "approved_by": {"type": "string"},
+                },
+                "required": ["test_id", "approved_by"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "resolve_scoped_plan",
+            "description": "Resolve a scoped test plan (whole product, single module, selected modules, cross-module integration, custom test, or retest).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "scope_kind": {
+                        "type": "string",
+                        "enum": [
+                            "whole_product",
+                            "selected_modules",
+                            "single_module",
+                            "selected_features",
+                            "cross_module_integration",
+                            "selected_requirements",
+                            "selected_tests",
+                            "regression",
+                            "security",
+                            "performance",
+                            "custom",
+                        ],
+                    },
+                    "module_ids": {"type": "array", "items": {"type": "string"}},
+                    "requirement_ids": {"type": "array", "items": {"type": "string"}},
+                    "test_ids": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["project_id", "scope_kind"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "get_automation_policy",
+            "description": "Retrieve the project's active automation policy preset, granular permissions, and hard safety boundaries.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"project_id": {"type": "string"}},
+                "required": ["project_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "set_automation_policy",
+            "description": "Configure the project's automation preset and safe permission overrides (requires local --allow-execution).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "preset": {
+                        "type": "string",
+                        "enum": ["manual", "assisted", "automatic"],
+                    },
+                    "overrides": {"type": "object"},
+                    "preapproved_scope_kinds": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["project_id", "preset"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "generate_improvement_backlog",
+            "description": "Generate an evidence-backed engineering improvement backlog (confirmed defects, coverage gaps, stale bindings, invalidated approvals).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"project_id": {"type": "string"}},
+                "required": ["project_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "execute_custom_test",
+            "description": "Execute a validated and approved custom test via authoritative ULVO/bounded process control with independent evaluation and durable SQLite persistence.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "test_id": {"type": "string"},
+                    "timeout_seconds": {"type": "integer"},
+                    "automatic": {"type": "boolean"},
+                    "explicit_authorization": {"type": "boolean"},
+                },
+                "required": ["project_id", "test_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "execute_scoped_plan",
+            "description": "Resolve and execute a scoped modular or whole-product plan with honest coverage accounting and durable SQLite persistence.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "scope_kind": {"type": "string"},
+                    "module_ids": {"type": "array", "items": {"type": "string"}},
+                    "test_ids": {"type": "array", "items": {"type": "string"}},
+                    "timeout_seconds": {"type": "integer"},
+                    "approved_plan_hash": {"type": "string"},
+                    "automatic": {"type": "boolean"},
+                    "explicit_authorization": {"type": "boolean"},
+                },
+                "required": ["project_id", "scope_kind"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "get_workbench_run",
+            "description": "Retrieve a persisted workbench run and evidence record by run_id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"run_id": {"type": "string"}},
+                "required": ["run_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "list_workbench_runs",
+            "description": "List persisted workbench runs for a project ordered newest first.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["project_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "compare_workbench_runs",
+            "description": "Compare two persisted workbench runs by run_id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_id_a": {"type": "string"},
+                    "run_id_b": {"type": "string"},
+                },
+                "required": ["run_id_a", "run_id_b"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
     ]
 
 
@@ -584,6 +877,114 @@ class UtavoMcpServer:
             return gw.suggest_onboarding(str(a["project_path"]))
         if name == "get_verification_report":
             return gw.generate_verification_report(str(a["run_id"]), fmt=str(a.get("format", "json")))
+        if name == "list_security_profiles":
+            from ..security import list_security_profiles
+
+            return gw._ok(name, {"profiles": [p.model_dump(mode="json") for p in list_security_profiles()]})
+        if name == "run_security_assessment":
+            from ..security import AssessmentMode, evaluate_profile_readiness, run_security_assessment
+
+            target = str(a["target"])
+            profile_id = str(a.get("profile_id", "internal-repository"))
+            mode_enum = AssessmentMode(str(a.get("mode", "INTERNAL")).upper())
+            readiness = evaluate_profile_readiness(profile_id, target, approved=False)
+            if not readiness.ready:
+                return gw._err(
+                    name,
+                    GatewayErrorCode.APPROVAL_REQUIRED,
+                    f"Profile readiness blocked ({readiness.decision}): {'; '.join(readiness.reasons)}",
+                )
+            report = run_security_assessment(target, mode=mode_enum, profile_id=profile_id)
+            return gw._ok(name, report.model_dump(mode="json"))
+        if name == "run_loopback_resilience_lab":
+            from ..security import ResilienceMode, run_loopback_resilience_lab
+
+            try:
+                report = run_loopback_resilience_lab(
+                    mode=ResilienceMode(str(a.get("mode", "BASELINE")).upper()),
+                    target_url=a.get("target_url"),
+                    request_count=int(a.get("request_count", 12)),
+                    concurrency=int(a.get("concurrency", 4)),
+                    approved=bool(a.get("approved", False)),
+                )
+            except (PermissionError, ValueError) as exc:
+                return gw._err(name, GatewayErrorCode.APPROVAL_REQUIRED, str(exc))
+            return gw._ok(name, report.model_dump(mode="json"))
+        if name == "discover_architecture":
+            return gw.discover_architecture(str(a["project_id"]))
+        if name == "get_architecture":
+            return gw.get_architecture(str(a["project_id"]))
+        if name == "create_module":
+            return gw.create_module(
+                str(a["project_id"]),
+                id=str(a["id"]),
+                name=str(a["name"]),
+                kind=str(a.get("kind", "service")),
+                description=str(a.get("description", "")),
+                source_bindings=a.get("source_bindings"),
+                domains=a.get("domains"),
+                dependencies=a.get("dependencies"),
+            )
+        if name == "create_custom_test":
+            return gw.create_custom_test(
+                str(a["project_id"]),
+                name=str(a["name"]),
+                description=str(a.get("description", "")),
+                test_type=str(a.get("test_type", "agent_proposed")),
+                target_scope=str(a.get("target_scope", "module")),
+                module_ids=a.get("module_ids"),
+                command_or_script=a.get("command_or_script"),
+                expected_observations=a.get("expected_observations"),
+                evaluation_method=str(a.get("evaluation_method", "independent_evaluator")),
+            )
+        if name == "validate_custom_test":
+            return gw.validate_custom_test(str(a["test_id"]))
+        if name == "approve_custom_test":
+            return gw.approve_custom_test(str(a["test_id"]), approved_by=str(a["approved_by"]))
+        if name == "resolve_scoped_plan":
+            return gw.resolve_scoped_plan(
+                str(a["project_id"]),
+                str(a["scope_kind"]),
+                module_ids=a.get("module_ids"),
+                requirement_ids=a.get("requirement_ids"),
+                test_ids=a.get("test_ids"),
+            )
+        if name == "get_automation_policy":
+            return gw.get_automation_policy(str(a["project_id"]))
+        if name == "set_automation_policy":
+            return gw.set_automation_policy(
+                str(a["project_id"]),
+                str(a["preset"]),
+                overrides=a.get("overrides"),
+                preapproved_scope_kinds=a.get("preapproved_scope_kinds"),
+            )
+        if name == "generate_improvement_backlog":
+            return gw.generate_improvement_backlog(str(a["project_id"]))
+        if name == "execute_custom_test":
+            return gw.execute_custom_test(
+                str(a["project_id"]),
+                str(a["test_id"]),
+                timeout_seconds=int(a.get("timeout_seconds", 60)),
+                automatic=bool(a.get("automatic", False)),
+                explicit_authorization=bool(a.get("explicit_authorization", False)),
+            )
+        if name == "execute_scoped_plan":
+            return gw.execute_scoped_plan(
+                str(a["project_id"]),
+                str(a["scope_kind"]),
+                module_ids=a.get("module_ids"),
+                test_ids=a.get("test_ids"),
+                timeout_seconds=int(a.get("timeout_seconds", 60)),
+                approved_plan_hash=a.get("approved_plan_hash"),
+                automatic=bool(a.get("automatic", False)),
+                explicit_authorization=bool(a.get("explicit_authorization", False)),
+            )
+        if name == "get_workbench_run":
+            return gw.get_workbench_run(str(a["run_id"]))
+        if name == "list_workbench_runs":
+            return gw.list_workbench_runs(str(a["project_id"]), limit=int(a.get("limit", 50)))
+        if name == "compare_workbench_runs":
+            return gw.compare_workbench_runs(str(a["run_id_a"]), str(a["run_id_b"]))
         return gw._err(name, GatewayErrorCode.UNSUPPORTED_OPERATION, f"Unhandled tool: {name!r}")
 
     def _wrap_tool_result(self, resp: GatewayResponse) -> Dict[str, Any]:
@@ -657,11 +1058,25 @@ class UtavoMcpServer:
         """Run the newline-delimited JSON-RPC 2.0 stdio loop until EOF."""
         in_stream = stdin or sys.stdin
         out_stream = stdout or sys.stdout
+        if stdin is None:
+            reconf_in = getattr(in_stream, "reconfigure", None)
+            if callable(reconf_in):
+                try:
+                    reconf_in(encoding="utf-8", errors="replace")
+                except Exception:
+                    pass
+        if stdout is None:
+            reconf_out = getattr(out_stream, "reconfigure", None)
+            if callable(reconf_out):
+                try:
+                    reconf_out(encoding="utf-8", errors="replace")
+                except Exception:
+                    pass
         for line in in_stream:
             stripped = line.strip()
             if not stripped:
                 continue
             response = self.handle_message(stripped)
             if response is not None:
-                out_stream.write(json.dumps(response, separators=(",", ":")) + "\n")
+                out_stream.write(json.dumps(response, separators=(",", ":"), ensure_ascii=True) + "\n")
                 out_stream.flush()

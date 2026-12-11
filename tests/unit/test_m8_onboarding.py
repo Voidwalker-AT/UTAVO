@@ -18,7 +18,13 @@ def test_onboarding_detects_multi_domain_products_with_concrete_evidence(tmp_pat
     )
     (api_dir / "server.py").write_text(
         "import argparse\nfrom http.server import BaseHTTPRequestHandler, HTTPServer\n"
-        "p = argparse.ArgumentParser()\n",
+        "p = argparse.ArgumentParser()\n"
+        "class OrdersHandler(BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n"
+        "        self.send_response(200)\n"
+        "        self.end_headers()\n"
+        "def run_server():\n"
+        "    HTTPServer(('127.0.0.1', 8080), OrdersHandler).serve_forever()\n",
         encoding="utf-8",
     )
     rep_api = inspect_project_for_onboarding(api_dir)
@@ -47,6 +53,16 @@ def test_onboarding_detects_multi_domain_products_with_concrete_evidence(tmp_pat
     rep_mis = inspect_project_for_onboarding(misleading)
     assert rep_mis.ambiguous_or_insufficient is True
     assert rep_mis.suggestions == []
+
+    # 3b. Unused HTTP server import alone must NOT trigger networking.http_api
+    unused_http = tmp_path / "unused_http_repo"
+    unused_http.mkdir()
+    (unused_http / "server.py").write_text(
+        "from http.server import BaseHTTPRequestHandler, HTTPServer\n",
+        encoding="utf-8",
+    )
+    rep_unused_http = inspect_project_for_onboarding(unused_http)
+    assert "networking.http_api" not in {s.category for s in rep_unused_http.suggestions}
 
     # 4. Gateway & MCP read-only exposure
     db = Database(tmp_path / "utavo.db")

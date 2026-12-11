@@ -109,6 +109,8 @@ _CHECK_VERIFICATION_DEPTH = {
     "dl.category.sequence_model_contract": ("V2_behavioral", "V2_behavioral", "Verifies sequence input dimensionality, finite temporal output, and sensitivity across distinct synthetic sequences; does not certify language/sequence accuracy."),
     "dl.category.generative_model_contract": ("V2_behavioral", "V2_behavioral", "Verifies finite generated outputs and non-degenerate output variation across distinct latent draws; does not certify perceptual fidelity (FID/IS)."),
     "dl.category.vision_multimodal_contract": ("V2_behavioral", "V2_behavioral", "Verifies explicit multi-modality input contract and finite fused output; does not certify cross-modal semantic alignment."),
+    "dl.category.object_detector_contract": ("V2_behavioral", "V2_behavioral", "Verifies bounded synthetic image input, finite box coordinates (dim>=4), valid box geometry, and finite bounded scores; does not certify mAP on COCO/real datasets."),
+    "dl.robustness.numerical_and_shape_perturbation": ("V3_robustness", "V3_robustness", "Bounded synthetic numerical/shape perturbation check; does not certify adversarial ML robustness (PGD/AutoAttack)."),
 }
 
 _CHECK_VERIFICATION_MODES = {
@@ -129,6 +131,8 @@ _CHECK_VERIFICATION_MODES = {
     "dl.category.sequence_model_contract": "runtime_behavioral_ulvo",
     "dl.category.generative_model_contract": "runtime_behavioral_ulvo",
     "dl.category.vision_multimodal_contract": "runtime_behavioral_ulvo",
+    "dl.category.object_detector_contract": "runtime_behavioral_ulvo",
+    "dl.robustness.numerical_and_shape_perturbation": "runtime_robustness_v3",
 }
 
 
@@ -293,6 +297,8 @@ def _evaluate_dl_model_experiment_observations_inner(
         "dl.category.sequence_model_contract",
         "dl.category.generative_model_contract",
         "dl.category.vision_multimodal_contract",
+        "dl.category.object_detector_contract",
+        "dl.robustness.numerical_and_shape_perturbation",
     ):
         if observed.get("binding_validation_error"):
             return RequirementVerdict.UNSUPPORTED, f"Invalid or unsupported dl_model_binding: {observed['binding_validation_error']}", {"binding_validation_error": observed["binding_validation_error"], "failure_classification": FailureClassification.UNSUPPORTED_BINDING}
@@ -428,5 +434,19 @@ def _evaluate_dl_model_experiment_observations_inner(
             if finite_ok is not True or not isinstance(var_diff, (int, float)) or not math.isfinite(var_diff) or var_diff <= 0.0:
                 return RequirementVerdict.FAILED, f"Vision-multimodal fusion contract failed (modalities={mod_cnt}, finite={finite_ok}, variation={var_diff}).", {**fwd, "failure_classification": FailureClassification.TARGET_BEHAVIORAL_FAILURE}
             return RequirementVerdict.PASSED, f"Vision-multimodal fusion contract verified (modalities={mod_cnt}, variation={var_diff:.3e}).", {**fwd, "failure_classification": FailureClassification.NONE}
+
+        if check_kind == "dl.category.object_detector_contract":
+            from .robustness_v3 import evaluate_object_detector_contract
+            det_obs = bdata.get("object_detector") or bdata.get("forward")
+            if not isinstance(det_obs, dict):
+                return RequirementVerdict.ERROR, "Missing object_detector observations in behavioral probe output.", {"failure_classification": FailureClassification.MISSING_EVIDENCE}
+            return evaluate_object_detector_contract(det_obs)
+
+        if check_kind == "dl.robustness.numerical_and_shape_perturbation":
+            from .robustness_v3 import evaluate_dl_robustness_v3
+            rob_obs = bdata.get("robustness_v3")
+            if not isinstance(rob_obs, dict):
+                return RequirementVerdict.ERROR, "Missing robustness_v3 observations in behavioral probe output.", {"failure_classification": FailureClassification.MISSING_EVIDENCE}
+            return evaluate_dl_robustness_v3(rob_obs)
 
     return RequirementVerdict.UNSUPPORTED, f"Unsupported deep learning model experiment check_kind: {check_kind!r}", {"failure_classification": FailureClassification.UNSUPPORTED_BINDING}

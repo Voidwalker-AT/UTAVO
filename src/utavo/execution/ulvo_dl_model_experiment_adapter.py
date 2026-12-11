@@ -442,6 +442,83 @@ try:
                         fwd_obs["error"] = f"Eval mode non-repeatable (max_abs_diff={rep_diff})"
                     behav["forward"] = fwd_obs
 
+                    # Object detector behavioral contract observations (V2)
+                    if binding_spec.get("run_object_detector"):
+                        try:
+                            boxes_t = None
+                            scores_t = None
+                            if isinstance(out1, dict):
+                                boxes_t = out1.get("boxes")
+                                scores_t = out1.get("scores")
+                            elif isinstance(out1, (tuple, list)) and len(out1) >= 2:
+                                boxes_t = out1[0]
+                                scores_t = out1[1]
+                            else:
+                                boxes_t = t1
+                            if boxes_t is not None and isinstance(boxes_t, torch.Tensor):
+                                b_fin = bool(torch.isfinite(boxes_t).all().item())
+                                b_dim = int(boxes_t.shape[-1]) if boxes_t.ndim >= 1 else 0
+                                valid_geom = True
+                                if b_dim >= 4 and boxes_t.numel() > 0:
+                                    b4 = boxes_t.reshape(-1, b_dim)[:, :4]
+                                    valid_geom = bool(((b4[:, 2] >= b4[:, 0]) & (b4[:, 3] >= b4[:, 1])).all().item())
+                                s_fin = True
+                                s_bnd = True
+                                if scores_t is not None and isinstance(scores_t, torch.Tensor):
+                                    s_fin = bool(torch.isfinite(scores_t).all().item())
+                                    s_bnd = bool(((scores_t >= 0.0) & (scores_t <= 1.0)).all().item())
+                                behav["object_detector"] = {
+                                    "boxes_finite": b_fin,
+                                    "box_coord_dim": b_dim,
+                                    "box_geometry_valid": valid_geom,
+                                    "scores_finite": s_fin,
+                                    "scores_in_valid_range": s_bnd,
+                                    "input_ndim": in_ndim,
+                                }
+                            else:
+                                behav["object_detector"] = {"error": "Object detector output did not contain a Tensor of bounding boxes."}
+                        except Exception as det_exc:
+                            behav["object_detector"] = {"error": f"{type(det_exc).__name__}: {det_exc}"}
+
+                    # V3 Robustness perturbation observations (batch-1 vs batch-N, determinism, shape rejection, scale)
+                    if binding_spec.get("run_robustness_v3"):
+                        try:
+                            b1_fin = True
+                            ext_fin = True
+                            mis_rej = True
+                            if in_args and isinstance(in_args[0], torch.Tensor):
+                                x0 = in_args[0]
+                                with torch.no_grad():
+                                    # 1. Batch-1 slice finiteness
+                                    if x0.ndim >= 1 and x0.shape[0] >= 1:
+                                        o_b1 = _extract_out(model(x0[:1], *in_args[1:], **in_kwargs), binding_spec)
+                                        b1_fin = bool(torch.isfinite(o_b1).all().item())
+                                    # 2. Extreme-scale input finiteness
+                                    if x0.is_floating_point():
+                                        o_ext = _extract_out(model(x0 * 1e3, *in_args[1:], **in_kwargs), binding_spec)
+                                        ext_fin = bool(torch.isfinite(o_ext).all().item())
+                                    # 3. Mismatched-shape rejection
+                                    bad_shape = list(x0.shape)
+                                    if len(bad_shape) >= 2:
+                                        bad_shape[1] = bad_shape[1] + 7
+                                    else:
+                                        bad_shape[0] = bad_shape[0] + 7
+                                    bad_x = torch.zeros(bad_shape, dtype=x0.dtype, device=x0.device)
+                                    try:
+                                        _bad_o = model(bad_x, *in_args[1:], **in_kwargs)
+                                        mis_rej = False
+                                    except Exception:
+                                        mis_rej = True
+                            behav["robustness_v3"] = {
+                                "batch1_output_finite": bool(b1_fin),
+                                "batchn_output_finite": bool(finite_ok),
+                                "eval_deterministic_diff": float(rep_diff) if rep_diff is not None else 1.0,
+                                "mismatched_shape_rejected": bool(mis_rej),
+                                "extreme_scale_no_crash": bool(ext_fin),
+                            }
+                        except Exception as rob_exc:
+                            behav["robustness_v3"] = {"error": f"{type(rob_exc).__name__}: {rob_exc}"}
+
                 # Training step behavior check
                 if binding_spec.get("run_training_step"):
                     t_t0 = _time.monotonic()
@@ -645,6 +722,7 @@ class UlvoDlModelExperimentAdapter:
         root_resolved: Path,
         code: str,
         extra_args: Optional[List[str]] = None,
+        reuse_session_id: Optional[str] = None,
     ) -> Any:
         import tempfile
         with tempfile.TemporaryDirectory(prefix="utavo_dl_probe_") as pdir:
@@ -659,6 +737,7 @@ class UlvoDlModelExperimentAdapter:
                 commands=[argv],
                 prep_timeout_seconds=self.prep_timeout_seconds,
                 exec_timeout_seconds=self.timeout_seconds,
+                reuse_session_id=reuse_session_id,
             )
             return res_list[0]
 
@@ -670,6 +749,7 @@ class UlvoDlModelExperimentAdapter:
         approved: bool = False,
         expected_plan_id: Optional[str] = None,
         project_name: Optional[str] = None,
+        reuse_session_id: Optional[str] = None,
     ) -> QualificationRun:
         run_id = uuid4()
         started_at = datetime.now()
@@ -826,13 +906,26 @@ class UlvoDlModelExperimentAdapter:
         needs_ckpt = any(r.check_kind == "dl.capability.checkpoint_integrity" for r in plan.applicable_requirements)
         sample_ckpts = sorted(ckpt_files, key=lambda p: p.stat().st_size)[:4] if (needs_ckpt and ckpt_files) else []
 
-        needs_fwd = any(r.check_kind == "dl.capability.model_forward_behavior" for r in plan.applicable_requirements)
+        needs_fwd = any(
+            r.check_kind in {
+                "dl.capability.model_forward_behavior",
+                "dl.category.image_classifier_contract",
+                "dl.category.sequence_model_contract",
+                "dl.category.generative_model_contract",
+                "dl.category.vision_multimodal_contract",
+                "dl.category.object_detector_contract",
+                "dl.robustness.numerical_and_shape_perturbation",
+            }
+            for r in plan.applicable_requirements
+        )
+        needs_det = any(r.check_kind == "dl.category.object_detector_contract" for r in plan.applicable_requirements)
+        needs_v3 = any(r.check_kind == "dl.robustness.numerical_and_shape_perturbation" for r in plan.applicable_requirements)
         needs_trn = any(r.check_kind == "dl.capability.training_step_behavior" for r in plan.applicable_requirements)
         needs_rt = any(r.check_kind == "dl.capability.checkpoint_roundtrip_behavior" for r in plan.applicable_requirements)
         raw_binding = (classification.contract or {}).get("dl_model_binding")
         binding_payload = None
         binding_validation_error = None
-        if raw_binding is not None and (needs_fwd or needs_trn or needs_rt):
+        if raw_binding is not None and (needs_fwd or needs_trn or needs_rt or needs_det or needs_v3):
             b_ok, b_err = validate_dl_model_binding(raw_binding)
             if not b_ok:
                 binding_validation_error = b_err
@@ -842,6 +935,8 @@ class UlvoDlModelExperimentAdapter:
                     "project_root": str(root_resolved),
                     "run_training_step": bool(needs_trn or raw_binding.get("run_training_step")),
                     "run_checkpoint_roundtrip": bool(needs_rt or raw_binding.get("run_checkpoint_roundtrip")),
+                    "run_object_detector": bool(needs_det),
+                    "run_robustness_v3": bool(needs_v3),
                 }
 
         # Single bounded ULVO scoped session invocation (native agent -> CLI session -> CLI run fallback)
@@ -850,6 +945,7 @@ class UlvoDlModelExperimentAdapter:
             root_resolved,
             _COMBINED_PROBE_CODE,
             extra_args=([json.dumps([str(p) for p in sample_ckpts])] + ([json.dumps(binding_payload)] if binding_payload else [])),
+            reuse_session_id=reuse_session_id,
         )
         probe_json = _extract_last_json_object(probe_res.stdout or "")
         (ev_dir / "combined_probe.stdout.txt").write_text(probe_res.stdout or "", encoding="utf-8")
@@ -983,6 +1079,8 @@ class UlvoDlModelExperimentAdapter:
                     "dl.category.sequence_model_contract",
                     "dl.category.generative_model_contract",
                     "dl.category.vision_multimodal_contract",
+                    "dl.category.object_detector_contract",
+                    "dl.robustness.numerical_and_shape_perturbation",
                 ):
                     obs = {
                         "binding_provided": binding_payload is not None,

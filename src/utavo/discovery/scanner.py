@@ -161,7 +161,11 @@ class Scanner:
 
         try:
             try:
-                entries = sorted(dir_path.iterdir(), key=lambda p: p.name.lower())
+                raw_entries = sorted(dir_path.iterdir(), key=lambda p: p.name.lower())
+                # Scan files before recursing into subdirectories so root manifests
+                # (pyproject.toml, Cargo.toml, package.json, *.slnx) are never starved
+                # by deep or large subdirectories hitting max_files / max_total_bytes.
+                entries = sorted(raw_entries, key=lambda p: (1 if p.is_dir() else 0, p.name.lower()))
             except PermissionError as e:
                 inventory.add_error(f"Permission denied: {dir_path} ({e})")
                 return

@@ -18,6 +18,14 @@ def _ensure_utf8_stdio() -> None:
                 pass
 
 
+def echo_json(obj: object) -> None:
+    """Emit RFC-8259 ASCII-safe JSON to stdout so Windows CP1252 subprocesses never fail."""
+    import json as _json
+
+    payload = obj.model_dump(mode="json") if hasattr(obj, "model_dump") else obj
+    typer.echo(_json.dumps(payload, indent=2, ensure_ascii=True))
+
+
 _ensure_utf8_stdio()
 
 from .. import __version__
@@ -27,7 +35,7 @@ app = typer.Typer(
     name="utavo",
     help="UTAVO (Universal Test and Verification Orchestrator) - centralized testing module",
     no_args_is_help=True,
-    rich_markup_mode="rich",
+    rich_markup_mode="rich" if _sys.stdout.isatty() else None,
 )
 
 
@@ -56,13 +64,15 @@ def main(
     ),
 ) -> None:
     """UTAVO CLI."""
+    _ensure_utf8_stdio()
     db = Database(db_path)
     ctx.obj = {"db_path": db.db_path, "db": db}
 
 
-from .commands import agent, mcp, project, qualify, testing, verify  # noqa: E402
+from .commands import agent, mcp, project, qualify, security, testing, verify, workbench  # noqa: E402
 
 app.add_typer(project.project_app, name="project", help="Manage projects and static discovery")
+app.add_typer(workbench.workbench_app, name="workbench", help="Editable architecture/module mapping, custom test validation, scoped planning, automation policy, and backlog")
 app.add_typer(testing.def_app, name="def", help="Manage reusable test definitions")
 app.add_typer(testing.suite_app, name="suite", help="Manage project-specific test suites")
 app.add_typer(testing.run_app, name="run", help="Execute approved suites via ULVO and compare runs")
@@ -75,6 +85,11 @@ app.add_typer(
     verify.verify_app,
     name="verify",
     help="Consolidated product verification combining centralized qualification and L4 suites",
+)
+app.add_typer(
+    security.security_app,
+    name="security",
+    help="Integrated security profiles, evidence-backed assessments, and loopback resilience lab",
 )
 app.add_typer(
     agent.agent_app,
@@ -161,6 +176,72 @@ def doctor(
             typer.echo(f"  [{mark}] {c['name']}: {c['detail']}")
     if not overall_ok:
         raise typer.Exit(code=1)
+
+
+@app.command("inspect")
+def inspect_cmd(
+    path: Path = typer.Argument(Path("."), help="Path to the project directory to inspect read-only"),
+    json_output: bool = typer.Option(False, "--json", help="Emit structured JSON onboarding report"),
+) -> None:
+    """Read-only universal project inspection: AST signals, domain/category suggestions, and candidate bindings."""
+    import json as _json
+    from ..discovery.onboarding import inspect_project_for_onboarding
+
+    report = inspect_project_for_onboarding(path)
+    if json_output:
+        typer.echo(_json.dumps(report.model_dump(mode="json"), indent=2))
+        return
+    typer.echo(f"UTAVO Project Inspection: {report.project_root}")
+    typer.echo(f"  Files scanned: {report.files_scanned} | ULVO manifest: {report.ulvo_manifest_present} | L4 tests: {report.l4_tests_detected}")
+    if not report.suggestions:
+        typer.echo("  No concrete profile suggestions matched; manual explicit classification required.")
+    for s in report.suggestions:
+        typer.echo(f"  - [{s.confidence.upper()}] {s.category} (domain={s.domain}, evidence={len(s.evidence)})")
+        if s.suggested_capabilities:
+            typer.echo(f"      capabilities: {', '.join(s.suggested_capabilities)}")
+    if report.candidate_bindings:
+        typer.echo(f"  Candidate bindings ({len(report.candidate_bindings)}):")
+        for cb in report.candidate_bindings:
+            typer.echo(f"    - [{cb.status}] {cb.category} ({cb.binding_kind}): {cb.validation_reason}")
+
+
+@app.command("suggest")
+def suggest_cmd(
+    path: Path = typer.Argument(Path("."), help="Path to the project directory"),
+    json_output: bool = typer.Option(True, "--json/--text", help="Output JSON (default) or human text"),
+) -> None:
+    """Alias for read-only onboarding suggestions (evidence-backed, never auto-applied)."""
+    inspect_cmd(path=path, json_output=json_output)
+
+
+@app.command("conclude")
+def conclude_cmd(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(..., help="Consolidated verification run UUID"),
+    fmt: str = typer.Option("human", "--format", "-f", help="Output format: human | json | agent"),
+) -> None:
+    """Render universal qualification conclusion (L0-L4 vs V0-V4) for a completed verification run."""
+    import json as _json
+    from uuid import UUID
+    from ..services.conclusions import build_universal_conclusion, render_conclusion_agent_compact, render_conclusion_human
+    from ..services.project_service import ProjectService
+    from ..services.qualification_service import QualificationService
+    from ..services.reporting_service import ReportingService
+    from ..services.verification_service import VerificationService
+
+    db: Database = ctx.obj["db"]
+    ps = ProjectService(db)
+    qs = QualificationService(db)
+    vs = VerificationService(db)
+    rs = ReportingService(ps, qs, vs)
+    report = rs.build_consolidated_report(UUID(run_id))
+    conclusion = report.get("conclusion") or build_universal_conclusion(report)
+    if fmt == "json":
+        typer.echo(_json.dumps(conclusion, indent=2))
+    elif fmt == "agent":
+        typer.echo(_json.dumps(render_conclusion_agent_compact(conclusion), separators=(",", ":")))
+    else:
+        typer.echo(render_conclusion_human(conclusion))
 
 
 if __name__ == "__main__":

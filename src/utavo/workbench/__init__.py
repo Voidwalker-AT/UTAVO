@@ -1,0 +1,47 @@
+"""Universal Testing Workbench subsystem (reusing UTAVO SQLite DB, discovery, execution policy, and gateway)."""
+
+from .models import (
+    ApprovalState,
+    ArchitectureConflict,
+    AutomationDecisionRecord,
+    AutomationPermissions,
+    AutomationPolicy,
+    AutomationPreset,
+    BacklogItemKind,
+    CompatibilityStatus,
+    CustomTestSpec,
+    CustomTestType,
+    ImprovementBacklogItem,
+    MappingOrigin,
+    ModuleKind,
+    ModuleNode,
+    ProductArchitectureRevision,
+    ScopeKind,
+    ScopedPlanProposal,
+    StaleBinding,
+    TestCompatibilityReport,
+)
+from .service import WorkbenchService
+
+__all__ = [
+    "ApprovalState",
+    "ArchitectureConflict",
+    "AutomationDecisionRecord",
+    "AutomationPermissions",
+    "AutomationPolicy",
+    "AutomationPreset",
+    "BacklogItemKind",
+    "CompatibilityStatus",
+    "CustomTestSpec",
+    "CustomTestType",
+    "ImprovementBacklogItem",
+    "MappingOrigin",
+    "ModuleKind",
+    "ModuleNode",
+    "ProductArchitectureRevision",
+    "ScopeKind",
+    "ScopedPlanProposal",
+    "StaleBinding",
+    "TestCompatibilityReport",
+    "WorkbenchService",
+]

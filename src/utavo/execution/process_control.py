@@ -13,9 +13,61 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from ..models.policy import BoundedProcessResult, ExecutionPolicy
+from .safety_authority import SafetyDecision, SafetyPolicyEvaluation, TargetClass, evaluate_execution_authority
+
+
+def _has_reparse_or_symlink_escape(path: Path, allowed_root: Path) -> bool:
+    """Detect symlink or Windows reparse-point junction escaping allowed_root."""
+    try:
+        # Check every component from allowed_root down to path for symlinks/reparse points
+        # and verify canonical resolution remains inside allowed_root.
+        resolved = path.resolve(strict=True)
+        if not resolved.is_relative_to(allowed_root):
+            return True
+        cur = path
+        while True:
+            if cur.is_symlink():
+                target = cur.resolve(strict=False)
+                if not target.is_relative_to(allowed_root):
+                    return True
+            if os.name == "nt":
+                try:
+                    attrs = ctypes.windll.kernel32.GetFileAttributesW(str(cur))
+                    # FILE_ATTRIBUTE_REPARSE_POINT = 0x0400
+                    if attrs != 0xFFFFFFFF and (attrs & 0x0400):
+                        target = cur.resolve(strict=False)
+                        if not target.is_relative_to(allowed_root):
+                            return True
+                except Exception:
+                    pass
+            if cur == cur.parent or cur.resolve(strict=False) == allowed_root:
+                break
+            cur = cur.parent
+    except OSError:
+        return True
+    return False
+
+
+def validate_command_arguments(cmd: List[str]) -> None:
+    """Reject malformed commands, NUL bytes, and raw shell-injection payloads at the execution boundary."""
+    if not cmd or not isinstance(cmd, list):
+        raise ValueError("Command must be a non-empty list of arguments.")
+    if not str(cmd[0]).strip():
+        raise ValueError("Command executable cannot be empty.")
+    for idx, tok in enumerate(cmd):
+        if not isinstance(tok, str):
+            raise ValueError(f"Command argument at index {idx} must be a string.")
+        if "\x00" in tok:
+            raise ValueError(f"Command argument at index {idx} contains illegal NUL byte.")
+        if idx == 0 and any(ch in tok for ch in (";", "|", "&", "\n", "\r")):
+            raise ValueError(f"Executable path contains illegal shell metacharacter: {tok!r}")
 
 
 def validate_execution_scope(cwd: Path, allowed_working_dir: Optional[str]) -> Path:
+    if any(part == ".." for part in cwd.parts):
+        # Resolve only after confirming canonical path stays within allowed_working_dir
+        if not allowed_working_dir:
+            raise ValueError(f"Path traversal '..' rejected without explicit allowed_working_dir: {cwd}")
     resolved_cwd = cwd.resolve()
     if not resolved_cwd.exists() or not resolved_cwd.is_dir():
         raise ValueError(f"Execution working directory does not exist: {resolved_cwd}")
@@ -24,6 +76,10 @@ def validate_execution_scope(cwd: Path, allowed_working_dir: Optional[str]) -> P
         if not resolved_cwd.is_relative_to(allowed_root):
             raise ValueError(
                 f"Execution scope violation: {resolved_cwd} escapes allowed_working_dir {allowed_root}"
+            )
+        if _has_reparse_or_symlink_escape(cwd, allowed_root):
+            raise ValueError(
+                f"Execution scope violation: symlink/reparse point escape detected for {cwd}"
             )
     return resolved_cwd
 
@@ -160,11 +216,40 @@ def run_bounded_command(
     policy: Optional[ExecutionPolicy] = None,
     env: Optional[Dict[str, str]] = None,
     stdin_text: Optional[str] = None,
+    *,
+    safety_evaluation: Optional[SafetyPolicyEvaluation] = None,
+    target_class: Optional[TargetClass] = None,
+    target_identifier: Optional[str] = None,
+    requested_action: str = "execute",
+    explicit_authorization: bool = False,
 ) -> BoundedProcessResult:
-    """Execute a subprocess under strict timeout, output byte limits, scope check, and process-tree cleanup."""
+    """Execute a subprocess under strict timeout, output byte limits, scope check, safety gate, and process-tree cleanup.
+
+    Execution-boundary invariant:
+    - If argument validation, scope validation, or SafetyAuthority denies execution,
+      ValueError or PermissionError is raised BEFORE subprocess.Popen is ever invoked.
+    """
     pol = policy or ExecutionPolicy()
-    if not cmd:
-        raise ValueError("Command must be a non-empty list of arguments.")
+    validate_command_arguments(cmd)
+
+    # Enforce SafetyAuthority directly at the execution boundary BEFORE spawning any child process
+    effective_eval = safety_evaluation
+    if effective_eval is None and target_class is not None:
+        effective_eval = evaluate_execution_authority(
+            target_class=target_class,
+            target_identifier=target_identifier or str(cwd),
+            requested_action=requested_action,
+            requested_args=cmd[1:],
+            explicit_authorization=explicit_authorization,
+        )
+    if effective_eval is not None and effective_eval.decision not in {
+        SafetyDecision.ALLOW,
+        SafetyDecision.ALLOW_READ_ONLY,
+    }:
+        raise PermissionError(
+            f"Execution blocked by SafetyAuthority ({effective_eval.decision.value}): {effective_eval.reason}"
+        )
+
     resolved_cwd = validate_execution_scope(cwd, pol.allowed_working_dir)
 
     t0 = time.monotonic()

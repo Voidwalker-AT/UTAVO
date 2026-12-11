@@ -558,6 +558,18 @@ def resolve_ulvo_lifecycle(
     return mode, source
 
 
+def active_ulvo_session_id(project_root: Path) -> Optional[str]:
+    """Return the active scoped ULVO session_id for `project_root`, if any."""
+    sid = _ACTIVE_SESSIONS.get({}).get(_session_key(project_root))
+    return sid or None
+
+
+def ulvo_active_session_flags(project_root: Path) -> List[str]:
+    """Return ['--session', sid] when a scoped ULVO session is active for `project_root`."""
+    sid = active_ulvo_session_id(project_root)
+    return ["--session", sid] if sid else []
+
+
 def ulvo_keep_env_flags(
     project_root: Path,
     explicit_mode: Optional[UlvoLifecycleMode] = None,

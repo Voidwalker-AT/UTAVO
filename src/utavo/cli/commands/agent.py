@@ -27,7 +27,9 @@ def _gw(ctx: typer.Context) -> AgentGateway:
 
 
 def _emit(resp: GatewayResponse) -> None:
-    typer.echo(resp.model_dump_json(indent=2))
+    import json as _json
+
+    typer.echo(_json.dumps(resp.model_dump(mode="json"), indent=2, ensure_ascii=True))
     if not resp.ok:
         raise typer.Exit(1)
 

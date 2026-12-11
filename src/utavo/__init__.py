@@ -2,7 +2,7 @@
 
 from typing import Any
 
-__version__ = "0.1.0b2"
+__version__ = "1.0.0"
 
 
 def __getattr__(name: str) -> Any:

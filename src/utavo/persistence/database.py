@@ -188,6 +188,73 @@ CREATE TABLE IF NOT EXISTS retest_runs (
     notes TEXT,
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS architecture_revisions (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    revision_number INTEGER NOT NULL,
+    origin TEXT NOT NULL,
+    architecture_hash TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS custom_tests (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL DEFAULT '1.0.0',
+    spec_hash TEXT NOT NULL,
+    approval_state TEXT NOT NULL DEFAULT 'draft',
+    approval_binding_hash TEXT,
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (project_id, name),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS automation_policies (
+    project_id TEXT PRIMARY KEY,
+    preset TEXT NOT NULL,
+    policy_hash TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS automation_decisions (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    allowed INTEGER NOT NULL,
+    requires_approval INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    policy_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS workbench_runs (
+    run_id TEXT PRIMARY KEY,
+    run_kind TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    source_identity TEXT,
+    architecture_revision_id TEXT,
+    test_id TEXT,
+    approval_binding_hash TEXT,
+    plan_hash TEXT,
+    scope_kind TEXT,
+    runtime_identity TEXT,
+    verdict TEXT NOT NULL,
+    cleanup_outcome TEXT,
+    duration_ms REAL NOT NULL DEFAULT 0.0,
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
 """
 
 INDEXES_SQL = """
@@ -199,11 +266,15 @@ CREATE INDEX IF NOT EXISTS idx_test_runs_suite_id ON test_runs(suite_id);
 CREATE INDEX IF NOT EXISTS idx_test_runs_project_id ON test_runs(project_id);
 CREATE INDEX IF NOT EXISTS idx_test_runs_started_at ON test_runs(started_at);
 CREATE INDEX IF NOT EXISTS idx_qualification_runs_project_id ON qualification_runs(project_id);
+CREATE INDEX IF NOT EXISTS idx_workbench_runs_project_created ON workbench_runs(project_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_qualification_runs_started_at ON qualification_runs(started_at);
 CREATE INDEX IF NOT EXISTS idx_verification_runs_project_id ON verification_runs(project_id);
 CREATE INDEX IF NOT EXISTS idx_verification_runs_started_at ON verification_runs(started_at);
 CREATE INDEX IF NOT EXISTS idx_retest_runs_project_id ON retest_runs(project_id);
 CREATE INDEX IF NOT EXISTS idx_retest_runs_started_at ON retest_runs(started_at);
+CREATE INDEX IF NOT EXISTS idx_arch_rev_project_id ON architecture_revisions(project_id);
+CREATE INDEX IF NOT EXISTS idx_custom_tests_project_id ON custom_tests(project_id);
+CREATE INDEX IF NOT EXISTS idx_auto_decisions_project_id ON automation_decisions(project_id);
 """
 
 

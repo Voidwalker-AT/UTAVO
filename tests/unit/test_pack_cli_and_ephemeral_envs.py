@@ -206,6 +206,13 @@ def test_ulvo_keep_env_flags_ephemeral_for_temp_and_persistent_for_workspace(tmp
 
     # Explicit overrides take precedence for non-active projects, while the active process's own
     # project remains protected against legacy non-isolated disposable teardown
+    fake_prefix = tmp_path / "ulvo_active_venv"
+    fake_prefix.mkdir()
+    (fake_prefix / ".ulvo_ownership.json").write_text(
+        json.dumps({"project_canonical_path": str(ws_proj.resolve())}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("utavo.execution.ulvo_runner.sys.prefix", str(fake_prefix))
     monkeypatch.setenv("UTAVO_ULVO_EPHEMERAL", "1")
     assert ulvo_keep_env_flags(tmp_proj, ulvo_bin=legacy_bin) == []
     assert ulvo_keep_env_flags(ws_proj, ulvo_bin=legacy_bin) == ["--keep-env"]
