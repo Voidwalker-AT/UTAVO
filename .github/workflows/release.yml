@@ -33,6 +33,27 @@ jobs:
           node-version: '20'
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Provision verified ULVO v1.4.0 runtime for full real-ULVO regression
+        shell: pwsh
+        run: |
+          $ulvoZip = Join-Path $env:RUNNER_TEMP "ULVO-v1.4.0-windows-x64-portable.zip"
+          $ulvoDir = Join-Path $env:RUNNER_TEMP "ulvo-v1.4.0"
+          $vaultDir = Join-Path $env:RUNNER_TEMP "ulvo-vault"
+          Invoke-WebRequest -Uri "https://github.com/Voidwalker-AT/ULVO/releases/download/v1.4.0/ULVO-v1.4.0-windows-x64-portable.zip" -OutFile $ulvoZip
+          $actual = (Get-FileHash $ulvoZip -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne "3a8f65b12722d27b6b86b008b97331f96d896e29b818a03322a9e342b38de9e7") {
+            throw "ULVO portable ZIP SHA-256 mismatch: $actual"
+          }
+          Expand-Archive -Path $ulvoZip -DestinationPath $ulvoDir -Force
+          New-Item -ItemType Directory -Force -Path $vaultDir | Out-Null
+          $ulvoExe = Join-Path $ulvoDir "ulvo.exe"
+          Add-Content -Path $env:GITHUB_PATH -Value $ulvoDir
+          Add-Content -Path $env:GITHUB_ENV -Value "ULVO_BIN=$ulvoExe"
+          Add-Content -Path $env:GITHUB_ENV -Value "UTAVO_REAL_ULVO=$ulvoExe"
+          Add-Content -Path $env:GITHUB_ENV -Value "UTAVO_CANDIDATE_ULVO=$ulvoExe"
+          Add-Content -Path $env:GITHUB_ENV -Value "ULVO_VAULT_ROOT=$vaultDir"
+          & $ulvoExe --version
+
       - name: Validate version & run complete regression suite
         shell: pwsh
         run: |
