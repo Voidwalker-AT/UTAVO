@@ -286,8 +286,20 @@ export default function App() {
             )}
           </div>
         )}
-        <details open={!obj || (!obj.summary && !obj.selected_module_ids && !obj.evaluation)}>
-          <summary style={{ cursor: "pointer", marginBottom: 4, fontSize: "0.85em" }}>Raw Evidence / JSON Payload</summary>
+        {obj && !obj.summary && !obj.selected_module_ids && !obj.evaluation && !obj.reason && !obj.notes && typeof obj.skipped !== "number" && (
+          <div style={{ border: "1px solid var(--border-subtle, #334)", borderRadius: 6, padding: 10, marginBottom: 8, fontSize: "0.9em", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 8 }}>
+            {Object.entries(obj).slice(0, 8).map(([k, v]) => (
+              <div key={k} style={{ padding: "4px 6px", background: "var(--bg-elevated, rgba(128,128,128,0.08))", borderRadius: 4 }}>
+                <div style={{ fontSize: "0.75em", opacity: 0.7, textTransform: "uppercase" }}>{k.replace(/_/g, " ")}</div>
+                <div style={{ fontWeight: 600, wordBreak: "break-word" }}>
+                  {Array.isArray(v) ? `${v.length} item(s)` : v && typeof v === "object" ? `${Object.keys(v).length} field(s)` : String(v ?? "—")}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        <details open={!obj}>
+          <summary style={{ cursor: "pointer", marginBottom: 4, fontSize: "0.85em", opacity: 0.85 }}>Raw Evidence / JSON Payload</summary>
           <pre className="eng-terminal">
             {res.parsed_json ? JSON.stringify(res.parsed_json, null, 2) : res.stdout || res.stderr || "(no output)"}
           </pre>
@@ -305,7 +317,7 @@ export default function App() {
             {theme === "dark" ? "Light" : "Dark"}
           </button>
         </div>
-        <span className="eng-badge eng-badge-info" style={{ marginBottom: 10 }}>v1.1.5</span>
+        <span className="eng-badge eng-badge-info" style={{ marginBottom: 10 }}>{backendHealth?.parsed_version ? `v${backendHealth.parsed_version}` : "v1.2.1"}</span>
         {(
           [
             ["overview", "Overview & Health"],
@@ -793,7 +805,7 @@ export default function App() {
           <section className="eng-panel">
             <h2>Settings, Execution Providers & Safety Authority</h2>
             <p>
-              UTAVO Workbench v1.1.5 runs standalone using the built-in native execution provider and optionally
+              UTAVO Workbench {backendHealth?.parsed_version ? `v${backendHealth.parsed_version}` : "v1.2.1"} runs standalone using the built-in native execution provider and optionally
               accelerates runs with ULVO when installed. All discovery, qualification, and evidence storage delegate to
               the authoritative UTAVO CLI/MCP backend under bounded timeout, semver compatibility gating, and process-tree cleanup.
             </p>

@@ -6,8 +6,8 @@
   --border-subtle: #2a3446;
   --text-primary: #e6edf7;
   --text-secondary: #98a6bd;
-  --accent: #3b82f6;
-  --accent-hover: #2563eb;
+  --accent: #7c3aed;
+  --accent-hover: #6d28d9;
   --status-pass: #22c55e;
   --status-warn: #f59e0b;
   --status-fail: #ef4444;
@@ -23,8 +23,8 @@
   --border-subtle: #d5deeb;
   --text-primary: #111827;
   --text-secondary: #4b5563;
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
+  --accent: #6d28d9;
+  --accent-hover: #5b21b6;
 }
 
 .eng-panel {
