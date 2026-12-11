@@ -684,6 +684,18 @@ def _tool_definitions() -> List[Dict[str, Any]]:
             },
             "annotations": {"readOnlyHint": True, "destructiveHint": False},
         },
+        {
+            "name": "get_telemetry_status",
+            "description": "Read-only inspection of UTAVO optional diagnostic reporting policy, queue size, and policy version. Agents cannot enable or modify telemetry consent.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "export_diagnostic_bundle_preview",
+            "description": "Generate a sanitized local diagnostic bundle preview with SHA-256 bundle_sha256 without transmitting it.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
     ]
 
 
@@ -1010,6 +1022,13 @@ class UtavoMcpServer:
             return gw.get_workbench_run(str(a["run_id"]))
         if name == "list_workbench_runs":
             return gw.list_workbench_runs(str(a["project_id"]), limit=int(a.get("limit", 50)))
+        elif name == "get_telemetry_status":
+            from ..telemetry import telemetry_status
+            return GatewayResponse.success(action="get_telemetry_status", data=telemetry_status())
+        elif name == "export_diagnostic_bundle_preview":
+            from .. import __version__
+            from ..telemetry import export_manual_bundle
+            return GatewayResponse.success(action="export_diagnostic_bundle_preview", data=export_manual_bundle(__version__))
         if name == "compare_workbench_runs":
             return gw.compare_workbench_runs(str(a["run_id_a"]), str(a["run_id_b"]))
         if name == "inspect_providers":

@@ -868,6 +868,23 @@ export default function App() {
               </div>
             )}
             {renderResult(providerRes, "Inspect execution provider status, set default mode, or discover installed local runtimes.")}
+            <div style={{ marginTop: 16, padding: 12, border: "1px solid rgba(128,128,128,0.3)", borderRadius: 8 }}>
+              <h4 style={{ margin: "0 0 6px 0" }}>Privacy &amp; Diagnostics (Optional — Disabled by Default)</h4>
+              <p style={{ fontSize: 12, opacity: 0.85, margin: "0 0 8px 0" }}>
+                UTAVO operates 100% locally without ULVO or telemetry. Source code, custom tests, pytest output, and security findings are never collected.
+              </p>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+                <button disabled={busy} onClick={() => callUtavo(["telemetry", "status", "--json"], setLiveRes)}>Telemetry Status</button>
+                <button disabled={busy} onClick={() => callUtavo(["telemetry", "disable", "--json"], setLiveRes)}>Disabled (Default)</button>
+                <button disabled={busy} onClick={() => callUtavo(["telemetry", "enable", "--level", "basic", "--json"], setLiveRes)}>Enable Basic</button>
+                <button disabled={busy} onClick={() => callUtavo(["telemetry", "enable", "--level", "extended", "--json"], setLiveRes)}>Enable Extended</button>
+                <button disabled={busy} onClick={() => callUtavo(["telemetry", "preview", "--json"], setLiveRes)}>Preview Queue</button>
+                <button disabled={busy} onClick={() => callUtavo(["telemetry", "clear", "--json"], setLiveRes)}>Clear Queue</button>
+                <button disabled={busy} onClick={() => callUtavo(["telemetry", "export", "--json"], setLiveRes)}>Export Local Bundle</button>
+                <button disabled={busy} onClick={() => callUtavo(["legal", "terms"], setLiveRes)}>Terms of Use</button>
+                <button disabled={busy} onClick={() => callUtavo(["legal", "privacy"], setLiveRes)}>Privacy Policy</button>
+              </div>
+            </div>
           </section>
         )}
       </main>

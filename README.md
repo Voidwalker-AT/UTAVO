@@ -133,3 +133,24 @@ UTAVO preserves raw runner exit codes, counts, and individual skip/xfail reasons
 ## License
 
 UTAVO is licensed under the [MIT License](LICENSE). Security assessment modules in `src/utavo/security/` incorporate and adapt components from SecurityWorkbench under the Apache License, Version 2.0 — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full attribution and license terms.
+
+## Standalone Python Wheel Installation (GitHub Releases)
+
+UTAVO operates independently without ULVO on Windows and Linux (Ubuntu x64 CLI):
+
+```bash
+python -m pip install https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.2.0/utavo-1.2.0-py3-none-any.whl
+utavo --version
+utavo doctor --json
+```
+
+## Legal, Privacy & Optional Diagnostics
+
+UTAVO operates **100% locally by default** with optional diagnostic reporting set to **`off`** (independent of ULVO).
+
+- [MIT License](./LICENSE)
+- [Terms of Use](./TERMS_OF_USE.md)
+- [Privacy Policy](./PRIVACY_POLICY.md)
+- [Telemetry Overview](./TELEMETRY.md) & [Data Inventory](./docs/privacy/DATA_INVENTORY.md)
+- [Security Policy](./SECURITY.md)
+- [Third-Party Notices](./THIRD_PARTY_NOTICES.md)

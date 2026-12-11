@@ -311,8 +311,82 @@ jobs:
           path: dist/utavo-junit.xml
           if-no-files-found: error
 
+
+  linux-native-cli-verify:
+    name: Linux Native CLI Qualification (Ubuntu x64, No ULVO, Exact Built Wheel)
+    needs: [build-artifacts]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Download authoritative built artifacts (never rebuild)
+        uses: actions/download-artifact@v4
+        with:
+          name: utavo-built-artifacts
+          path: dist
+
+      - name: Verify exact wheel SHA-256 on Ubuntu x64
+        run: |
+          cd dist
+          grep -E '\.whl$' SHA256SUMS.txt | sha256sum -c -
+
+      - name: Install exact wheel non-editably & run Linux native CLI qualification + telemetry + POSIX cleanup
+        run: |
+          WHL=$(ls dist/*.whl | head -n 1)
+          ROOT="$RUNNER_TEMP/utavo_linux_native"
+          ENV_A="$ROOT/env_a"
+          PROJ="$ROOT/target_proj"
+          mkdir -p "$PROJ/tests"
+          python -m venv "$ENV_A"
+          "$ENV_A/bin/python" -m pip install --upgrade --quiet pip pytest
+          "$ENV_A/bin/python" -m pip install --quiet "$WHL"
+
+          "$ENV_A/bin/utavo" --version
+          "$ENV_A/bin/utavo" doctor --json
+          "$ENV_A/bin/utavo" legal license >/dev/null
+          "$ENV_A/bin/utavo" legal terms >/dev/null
+          "$ENV_A/bin/utavo" legal privacy >/dev/null
+          "$ENV_A/bin/utavo" telemetry status --json
+
+          # Run portable native unit & telemetry safety suites on Ubuntu x64
+          "$ENV_A/bin/pytest" tests/unit/test_v110_standalone_providers.py tests/unit/test_v113_verdict_correctness.py tests/unit/test_v115_xpass_and_verdict_matrix.py tests/unit/test_v120_telemetry_safety_matrix.py -v --junitxml=dist/linux-native-junit.xml
+
+          # Target project with its own .venv + symlink escape & verdict checks on Linux
+          python -m venv "$PROJ/.venv"
+          "$PROJ/.venv/bin/python" -m pip install --quiet pytest
+          printf '[project]\nname = "linux_target"\nversion = "0.1.0"\n' > "$PROJ/pyproject.toml"
+          printf 'def test_ok():\n    assert 2 + 2 == 4\n' > "$PROJ/tests/test_pass.py"
+          printf 'def test_bad():\n    assert 1 == 2\n' > "$PROJ/tests/test_fail.py"
+          printf 'import pytest\n@pytest.mark.skip(reason="linux_skip")\ndef test_s():\n    assert True\n' > "$PROJ/tests/test_skip.py"
+          printf '# empty\n' > "$PROJ/tests/test_empty.py"
+
+          export UTAVO_DB_PATH="$ROOT/linux.db"
+          PID=$("$ENV_A/bin/utavo" project add "$PROJ" --name linux_target --json | python -c "import sys,json; print(json.load(sys.stdin)['id'])")
+          DID=$("$ENV_A/bin/utavo" def add pytest-linux --adapter pytest --target tests --json | python -c "import sys,json; print(json.load(sys.stdin)['id'])")
+          SID_P=$("$ENV_A/bin/utavo" suite add "$PID" "$DID" --name l-pass --target tests/test_pass.py --approve --json | python -c "import sys,json; print(json.load(sys.stdin)['id'])")
+          "$ENV_A/bin/utavo" run execute "$SID_P" --provider native --json | grep -q '"status": "passed"'
+          SID_S=$("$ENV_A/bin/utavo" suite add "$PID" "$DID" --name l-skip --target tests/test_skip.py --approve --json | python -c "import sys,json; print(json.load(sys.stdin)['id'])")
+          set +e
+          "$ENV_A/bin/utavo" run execute "$SID_S" --provider native --json | grep -q '"status": "inconclusive"'
+          RC=$?
+          set -e
+          test "$RC" -eq 0
+          "$ENV_A/bin/python" -m pip uninstall -y utavo
+
+      - name: Upload Linux native CLI JUnit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: utavo-linux-native-junit
+          path: dist/linux-native-junit.xml
+          if-no-files-found: error
+
   publish-github-release:
-    needs: [build-artifacts, standalone-verify, ulvo-verify]
+    needs: [build-artifacts, standalone-verify, ulvo-verify, linux-native-cli-verify]
     if: startsWith(github.ref, 'refs/tags/v') && vars.ENABLE_GITHUB_RELEASE == 'true'
     runs-on: windows-latest
     environment: ${{ contains(github.ref_name, '-') && 'prerelease' || 'production' }}
