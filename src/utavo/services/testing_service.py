@@ -116,6 +116,8 @@ class TestingService:
         self,
         suite_id: UUID,
         expected_snapshot: Optional[Dict[str, Any]] = None,
+        execution_mode: Optional[str] = None,
+        python_executable: Optional[str] = None,
     ) -> TestRun:
         suite = self.get_suite(suite_id)
         project = self.project_service.get_by_id(suite.project_id)
@@ -134,8 +136,22 @@ class TestingService:
                     f"TOCTOU approval mismatch: suite '{suite.name}' ({suite.id}) "
                     "or its test definition changed after plan approval."
                 )
+            if (
+                expected_snapshot.get("execution_provider") is not None
+                and execution_mode is not None
+                and execution_mode != "auto"
+                and execution_mode != expected_snapshot.get("execution_provider")
+            ):
+                raise ValueError(
+                    f"Approval invalidated: execution provider changed from "
+                    f"{expected_snapshot.get('execution_provider')!r} to {execution_mode!r}."
+                )
 
-        adapter = UlvoPytestAdapter(evidence_root=self.evidence_root)
+        adapter = UlvoPytestAdapter(
+            evidence_root=self.evidence_root,
+            execution_mode=execution_mode or "auto",
+            python_executable=python_executable,
+        )
         run = adapter.execute(project_root=project.path, suite=suite, definition=defn)
         return self.run_repo.create(run)
 

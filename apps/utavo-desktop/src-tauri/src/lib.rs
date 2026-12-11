@@ -45,6 +45,8 @@ struct BackendHealth {
     capabilities_verified: bool,
     database_available: bool,
     catalog_available: bool,
+    native_available: bool,
+    active_provider: String,
     ulvo_available: bool,
     ulvo_executable: Option<String>,
     error: Option<String>,
@@ -108,14 +110,14 @@ fn find_on_path(exe_name: &str) -> Vec<PathBuf> {
 fn find_utavo_project_dir() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("UTAVO_PROJECT_DIR") {
         let p = PathBuf::from(dir);
-        if p.join("pyproject.toml").is_file() && p.join(".ulvo").is_dir() {
+        if p.join("pyproject.toml").is_file() {
             return Some(p);
         }
     }
     if let Ok(exe_path) = std::env::current_exe() {
         let mut cur = exe_path.parent();
         while let Some(d) = cur {
-            if d.join("pyproject.toml").is_file() && d.join(".ulvo").is_dir() && d.join("src").join("utavo").is_dir() {
+            if d.join("pyproject.toml").is_file() && d.join("src").join("utavo").is_dir() {
                 return Some(d.to_path_buf());
             }
             cur = d.parent();
@@ -219,6 +221,8 @@ fn resolve_validated_utavo_invocation() -> Result<ResolvedBackend, BackendHealth
         capabilities_verified: false,
         database_available: false,
         catalog_available: false,
+        native_available: false,
+        active_provider: "unavailable".to_string(),
         ulvo_available: false,
         ulvo_executable: None,
         error: Some(format!(
@@ -303,6 +307,7 @@ fn probe_deep_backend_health(b: ResolvedBackend) -> BackendHealth {
     let ulvo_ok = ulvo_exe.is_some();
 
     let healthy = caps_ok && db_ok;
+    let active_provider = if ulvo_ok { "auto (ulvo)" } else { "native" }.to_string();
     BackendHealth {
         healthy,
         resolution_source: b.source,
@@ -313,6 +318,8 @@ fn probe_deep_backend_health(b: ResolvedBackend) -> BackendHealth {
         capabilities_verified: caps_ok,
         database_available: db_ok,
         catalog_available: catalog_ok,
+        native_available: healthy,
+        active_provider,
         ulvo_available: ulvo_ok,
         ulvo_executable: ulvo_exe.map(|p| p.to_string_lossy().to_string()),
         error: if healthy { None } else { cap_err },

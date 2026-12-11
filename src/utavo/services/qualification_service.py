@@ -142,6 +142,8 @@ class QualificationService:
         timeout_seconds: float = 30.0,
         seed: int = DEFAULT_SEED,
         pack_paths: Optional[List[str]] = None,
+        execution_mode: Optional[str] = None,
+        python_executable: Optional[str] = None,
     ) -> QualificationRun:
         project = self.project_service.get_by_id(project_id)
         classification = self.get_classification(project_id)
@@ -150,12 +152,22 @@ class QualificationService:
             eff_cat, classification, project_root=project.path, seed=seed
         )
 
+        from ..execution.providers import resolve_execution_mode
+
+        resolved_mode, _ = resolve_execution_mode(
+            invocation_mode=execution_mode,
+            project_root=project.path,
+        )
+        effective_mode_str = resolved_mode.value
+
         # Explicit static adapter dispatch (supports single-domain and multi-domain plans)
         adapter_factories = {
             "ulvo_cli": lambda: UlvoCliQualificationAdapter(
                 evidence_root=self.evidence_root,
                 ulvo_bin=self.ulvo_bin,
                 timeout_seconds=timeout_seconds,
+                execution_mode=effective_mode_str,
+                python_executable=python_executable,
             ),
             "ulvo_dl_numerical": lambda: UlvoStructuredNumericalAdapter(
                 evidence_root=self.evidence_root,
@@ -229,6 +241,8 @@ class QualificationService:
 
         use_session = (
             approved
+            and effective_mode_str != "native"
+            and (project.path / ".ulvo" / "manifest.toml").is_file()
             and (not expected_plan_id or expected_plan_id == plan.plan_id)
             and not any(a in known_domain_adapters for a in ("native_runtime_orchestrator", "ulvo_agent_execution", "ulvo_observability_tracing", "ulvo_protocol_bridge"))
         )

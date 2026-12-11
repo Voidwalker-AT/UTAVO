@@ -1,6 +1,6 @@
 [package]
 name = "utavo-desktop"
-version = "1.0.0"
+version = "1.1.0"
 description = "UTAVO Qualification Workbench"
 edition = "2021"
 

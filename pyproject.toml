@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "utavo"
-version = "1.0.0"
-description = "UTAVO (Universal Test and Verification Orchestrator) - centralized testing module"
+version = "1.1.0"
+description = "UTAVO (Universal Test and Verification Orchestrator) - standalone software understanding, testing, and qualification workbench with optional ULVO acceleration"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.12"

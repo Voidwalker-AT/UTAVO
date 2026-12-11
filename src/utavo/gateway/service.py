@@ -136,6 +136,10 @@ class AgentGateway:
             for p in cat.list_profiles()
         ]
         from .. import __version__ as _utavo_version
+        from ..execution.providers import detect_ulvo_provider, discover_runtimes
+
+        ulvo_probe = detect_ulvo_provider()
+        runtimes = [r.tool for r in discover_runtimes(include_versions=False) if r.available]
         payload = {
             "package_version": _utavo_version,
             "gateway_protocol_versions": [GATEWAY_PROTOCOL_VERSION],
@@ -145,7 +149,16 @@ class AgentGateway:
             "operation_schemas": OPERATION_SCHEMAS,
             "profiles": profiles,
             "supported_binding_types": sorted(set(SUPPORTED_BINDING_TYPES) | {"dl_model_binding"}),
+            "standalone_capable": True,
+            "ulvo_required": False,
+            "execution_providers": {
+                "default_mode": "auto",
+                "supported_modes": ["auto", "native", "ulvo"],
+                "native": {"available": True, "discovered_runtimes": runtimes},
+                "ulvo": ulvo_probe.model_dump(mode="json"),
+            },
             "execution_mechanisms": [
+                "native_execution_provider",
                 "ulvo_native_agent",
                 "ulvo_cli_session",
                 "ulvo_cli",
@@ -199,6 +212,69 @@ class AgentGateway:
             ],
         }
         return self._ok("discover_capabilities", payload, message="Capabilities discovered.")
+
+    def inspect_providers(
+        self,
+        project_id: Optional[str] = None,
+        execution_mode: Optional[str] = None,
+    ) -> GatewayResponse:
+        from ..execution.providers import (
+            ProviderUnavailableError,
+            detect_ulvo_provider,
+            discover_runtimes,
+            resolve_execution_mode,
+            select_execution_provider,
+        )
+
+        project_root = None
+        if project_id:
+            try:
+                proj = self.project_service.get_by_id(UUID(project_id))
+                project_root = proj.path
+            except Exception as exc:
+                return self._err("inspect_providers", GatewayErrorCode.NOT_FOUND, str(exc))
+
+        resolved_mode, source = resolve_execution_mode(invocation_mode=execution_mode, project_root=project_root)
+        ulvo_probe = detect_ulvo_provider()
+        runtimes = [r.model_dump(mode="json") for r in discover_runtimes(include_versions=True)]
+        try:
+            provider, selection = select_execution_provider(
+                mode=execution_mode,
+                project_root=project_root,
+                require_ulvo_manifest=bool(project_root),
+            )
+            return self._ok(
+                "inspect_providers",
+                {
+                    "requested_mode": resolved_mode.value,
+                    "precedence_source": source,
+                    "selection": selection.model_dump(mode="json"),
+                    "capabilities": provider.capabilities(),
+                    "ulvo": ulvo_probe.model_dump(mode="json"),
+                    "runtimes": runtimes,
+                },
+                message="Execution providers inspected.",
+            )
+        except ProviderUnavailableError as exc:
+            return self._err("inspect_providers", GatewayErrorCode.BLOCKED, str(exc))
+
+    def discover_environments(
+        self,
+        project_id: str,
+        python_executable: Optional[str] = None,
+    ) -> GatewayResponse:
+        from ..execution.providers import discover_project_environments
+
+        try:
+            proj = self.project_service.get_by_id(UUID(project_id))
+        except Exception as exc:
+            return self._err("discover_environments", GatewayErrorCode.NOT_FOUND, str(exc))
+        envs = [e.model_dump(mode="json") for e in discover_project_environments(proj.path, explicit_python=python_executable)]
+        return self._ok(
+            "discover_environments",
+            {"project_id": str(proj.id), "project_root": str(proj.path), "environments": envs},
+            message="Project environments discovered (read-only).",
+        )
 
 
     def register_project(self, path: str, name: Optional[str] = None) -> GatewayResponse:

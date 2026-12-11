@@ -1,5 +1,27 @@
-"""Execution adapters for UTAVO."""
+"""Execution adapters and provider boundary for UTAVO."""
 
+from .providers import (
+    DISPOSABLE_ENV_MARKER,
+    NATIVE_RECEIPT_SCHEMA_VERSION,
+    EnvironmentReadiness,
+    ExecutionMode,
+    ExecutionProvider,
+    NativeExecutionProvider,
+    NativeExecutionReceipt,
+    ProjectEnvironmentEntry,
+    ProviderExecutionResult,
+    ProviderSelection,
+    ProviderUnavailableError,
+    RuntimeDiscoveryEntry,
+    UlvoExecutionProvider,
+    UlvoProbeResult,
+    detect_ulvo_provider,
+    discover_project_environments,
+    discover_runtimes,
+    resolve_execution_mode,
+    safe_cleanup_disposable_env,
+    select_execution_provider,
+)
 from .ulvo_pytest_adapter import (
     UlvoPytestAdapter,
     parse_junit_xml,
@@ -7,7 +29,27 @@ from .ulvo_pytest_adapter import (
 )
 
 __all__ = [
+    "DISPOSABLE_ENV_MARKER",
+    "NATIVE_RECEIPT_SCHEMA_VERSION",
+    "EnvironmentReadiness",
+    "ExecutionMode",
+    "ExecutionProvider",
+    "NativeExecutionProvider",
+    "NativeExecutionReceipt",
+    "ProjectEnvironmentEntry",
+    "ProviderExecutionResult",
+    "ProviderSelection",
+    "ProviderUnavailableError",
+    "RuntimeDiscoveryEntry",
+    "UlvoExecutionProvider",
+    "UlvoProbeResult",
     "UlvoPytestAdapter",
+    "detect_ulvo_provider",
+    "discover_project_environments",
+    "discover_runtimes",
     "parse_junit_xml",
     "parse_ulvo_mixed_stdout",
+    "resolve_execution_mode",
+    "safe_cleanup_disposable_env",
+    "select_execution_provider",
 ]

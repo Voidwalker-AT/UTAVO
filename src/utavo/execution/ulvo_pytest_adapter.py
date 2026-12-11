@@ -160,13 +160,21 @@ def parse_junit_xml(xml_path: Path) -> List[TestItemResult]:
 
 
 class UlvoPytestAdapter:
-    """Fixed pytest runner adapter executing inside an approved ULVO environment."""
+    """Fixed pytest runner adapter executing via NativeExecutionProvider or UlvoExecutionProvider."""
 
     adapter_name = "pytest"
 
-    def __init__(self, evidence_root: Path, ulvo_bin: Optional[str] = None):
+    def __init__(
+        self,
+        evidence_root: Path,
+        ulvo_bin: Optional[str] = None,
+        execution_mode: str = "ulvo",
+        python_executable: Optional[str] = None,
+    ):
         self.evidence_root = evidence_root
         self.ulvo_bin = ulvo_bin or shutil.which("ulvo")
+        self.execution_mode = execution_mode
+        self.python_executable = python_executable
 
     def execute(
         self,
@@ -213,7 +221,36 @@ class UlvoPytestAdapter:
         if not target_candidate.exists():
             return _blocked(f"Suite target does not exist: {suite.target_path}")
 
-        # Verify ULVO CLI and project connector exist (never fall back to system Python)
+        from .providers import (
+            NativeExecutionProvider,
+            ProviderUnavailableError,
+            select_execution_provider,
+        )
+
+        try:
+            provider, selection = select_execution_provider(
+                mode=self.execution_mode,
+                project_root=resolved_root,
+                ulvo_bin=self.ulvo_bin,
+                python_executable=self.python_executable,
+                require_ulvo_manifest=True,
+            )
+        except ProviderUnavailableError as exc:
+            return _blocked(str(exc))
+
+        if isinstance(provider, NativeExecutionProvider):
+            return self._execute_native(
+                provider=provider,
+                selection=selection,
+                resolved_root=resolved_root,
+                suite=suite,
+                definition=definition,
+                run_uuid=run_uuid,
+                started_at=started_at,
+                t0=t0,
+            )
+
+        # Verify ULVO CLI and project connector exist (never fall back to system Python in ULVO mode)
         if not self.ulvo_bin:
             return _blocked("ULVO executable not found on PATH; refusing system Python fallback.")
 
@@ -314,7 +351,7 @@ class UlvoPytestAdapter:
         notes: Optional[str] = None
         if env_exit is not None and env_exit != bres.exit_code:
             ulvo_meta["exit_code_mismatch"] = {
-                "process_exit_code": proc.returncode,
+                "process_exit_code": bres.exit_code,
                 "envelope_exit_code": env_exit,
             }
 
@@ -375,6 +412,126 @@ class UlvoPytestAdapter:
             stderr_path=str(stderr_path),
             junit_xml_path=str(junit_xml_path) if junit_xml_path.exists() else None,
             ulvo_meta=ulvo_meta,
+            notes=notes,
+        )
+
+    def _execute_native(
+        self,
+        *,
+        provider: Any,
+        selection: Any,
+        resolved_root: Path,
+        suite: ProjectSuite,
+        definition: TestDefinition,
+        run_uuid: UUID,
+        started_at: datetime,
+        t0: float,
+    ) -> TestRun:
+        evidence_dir = self.evidence_root / str(run_uuid)
+        evidence_dir.mkdir(parents=True, exist_ok=True)
+        junit_xml_path = evidence_dir / "junit.xml"
+        if junit_xml_path.exists():
+            junit_xml_path.unlink()
+        stdout_path = evidence_dir / "stdout.log"
+        stderr_path = evidence_dir / "stderr.log"
+        meta_path = evidence_dir / "provider_meta.json"
+
+        py_exe, ownership = provider.resolve_python_executable(resolved_root)
+        cmd = [
+            py_exe,
+            "-m",
+            "pytest",
+            suite.target_path,
+            f"--junitxml={junit_xml_path}",
+            "-v",
+            "--tb=short",
+        ]
+        res = provider.execute(
+            cmd,
+            cwd=resolved_root,
+            project_root=resolved_root,
+            timeout_seconds=300.0,
+            evidence_dir=evidence_dir,
+            explicit_authorization=bool(suite.approved),
+        )
+        stdout_path.write_text(res.stdout, encoding="utf-8")
+        stderr_path.write_text(res.stderr, encoding="utf-8")
+        provider_meta: Dict[str, Any] = {
+            "provider": "native",
+            "selection": selection.model_dump(mode="json"),
+            "native_receipt": res.native_receipt.model_dump(mode="json") if res.native_receipt else None,
+            "process_exit_code": res.exit_code,
+            "timed_out": res.timed_out,
+            "stdout_truncated": res.stdout_truncated,
+            "stderr_truncated": res.stderr_truncated,
+            "cleanup_verdict": res.cleanup_verdict,
+        }
+        meta_path.write_text(json.dumps(provider_meta, indent=2), encoding="utf-8")
+
+        effective_exit = -1 if res.timed_out else (res.exit_code if res.exit_code is not None else -1)
+        items, junit_state = parse_junit_xml_with_status(junit_xml_path)
+        passed = sum(1 for i in items if i.status == TestItemStatus.PASSED)
+        failed = sum(1 for i in items if i.status == TestItemStatus.FAILED)
+        errors = sum(1 for i in items if i.status == TestItemStatus.ERROR)
+        skipped = sum(1 for i in items if i.status == TestItemStatus.SKIPPED)
+        total = len(items)
+
+        notes: Optional[str] = None
+        if res.timed_out:
+            status = RunStatus.ERROR
+            notes = "Native pytest execution timed out."
+        elif effective_exit == 5:
+            status = RunStatus.NO_TESTS
+        elif junit_state in ("missing", "malformed") and effective_exit == 0:
+            status = RunStatus.ERROR
+            notes = f"Evidence error: JUnit XML is {junit_state}."
+        elif effective_exit == 0 and total == 0:
+            status = RunStatus.NO_TESTS
+        elif effective_exit == 0 and total > 0 and failed == 0 and errors == 0:
+            status = RunStatus.PASSED
+        elif effective_exit == 1 or failed > 0:
+            status = RunStatus.FAILED
+        else:
+            status = RunStatus.ERROR
+            if junit_state in ("missing", "malformed"):
+                notes = f"Runner error (exit {effective_exit}); JUnit XML is {junit_state}."
+
+        runner_version = self._extract_pytest_version(res.stdout)
+        runtime_identity = RuntimeIdentity(
+            provider="native",
+            environment_ownership=ownership,
+            ulvo_version=None,
+            environment_id=f"native:{ownership}",
+            environment_path=str(Path(py_exe).parent),
+            python_executable=py_exe,
+            python_version=res.runtime_identity.python_version if res.runtime_identity else None,
+            runner_name="pytest",
+            runner_version=runner_version,
+            working_dir=str(resolved_root),
+        )
+        finished_at = datetime.now()
+        return TestRun(
+            id=run_uuid,
+            project_id=suite.project_id,
+            suite_id=suite.id,
+            definition_id=definition.id,
+            status=status,
+            exit_code=effective_exit,
+            started_at=started_at,
+            finished_at=finished_at,
+            duration_ms=(time.monotonic() - t0) * 1000.0,
+            total=total,
+            passed=passed,
+            failed=failed,
+            errors=errors,
+            skipped=skipped,
+            runtime_identity=runtime_identity,
+            items=items,
+            evidence_dir=str(evidence_dir),
+            stdout_path=str(stdout_path),
+            stderr_path=str(stderr_path),
+            junit_xml_path=str(junit_xml_path) if junit_xml_path.exists() else None,
+            ulvo_meta=provider_meta,
             notes=notes,
         )
 

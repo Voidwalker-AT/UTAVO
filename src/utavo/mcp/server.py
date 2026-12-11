@@ -43,8 +43,35 @@ def _tool_definitions() -> List[Dict[str, Any]]:
     return [
         {
             "name": "discover_capabilities",
-            "description": "Discover UTAVO protocol versions, operations, profiles, bindings, and approval rules.",
+            "description": "Discover UTAVO protocol versions, operations, profiles, bindings, execution providers, and approval rules.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "inspect_providers",
+            "description": "Inspect active execution provider selection (native / optional ULVO), precedence, and discovered local runtimes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "execution_mode": {"type": "string", "enum": ["auto", "native", "ulvo"]},
+                },
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "discover_environments",
+            "description": "Read-only discovery of existing project environments and dependency manifests without modifying the project.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "python_executable": {"type": "string"},
+                },
+                "required": ["project_id"],
+                "additionalProperties": False,
+            },
             "annotations": {"readOnlyHint": True, "destructiveHint": False},
         },
         {
@@ -985,6 +1012,16 @@ class UtavoMcpServer:
             return gw.list_workbench_runs(str(a["project_id"]), limit=int(a.get("limit", 50)))
         if name == "compare_workbench_runs":
             return gw.compare_workbench_runs(str(a["run_id_a"]), str(a["run_id_b"]))
+        if name == "inspect_providers":
+            return gw.inspect_providers(
+                project_id=a.get("project_id"),
+                execution_mode=a.get("execution_mode"),
+            )
+        if name == "discover_environments":
+            return gw.discover_environments(
+                str(a["project_id"]),
+                python_executable=a.get("python_executable"),
+            )
         return gw._err(name, GatewayErrorCode.UNSUPPORTED_OPERATION, f"Unhandled tool: {name!r}")
 
     def _wrap_tool_result(self, resp: GatewayResponse) -> Dict[str, Any]:

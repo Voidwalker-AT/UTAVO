@@ -265,9 +265,15 @@ def run_qualification(
     pack: Optional[List[str]] = typer.Option(
         None, "--pack", help="Path to an approved specialized qualification pack JSON (repeatable)"
     ),
+    provider: Optional[str] = typer.Option(
+        None, "--provider", help="Execution provider: auto | native | ulvo"
+    ),
+    python_exe: Optional[str] = typer.Option(
+        None, "--python", help="Explicit Python interpreter path (native mode)"
+    ),
     json_output: bool = typer.Option(False, "--json", "-j", help="Output as JSON"),
 ) -> None:
-    """Execute the resolved qualification plan through ULVO."""
+    """Execute the resolved qualification plan through native or ULVO provider."""
     svc = _get_service(ctx)
     try:
         qrun = svc.execute_qualification(
@@ -277,6 +283,8 @@ def run_qualification(
             timeout_seconds=timeout,
             seed=seed,
             pack_paths=pack,
+            execution_mode=provider,
+            python_executable=python_exe,
         )
     except (ProjectNotFoundError, CatalogError, ValueError) as e:
         err_console.print(f"[red]Error:[/red] {e}")

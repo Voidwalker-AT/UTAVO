@@ -211,9 +211,11 @@ def suite_list(
 def run_execute(
     ctx: typer.Context,
     suite_id: str = typer.Argument(..., help="Registered project suite UUID"),
+    provider: Optional[str] = typer.Option(None, "--provider", help="Execution provider: auto | native | ulvo"),
+    python_exe: Optional[str] = typer.Option(None, "--python", help="Explicit Python interpreter path (native mode)"),
     json_output: bool = typer.Option(False, "--json", "-j", help="Output run receipt as JSON"),
 ) -> None:
-    """Execute an approved project suite inside its ULVO environment.
+    """Execute an approved project suite using native or ULVO execution provider.
 
     Exits with code 0 ONLY when verdict is `passed`. Failed, no_tests, error,
     and blocked runs exit with code 1.
@@ -222,7 +224,7 @@ def run_execute(
     console = Console()
     err_console = Console(stderr=True)
     try:
-        run = svc.execute_suite(UUID(suite_id))
+        run = svc.execute_suite(UUID(suite_id), execution_mode=provider, python_executable=python_exe)
         if json_output:
             typer.echo(run.model_dump_json(indent=2))
         else:

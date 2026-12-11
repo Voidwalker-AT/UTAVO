@@ -413,4 +413,22 @@ OPERATION_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "summary": "Compare two persisted workbench runs by run_id.",
         "inputs": {"run_id_a": "str", "run_id_b": "str"},
     },
+    "inspect_providers": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Inspect active execution provider selection (native / optional ULVO), precedence, and discovered local runtimes.",
+        "inputs": {
+            "project_id": "optional uuid str",
+            "execution_mode": "optional auto|native|ulvo",
+        },
+    },
+    "discover_environments": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Read-only discovery of existing project environments and dependency manifests without modifying the project.",
+        "inputs": {
+            "project_id": "uuid str",
+            "python_executable": "optional path str",
+        },
+    },
 }

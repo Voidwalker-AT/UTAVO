@@ -69,13 +69,14 @@ def main(
     ctx.obj = {"db_path": db.db_path, "db": db}
 
 
-from .commands import agent, mcp, project, qualify, security, testing, verify, workbench  # noqa: E402
+from .commands import agent, mcp, project, provider, qualify, security, testing, verify, workbench  # noqa: E402
 
 app.add_typer(project.project_app, name="project", help="Manage projects and static discovery")
+app.add_typer(provider.provider_app, name="provider", help="Inspect execution providers (native / optional ULVO), runtimes, and project environments")
 app.add_typer(workbench.workbench_app, name="workbench", help="Editable architecture/module mapping, custom test validation, scoped planning, automation policy, and backlog")
 app.add_typer(testing.def_app, name="def", help="Manage reusable test definitions")
 app.add_typer(testing.suite_app, name="suite", help="Manage project-specific test suites")
-app.add_typer(testing.run_app, name="run", help="Execute approved suites via ULVO and compare runs")
+app.add_typer(testing.run_app, name="run", help="Execute approved suites (native or ULVO) and compare runs")
 app.add_typer(
     qualify.qualify_app,
     name="qualify",
@@ -117,15 +118,23 @@ def info(ctx: typer.Context) -> None:
 @app.command()
 def doctor(
     ctx: typer.Context,
+    provider_mode: Optional[str] = typer.Option(
+        None, "--provider", help="Check specific provider mode: auto | native | ulvo"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON diagnostics"),
 ) -> None:
-    """Verify UTAVO installation, SQLite database, central catalog, and ULVO runtime availability."""
+    """Verify UTAVO installation, SQLite database, central catalog, native provider, and optional ULVO accelerator."""
     import json as _json
-    import os as _os
-    import shutil as _shutil
-    import subprocess as _subprocess
     import sys as _sys
     from ..catalog.loader import load_default_catalog
+    from ..execution.providers import (
+        ExecutionMode,
+        ProviderUnavailableError,
+        detect_ulvo_provider,
+        discover_runtimes,
+        resolve_execution_mode,
+        select_execution_provider,
+    )
 
     db: Database = ctx.obj["db"]
     checks = []
@@ -134,11 +143,12 @@ def doctor(
     checks.append({
         "name": "python_version",
         "ok": py_ok,
+        "required": True,
         "detail": f"{_sys.version_info.major}.{_sys.version_info.minor}.{_sys.version_info.micro}",
     })
 
     db_ok = db.db_path.parent.exists()
-    checks.append({"name": "database_ready", "ok": db_ok, "detail": str(db.db_path)})
+    checks.append({"name": "database_ready", "ok": db_ok, "required": True, "detail": str(db.db_path)})
 
     try:
         cat = load_default_catalog()
@@ -147,32 +157,71 @@ def doctor(
     except Exception as exc:
         cat_ok = False
         cat_detail = str(exc)
-    checks.append({"name": "central_catalog", "ok": cat_ok, "detail": cat_detail})
+    checks.append({"name": "central_catalog", "ok": cat_ok, "required": True, "detail": cat_detail})
 
-    ulvo_exe = _os.environ.get("UTAVO_CANDIDATE_ULVO") or _shutil.which("ulvo")
-    ulvo_ok = False
-    ulvo_detail = "ULVO executable not found on PATH or UTAVO_CANDIDATE_ULVO"
-    if ulvo_exe and Path(ulvo_exe).is_file():
-        try:
-            r = _subprocess.run([ulvo_exe, "--version"], capture_output=True, text=True, timeout=10)
-            ulvo_ok = r.returncode == 0
-            ulvo_detail = f"{ulvo_exe} ({r.stdout.strip()})" if ulvo_ok else f"{ulvo_exe} exited {r.returncode}"
-        except Exception as exc:
-            ulvo_detail = f"{ulvo_exe}: {exc}"
-    checks.append({"name": "ulvo_runtime", "ok": ulvo_ok, "detail": ulvo_detail})
+    resolved_mode, precedence_source = resolve_execution_mode(invocation_mode=provider_mode)
+    ulvo_probe = detect_ulvo_provider()
+    runtimes = discover_runtimes(include_versions=False)
+    available_runtimes = [r.tool for r in runtimes if r.available]
 
-    overall_ok = all(c["ok"] for c in checks)
+    checks.append({
+        "name": "native_provider",
+        "ok": True,
+        "required": True,
+        "detail": f"ready (python={_sys.executable}; detected tools: {', '.join(available_runtimes[:8]) or 'python'})",
+    })
+
+    ulvo_required = resolved_mode == ExecutionMode.ULVO
+    ulvo_ok = ulvo_probe.available and ulvo_probe.compatible
+    ulvo_detail = (
+        f"{ulvo_probe.executable} ({ulvo_probe.version})"
+        if ulvo_ok
+        else f"{ulvo_probe.reason} ({'required by --provider ulvo' if ulvo_required else 'optional accelerator'})"
+    )
+    checks.append({
+        "name": "ulvo_runtime",
+        "ok": ulvo_ok if ulvo_required else True,
+        "available": ulvo_ok,
+        "required": ulvo_required,
+        "optional": not ulvo_required,
+        "detail": ulvo_detail,
+    })
+
+    active_provider = None
+    selection_reason = ""
+    provider_error = None
+    try:
+        _, selection = select_execution_provider(mode=provider_mode)
+        active_provider = selection.selected_provider
+        selection_reason = selection.selection_reason
+    except ProviderUnavailableError as exc:
+        provider_error = str(exc)
+
+    overall_ok = all(c["ok"] for c in checks) and provider_error is None
     payload = {
         "ok": overall_ok,
         "utavo_version": __version__,
+        "requested_mode": resolved_mode.value,
+        "precedence_source": precedence_source,
+        "active_provider": active_provider,
+        "selection_reason": selection_reason,
+        "native_available": True,
+        "ulvo_available": ulvo_ok,
+        "ulvo_optional": not ulvo_required,
+        "discovered_runtimes": available_runtimes,
+        "provider_error": provider_error,
         "checks": checks,
     }
     if json_output:
         typer.echo(_json.dumps(payload, indent=2))
     else:
         typer.echo(f"UTAVO Doctor (v{__version__}) - {'HEALTHY' if overall_ok else 'ISSUES DETECTED'}")
+        typer.echo(f"  Active Provider: {active_provider or 'unavailable'} (mode={resolved_mode.value}, source={precedence_source})")
         for c in checks:
-            mark = "OK" if c["ok"] else "FAIL"
+            if c.get("optional") and not c.get("available"):
+                mark = "OPTIONAL"
+            else:
+                mark = "OK" if c["ok"] else "FAIL"
             typer.echo(f"  [{mark}] {c['name']}: {c['detail']}")
     if not overall_ok:
         raise typer.Exit(code=1)

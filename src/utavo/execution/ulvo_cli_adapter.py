@@ -127,11 +127,17 @@ class UlvoCliQualificationAdapter:
         evidence_root: Path,
         ulvo_bin: Optional[str] = None,
         timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS,
+        execution_mode: str = "ulvo",
+        python_executable: Optional[str] = None,
     ):
         self.evidence_root = evidence_root
         self.ulvo_bin = ulvo_bin or shutil.which("ulvo")
         self.timeout_seconds = timeout_seconds
+        self.execution_mode = execution_mode
+        self.python_executable = python_executable
         self._ulvo_env = build_sanitized_ulvo_env(self.ulvo_bin)
+        self._active_provider: Optional[Any] = None
+        self._active_selection: Optional[Any] = None
 
     def execute_plan(
         self,
@@ -272,37 +278,72 @@ class UlvoCliQualificationAdapter:
             ]
             return _finish(obs, base_runtime, {"contract_issues": plan.contract_issues}, notes=reason)
 
-        if not self.ulvo_bin:
-            reason = "ULVO binary not found on PATH; cannot execute qualification without ULVO."
-            obs = [
-                QualificationObservation(
-                    requirement_id=r.requirement_id, requirement_version=r.requirement_version,
-                    level=r.level, mandatory=r.mandatory, adapter_type=r.adapter_type,
-                    check_kind=r.check_kind, blocked_reason=reason,
-                )
-                for r in plan.applicable_requirements
-            ]
-            return _finish(obs, base_runtime, {"ulvo_missing": True}, notes=reason)
-
-        manifest_path = resolved_root / ".ulvo" / "manifest.toml"
-        if not manifest_path.is_file():
-            reason = (
-                f"Missing ULVO manifest at {manifest_path}; refusing to run without "
-                "an approved ULVO environment."
-            )
-            obs = [
-                QualificationObservation(
-                    requirement_id=r.requirement_id, requirement_version=r.requirement_version,
-                    level=r.level, mandatory=r.mandatory, adapter_type=r.adapter_type,
-                    check_kind=r.check_kind, blocked_reason=reason,
-                )
-                for r in plan.applicable_requirements
-            ]
-            return _finish(obs, base_runtime, {"manifest_missing": True}, notes=reason)
-
-        runtime_id, probe_meta, probe_error, ulvo_env_dir, probe_paths = self._resolve_ulvo_runtime(
-            resolved_root, evidence_dir
+        from .providers import (
+            NativeExecutionProvider,
+            ProviderUnavailableError,
+            select_execution_provider,
         )
+
+        try:
+            provider, selection = select_execution_provider(
+                mode=self.execution_mode,
+                project_root=resolved_root,
+                ulvo_bin=self.ulvo_bin,
+                python_executable=self.python_executable,
+                require_ulvo_manifest=True,
+            )
+        except ProviderUnavailableError as exc:
+            reason = str(exc)
+            obs = [
+                QualificationObservation(
+                    requirement_id=r.requirement_id, requirement_version=r.requirement_version,
+                    level=r.level, mandatory=r.mandatory, adapter_type=r.adapter_type,
+                    check_kind=r.check_kind, blocked_reason=reason,
+                )
+                for r in plan.applicable_requirements
+            ]
+            return _finish(obs, base_runtime, {"provider_unavailable": True, "reason": reason}, notes=reason)
+
+        self._active_provider = provider
+        self._active_selection = selection
+        is_native = isinstance(provider, NativeExecutionProvider)
+
+        if not is_native:
+            if not self.ulvo_bin:
+                reason = "ULVO binary not found on PATH; cannot execute qualification without ULVO."
+                obs = [
+                    QualificationObservation(
+                        requirement_id=r.requirement_id, requirement_version=r.requirement_version,
+                        level=r.level, mandatory=r.mandatory, adapter_type=r.adapter_type,
+                        check_kind=r.check_kind, blocked_reason=reason,
+                    )
+                    for r in plan.applicable_requirements
+                ]
+                return _finish(obs, base_runtime, {"ulvo_missing": True}, notes=reason)
+
+            manifest_path = resolved_root / ".ulvo" / "manifest.toml"
+            if not manifest_path.is_file():
+                reason = (
+                    f"Missing ULVO manifest at {manifest_path}; refusing to run without "
+                    "an approved ULVO environment."
+                )
+                obs = [
+                    QualificationObservation(
+                        requirement_id=r.requirement_id, requirement_version=r.requirement_version,
+                        level=r.level, mandatory=r.mandatory, adapter_type=r.adapter_type,
+                        check_kind=r.check_kind, blocked_reason=reason,
+                    )
+                    for r in plan.applicable_requirements
+                ]
+                return _finish(obs, base_runtime, {"manifest_missing": True}, notes=reason)
+
+            runtime_id, probe_meta, probe_error, ulvo_env_dir, probe_paths = self._resolve_ulvo_runtime(
+                resolved_root, evidence_dir
+            )
+        else:
+            runtime_id, probe_meta, probe_error, ulvo_env_dir, probe_paths = self._resolve_native_runtime(
+                resolved_root, evidence_dir, provider, selection
+            )
 
         if probe_error is not None:
             obs: List[QualificationObservation] = []
@@ -372,6 +413,10 @@ class UlvoCliQualificationAdapter:
                         stdout_path=probe_paths.get("stdout"),
                         stderr_path=probe_paths.get("stderr"),
                         ulvo_meta_path=probe_paths.get("meta"),
+                        extra={
+                            "provider": "native" if is_native else "ulvo",
+                            "environment_ownership": runtime_id.environment_ownership,
+                        },
                     )
                 )
                 continue
@@ -420,7 +465,7 @@ class UlvoCliQualificationAdapter:
                     and not obs_ep.timed_out
                     and not obs_ep.launch_error
                     and bool(obs_ep.extra.get("resolved_entrypoint"))
-                    and bool(obs_ep.extra.get("within_ulvo_env", False))
+                    and (True if is_native else bool(obs_ep.extra.get("within_ulvo_env", False)))
                 )
                 observations.append(obs_ep)
                 continue
@@ -496,7 +541,47 @@ class UlvoCliQualificationAdapter:
         evidence_dir: Path,
         artifact_prefix: str,
     ) -> Dict[str, Any]:
-        """Run a fixed command inside the target's ULVO environment with bounded timeout & tree cleanup."""
+        """Run a fixed command inside the active provider (ULVO or Native) with bounded timeout & tree cleanup."""
+        from .providers import NativeExecutionProvider
+
+        if isinstance(self._active_provider, NativeExecutionProvider):
+            res = self._active_provider.execute(
+                target_argv,
+                cwd=resolved_root,
+                project_root=resolved_root,
+                timeout_seconds=self.timeout_seconds,
+                evidence_dir=evidence_dir,
+                explicit_authorization=True,
+            )
+            stdout_path = evidence_dir / f"{artifact_prefix}_stdout.log"
+            stderr_path = evidence_dir / f"{artifact_prefix}_stderr.log"
+            meta_path = evidence_dir / f"{artifact_prefix}_meta.json"
+            stdout_path.write_text(res.stdout, encoding="utf-8")
+            stderr_path.write_text(res.stderr, encoding="utf-8")
+            meta = {
+                "provider": "native",
+                "command_argv": res.command,
+                "exit_code": res.exit_code,
+                "duration_ms": res.duration_ms,
+                "timed_out": res.timed_out,
+                "native_receipt": res.native_receipt.model_dump(mode="json") if res.native_receipt else None,
+            }
+            meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+            return {
+                "command_argv": res.command,
+                "exit_code": res.exit_code,
+                "duration_ms": res.duration_ms,
+                "stdout": res.stdout,
+                "stderr": res.stderr,
+                "stdout_path": str(stdout_path),
+                "stderr_path": str(stderr_path),
+                "meta_path": str(meta_path),
+                "timed_out": res.timed_out,
+                "launch_error": res.error_message if res.exit_code is None else None,
+                "ulvo_envelope": None,
+                "native_receipt": res.native_receipt.model_dump(mode="json") if res.native_receipt else None,
+            }
+
         return _shared_run_ulvo_command(
             ulvo_bin=str(self.ulvo_bin),
             ulvo_env=self._ulvo_env,
@@ -506,6 +591,60 @@ class UlvoCliQualificationAdapter:
             artifact_prefix=artifact_prefix,
             timeout_seconds=self.timeout_seconds,
         )
+
+    def _resolve_native_runtime(
+        self,
+        resolved_root: Path,
+        evidence_dir: Path,
+        provider: Any,
+        selection: Any,
+    ) -> Tuple[RuntimeIdentity, Dict[str, Any], Optional[str], Optional[Path], Dict[str, str]]:
+        probe_code = (
+            "import json,os,sys; "
+            "print(json.dumps({'executable': sys.executable, 'version': sys.version.split()[0], "
+            "'prefix': sys.prefix, 'cwd': os.getcwd()}))"
+        )
+        res = self._run_ulvo_command(
+            resolved_root=resolved_root,
+            target_argv=["python", "-c", probe_code],
+            evidence_dir=evidence_dir,
+            artifact_prefix="native_runtime_probe",
+        )
+        paths = {
+            "stdout": res["stdout_path"],
+            "stderr": res["stderr_path"],
+            "meta": res["meta_path"],
+        }
+        if res["timed_out"] or res["launch_error"] or res["exit_code"] != 0:
+            err = res["launch_error"] or f"Native runtime probe exited {res['exit_code']}: {(res['stderr'] or res['stdout']).strip()[:300]}"
+            rt = RuntimeIdentity(provider="native", runner_name="native_cli", working_dir=str(resolved_root))
+            return rt, {"provider": "native", "selection": selection.model_dump(mode="json")}, err, None, paths
+        try:
+            probe_data = json.loads(res["stdout"].strip().splitlines()[-1])
+        except (IndexError, json.JSONDecodeError) as exc:
+            err = f"Native runtime probe did not return valid JSON metadata: {exc}"
+            rt = RuntimeIdentity(provider="native", runner_name="native_cli", working_dir=str(resolved_root))
+            return rt, {"provider": "native"}, err, None, paths
+        env_dir = _normalize_win_path(probe_data.get("prefix"))
+        _, ownership = provider.resolve_python_executable(resolved_root)
+        rt = RuntimeIdentity(
+            provider="native",
+            environment_ownership=ownership,
+            ulvo_version=None,
+            runner_name="native_cli",
+            environment_id=f"native:{ownership}",
+            environment_path=str(env_dir) if env_dir else None,
+            python_executable=probe_data.get("executable"),
+            python_version=probe_data.get("version"),
+            working_dir=probe_data.get("cwd") or str(resolved_root),
+        )
+        meta = {
+            "provider": "native",
+            "selection": selection.model_dump(mode="json"),
+            "native_receipt": res.get("native_receipt"),
+            "probe": probe_data,
+        }
+        return rt, meta, None, env_dir, paths
 
     def _resolve_ulvo_runtime(
         self, resolved_root: Path, evidence_dir: Path
@@ -639,6 +778,9 @@ class UlvoCliQualificationAdapter:
                             except ValueError:
                                 continue
 
+        from .providers import NativeExecutionProvider
+        active_provider_name = "native" if isinstance(self._active_provider, NativeExecutionProvider) else "ulvo"
+
         return QualificationObservation(
             requirement_id=req.requirement_id,
             requirement_version=req.requirement_version,
@@ -657,9 +799,11 @@ class UlvoCliQualificationAdapter:
             timed_out=res["timed_out"],
             launch_error=res["launch_error"],
             extra={
+                "provider": active_provider_name,
                 "entrypoint_mode": mode,
                 "resolved_entrypoint": resolved_ep,
                 "within_ulvo_env": within_env,
+                "within_env": within_env,
                 "ulvo_env_dir": str(ulvo_env_dir) if ulvo_env_dir else None,
             },
         )

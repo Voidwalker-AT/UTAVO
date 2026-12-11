@@ -144,6 +144,14 @@ def evaluate_observation(
 
     # 2. Check-kind specific central acceptance criteria
     if obs.check_kind == "ulvo.runtime_resolve":
+        provider = obs.extra.get("provider", "ulvo")
+        if provider == "native":
+            if obs.exit_code == 0:
+                return _make(
+                    RequirementVerdict.PASSED,
+                    "Execution runtime resolved cleanly via native provider (ULVO optional).",
+                )
+            return _make(RequirementVerdict.BLOCKED, "Native execution runtime could not be resolved.")
         if obs.exit_code == 0:
             return _make(RequirementVerdict.PASSED, "ULVO runtime connector resolved cleanly.")
         return _make(RequirementVerdict.BLOCKED, "ULVO runtime connector could not be resolved.")
@@ -158,7 +166,19 @@ def evaluate_observation(
     combined = (stdout + "\n" + stderr).strip()
 
     if obs.check_kind == "cli.entrypoint":
+        provider = obs.extra.get("provider", "ulvo")
         resolved_path = obs.extra.get("resolved_entrypoint") or stdout.strip()
+        if provider == "native":
+            in_env = obs.extra.get("within_selected_env", True)
+            if obs.exit_code == 0 and resolved_path and in_env:
+                return _make(
+                    RequirementVerdict.PASSED,
+                    f"Entrypoint resolved via native provider: {resolved_path}",
+                )
+            return _make(
+                RequirementVerdict.FAILED,
+                f"Declared entrypoint not resolvable via native provider (exit={obs.exit_code}).",
+            )
         in_ulvo_env = obs.extra.get("within_ulvo_env", True)
         if obs.exit_code == 0 and resolved_path and in_ulvo_env:
             return _make(RequirementVerdict.PASSED, f"Entrypoint resolved inside ULVO environment: {resolved_path}")

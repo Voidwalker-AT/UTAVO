@@ -20,6 +20,9 @@ interface BackendHealth {
   executable: string | null;
   prefix_args: string[];
   version: string | null;
+  native_available?: boolean;
+  active_provider?: string;
+  ulvo_available?: boolean;
   error: string | null;
   recovery_guidance: string | null;
 }
@@ -103,6 +106,8 @@ export default function App() {
   const [wbTests, setWbTests] = useState<CustomTestItem[]>([]);
   const [wbRuns, setWbRuns] = useState<WorkbenchRunItem[]>([]);
   const [wbRes, setWbRes] = useState<GatewayResult | null>(null);
+  const [providerMode, setProviderMode] = useState<"auto" | "native" | "ulvo">("auto");
+  const [providerRes, setProviderRes] = useState<GatewayResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
@@ -748,13 +753,42 @@ export default function App() {
 
         {tab === "settings" && (
           <section className="eng-panel">
-            <h2>Settings, Runtime & Safety Authority</h2>
+            <h2>Settings, Execution Providers & Safety Authority</h2>
             <p>
-              UTAVO Workbench v1.0.0 delegates all discovery, qualification, and evidence storage to the authoritative
-              UTAVO CLI/MCP backend. Real host Windows services are strictly read-only, installed applications default to
-              allowlisted non-mutating probes, and all execution runs under bounded timeout and process-tree cleanup.
+              UTAVO Workbench v1.1.0 runs standalone using the built-in native execution provider and optionally
+              accelerates runs with ULVO when installed. All discovery, qualification, and evidence storage delegate to
+              the authoritative UTAVO CLI/MCP backend under bounded timeout and process-tree cleanup.
             </p>
-            <div style={{ display: "flex", gap: 8 }}>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
+              <label>
+                Provider Mode:&nbsp;
+                <select
+                  value={providerMode}
+                  onChange={(e) => setProviderMode(e.target.value as "auto" | "native" | "ulvo")}
+                >
+                  <option value="auto">auto (prefer ULVO if available, else native)</option>
+                  <option value="native">native (standalone, no ULVO)</option>
+                  <option value="ulvo">ulvo (require ULVO, fail closed if absent)</option>
+                </select>
+              </label>
+              <button
+                disabled={busy}
+                onClick={() => callUtavo(["provider", "status", "--provider", providerMode, "--json"], setProviderRes)}
+              >
+                Inspect Provider
+              </button>
+              <button
+                disabled={busy}
+                onClick={() => callUtavo(["provider", "set-default", providerMode, "--json"], setProviderRes)}
+              >
+                Save Default Provider
+              </button>
+              <button
+                disabled={busy}
+                onClick={() => callUtavo(["provider", "runtimes", "--json"], setProviderRes)}
+              >
+                Discover Runtimes
+              </button>
               <button onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
                 Switch Theme ({theme === "dark" ? "Light" : "Dark"})
               </button>
@@ -762,6 +796,14 @@ export default function App() {
                 Verify Backend Version
               </button>
             </div>
+            {backendHealth && (
+              <p style={{ fontSize: 12, opacity: 0.85 }}>
+                Active Provider: <strong>{backendHealth.active_provider || "native"}</strong> | Native:{" "}
+                <strong>{backendHealth.native_available !== false ? "Ready" : "Unavailable"}</strong> | Optional ULVO:{" "}
+                <strong>{backendHealth.ulvo_available ? "Available" : "Not Installed (Optional)"}</strong>
+              </p>
+            )}
+            {renderResult(providerRes, "Inspect execution provider status, set default mode, or discover installed local runtimes.")}
           </section>
         )}
       </main>

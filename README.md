@@ -1,11 +1,11 @@
 # UTAVO — Universal Test and Verification Orchestrator
 
-[![Release](https://img.shields.io/badge/release-v1.0.0-blue.svg)](https://github.com/Voidwalker-AT/UTAVO/releases)
+[![Release](https://img.shields.io/badge/release-v1.1.0-blue.svg)](https://github.com/Voidwalker-AT/UTAVO/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](docs/INSTALLATION.md)
 [![Python](https://img.shields.io/badge/python-3.12%2B-3776AB.svg)](pyproject.toml)
 
-A universal software testing and verification workbench for humans and AI agents. Understand software architecture, qualify modules and products, design custom tests, and generate evidence-backed conclusions.
+A standalone universal software understanding, testing, and qualification workbench for humans and AI agents. Works out of the box with no external runtime platform required, and optionally accelerates isolated runs with [ULVO](https://github.com/Voidwalker-AT/ULVO) when installed.
 
 ---
 
@@ -19,8 +19,8 @@ flowchart LR
     I --> S[Security Profiles & Loopback Resilience Lab]
     W --> G[SafetyAuthority & Approval Gate]
     S --> G
-    G --> R[ULVO v1.4.0+ Isolated Runtime]
-    R --> E[SQLite Run History · Artifacts · Verdicts]
+    G --> P[Execution Provider: Native (Default) | Optional ULVO v1.4.0+]
+    P --> E[SQLite Run History · Receipts · Artifacts · Verdicts]
 ```
 
 UTAVO separates **who defines requirements** from **what is being tested**:
@@ -36,9 +36,9 @@ UTAVO separates **who defines requirements** from **what is being tested**:
 - **Modular Testing Workbench (`utavo workbench`)**: Discover and edit subsystem architecture, scope plans (`whole_product`, `single_module`, `selected_modules`, `cross_module_integration`, `selected_features`, `selected_tests`), enforce source-bound approval invalidation, and compare persisted SQLite runs.
 - **Security & Loopback Resilience Lab (`utavo security`)**: Four authorization-gated profiles (`safe-external`, `authorized-active`, `internal-repository`, `approved-resilience`), 8-class read-only source security analysis with secret redaction, scope-validated scanner parsers (Nmap XML, HTTPX, Nuclei, Subfinder), and a `127.0.0.1`-only loopback resilience lab.
 - **Execution-Boundary Safety**: `SafetyAuthority`, path/reparse-point containment, and argument validation run before any subprocess is spawned.
-- **Zero-Leak Managed Execution via ULVO**: Delegates isolated runtime execution to [ULVO v1.4.0+](https://github.com/Voidwalker-AT/ULVO) so target runs do not leave behind unmanaged virtual environments.
-- **AI Agent Gateway & MCP (`utavo agent`, `utavo mcp serve`)**: `39` unified operations exposed with schema parity across CLI, Python `AgentGateway`, and local stdio JSON-RPC 2.0 MCP.
-- **Desktop Workbench (`utavo-desktop.exe`)**: Tauri v2 + React 19 + TypeScript shell over UTAVO's validated backend with project/module views, verdicts, approval controls, run history comparison, and Security views.
+- **Standalone Native Execution + Optional ULVO Acceleration (`utavo provider`)**: Runs out of the box using `NativeExecutionProvider` (bounded subprocess control, process-tree cleanup, read-only runtime/environment discovery, and `utavo.native_execution_receipt.v1` receipts) with deterministic `auto | native | ulvo` selection. When [ULVO v1.4.0+](https://github.com/Voidwalker-AT/ULVO) is installed, UTAVO optionally accelerates runs with canonical vault deduplication and ULVO-native receipts.
+- **AI Agent Gateway & MCP (`utavo agent`, `utavo mcp serve`)**: `41` unified operations (including `inspect_providers` and `discover_environments`) exposed with schema parity across CLI, Python `AgentGateway`, and local stdio JSON-RPC 2.0 MCP.
+- **Desktop Workbench (`utavo-desktop.exe`)**: Tauri v2 + React 19 + TypeScript shell over UTAVO's validated backend with standalone health diagnostics, execution provider selection (`auto` / `native` / `ulvo`), runtime discovery, project/module views, verdicts, approval controls, run history comparison, and Security views.
 
 ---
 

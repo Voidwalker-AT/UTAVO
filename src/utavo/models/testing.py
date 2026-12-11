@@ -56,8 +56,10 @@ class ProjectSuite(BaseModel):
 
 
 class RuntimeIdentity(BaseModel):
-    """Captured ULVO runtime and runner identity for a test run."""
+    """Captured execution runtime and runner identity for a test run (native or ULVO)."""
 
+    provider: str = "ulvo"
+    environment_ownership: Optional[str] = None
     ulvo_version: Optional[str] = None
     environment_id: Optional[str] = None
     environment_path: Optional[str] = None

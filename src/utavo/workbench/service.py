@@ -1459,36 +1459,60 @@ class WorkbenchService:
         exec_env = os.environ.copy()
 
         if needs_managed_runtime:
-            if ulvo_bin is None:
+            from ..execution.providers import (
+                ExecutionMode,
+                NativeExecutionProvider,
+                ProviderUnavailableError,
+                resolve_execution_mode,
+                select_execution_provider,
+            )
+
+            req_mode, _ = resolve_execution_mode(project_root=root)
+            try:
+                sel_provider, _ = select_execution_provider(
+                    mode=req_mode,
+                    project_root=root,
+                    ulvo_bin=str(ulvo_bin) if ulvo_bin else None,
+                    require_ulvo_manifest=False,
+                )
+            except ProviderUnavailableError as exc:
                 return _finalize({
                     "verdict": "ERROR",
                     "failure_classification": "infrastructure_ulvo_unavailable",
-                    "reason": f"Target command '{raw_argv[0]}' requires ULVO managed runtime execution, but ULVO CLI is unavailable (refusing to substitute UTAVO sys.executable).",
-                    "exit_code": None,
-                    "duration_ms": 0.0,
-                    "cleanup_outcome": "not_started",
-                })
-            try:
-                auth_vault = resolve_authoritative_vault_root()
-                if auth_vault is not None:
-                    exec_env["ULVO_VAULT_ROOT"] = str(auth_vault)
-            except ValueError as exc:
-                return _finalize({
-                    "verdict": "ERROR",
-                    "failure_classification": "infrastructure_vault_conflict",
                     "reason": str(exc),
                     "exit_code": None,
                     "duration_ms": 0.0,
                     "cleanup_outcome": "not_started",
                 })
-            has_ulvo_manifest = (root / ".ulvo" / "manifest.toml").is_file()
-            if has_ulvo_manifest:
-                exec_argv = [str(ulvo_bin), "run", str(root), "--", *raw_argv]
-                transport = "ulvo_cli_run"
+
+            if isinstance(sel_provider, NativeExecutionProvider) or ulvo_bin is None:
+                resolved_argv, ownership = NativeExecutionProvider().resolve_command(raw_argv, root)
+                exec_argv = resolved_argv
+                transport = "native_bounded_direct"
+                runtime_identity = f"native:{ownership}:{Path(resolved_argv[0]).name}"
+                exec_env["UTAVO_ACTIVE_PROVIDER"] = "native"
             else:
-                exec_argv = [str(ulvo_bin), "exec", "--", *raw_argv]
-                transport = "ulvo_cli_exec"
-            runtime_identity = f"ulvo:{ulvo_bin.name}:{raw_argv[0]}"
+                try:
+                    auth_vault = resolve_authoritative_vault_root()
+                    if auth_vault is not None:
+                        exec_env["ULVO_VAULT_ROOT"] = str(auth_vault)
+                except ValueError as exc:
+                    return _finalize({
+                        "verdict": "ERROR",
+                        "failure_classification": "infrastructure_vault_conflict",
+                        "reason": str(exc),
+                        "exit_code": None,
+                        "duration_ms": 0.0,
+                        "cleanup_outcome": "not_started",
+                    })
+                has_ulvo_manifest = (root / ".ulvo" / "manifest.toml").is_file()
+                if has_ulvo_manifest:
+                    exec_argv = [str(ulvo_bin), "run", str(root), "--", *raw_argv]
+                    transport = "ulvo_cli_run"
+                else:
+                    exec_argv = [str(ulvo_bin), "exec", "--", *raw_argv]
+                    transport = "ulvo_cli_exec"
+                runtime_identity = f"ulvo:{ulvo_bin.name}:{raw_argv[0]}"
 
         bounded_timeout = max(1, min(int(timeout_seconds), int(spec.execution_policy.timeout_seconds or 300), 300))
         eff_policy = ExecutionPolicy(
