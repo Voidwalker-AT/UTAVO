@@ -52,6 +52,33 @@ jobs:
           utavo provider runtimes --json
           pytest tests/unit/test_v110_standalone_providers.py tests/unit/test_operational_workbench_v11.py tests/unit/test_beta3_phase3_defect_closure.py -v --junitxml=standalone-junit.xml
 
+      - name: Verify non-editable wheel public CLI pytest acceptance (separate target .venv, no ULVO)
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade build
+          python -m build --wheel --outdir dist_standalone
+          $whl = (Get-ChildItem dist_standalone -Filter "*.whl" | Select-Object -First 1).FullName
+          $root = Join-Path $env:RUNNER_TEMP "utavo_ci_p1"
+          $envA = Join-Path $root "env_a"
+          $proj = Join-Path $root "target_proj"
+          $envB = Join-Path $proj ".venv"
+          New-Item -ItemType Directory -Force -Path (Join-Path $proj "tests") | Out-Null
+          python -m venv $envA
+          & "$envA\Scripts\python.exe" -m pip install --quiet $whl
+          python -m venv $envB
+          & "$envB\Scripts\python.exe" -m pip install --quiet pytest
+          Set-Content -Path "$envB\Lib\site-packages\ci_target_only_dep.py" -Value "VAL = 42"
+          Set-Content -Path "$proj\pyproject.toml" -Value "[project]`nname = 'ci_target'`nversion = '0.1.0'"
+          Set-Content -Path "$proj\tests\test_ci_env_b.py" -Value "import ci_target_only_dep`ndef test_dep(): assert ci_target_only_dep.VAL == 42"
+          $env:UTAVO_DB_PATH = Join-Path $root "ci_p1.db"
+          $pid_id = (& "$envA\Scripts\utavo.exe" project add $proj --name ci_target --json | ConvertFrom-Json).id
+          $did_id = (& "$envA\Scripts\utavo.exe" def add pytest-ci --adapter pytest --target tests --json | ConvertFrom-Json).id
+          $sid_id = (& "$envA\Scripts\utavo.exe" suite add $pid_id $did_id --name ci-pass --target tests/test_ci_env_b.py --approve --json | ConvertFrom-Json).id
+          $run_obj = & "$envA\Scripts\utavo.exe" run execute $sid_id --provider native --json | ConvertFrom-Json
+          if ($run_obj.status -ne "passed" -or $run_obj.passed -ne 1) { throw "Public CLI native pytest acceptance failed: $($run_obj | ConvertTo-Json -Depth 4)" }
+          $persisted = & "$envA\Scripts\utavo.exe" run show $run_obj.id --json | ConvertFrom-Json
+          if ($persisted.id -ne $run_obj.id) { throw "Persisted run retrieval mismatch" }
+
       - name: Verify UTAVO Desktop frontend build & tests
         shell: pwsh
         run: |
