@@ -333,7 +333,7 @@ jobs:
       - name: Verify exact wheel SHA-256 on Ubuntu x64
         run: |
           cd dist
-          grep -E '\.whl$' SHA256SUMS.txt | sha256sum -c -
+          tr -d '\r' < SHA256SUMS.txt | grep -E '\.whl$' | sha256sum -c -
 
       - name: Install exact wheel non-editably & run Linux native CLI qualification + telemetry + POSIX cleanup
         run: |

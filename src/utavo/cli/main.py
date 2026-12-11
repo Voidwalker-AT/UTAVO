@@ -69,6 +69,7 @@ def main(
     ctx.obj = {"db_path": db.db_path, "db": db}
 
 
+from . import legal_telemetry  # noqa: E402
 from .commands import agent, mcp, project, provider, qualify, security, testing, verify, workbench  # noqa: E402
 
 app.add_typer(project.project_app, name="project", help="Manage projects and static discovery")
