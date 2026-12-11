@@ -364,6 +364,7 @@ jobs:
             tests/unit/test_v115_xpass_and_verdict_matrix.py \
             tests/unit/test_v120_telemetry_safety_matrix.py \
             tests/unit/test_v120_linux_venv_interpreter_symlink.py \
+            tests/unit/test_posix_descendant_cleanup.py \
             -v --junitxml=dist/linux-native-junit.xml
 
           # Build standard non-copied Linux target .venv (symlinked python) with target-only package
