@@ -118,7 +118,7 @@ class TestRun(BaseModel):
     def is_green(self) -> bool:
         return (
             self.status == RunStatus.PASSED
-            and self.passed > 0
+            and (self.passed > 0 or self.xpassed > 0)
             and self.failed == 0
             and self.errors == 0
         )

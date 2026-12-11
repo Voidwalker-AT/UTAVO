@@ -82,6 +82,7 @@ def test_real_pytest_8_fixture_verdict_and_xpass_matrix(tmp_path: Path):
         "import pytest\n@pytest.mark.xfail(reason='unexpectedly fixed')\ndef test_xp_ns():\n    assert True\n",
     )
     assert r_xpass_ns.status == RunStatus.PASSED
+    assert r_xpass_ns.is_green is True
     assert r_xpass_ns.exit_code == 0
     assert r_xpass_ns.xpassed == 1
     assert r_xpass_ns.passed == 0
