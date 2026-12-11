@@ -51,7 +51,7 @@ where = ["src"]
 include = ["utavo*"]
 
 [tool.setuptools.package-data]
-"*" = ["*.md", "*.txt", "*.json", "*.toml", "*.yaml", "*.yml"]
+"*" = ["LICENSE", "*.md", "*.txt", "*.json", "*.toml", "*.yaml", "*.yml"]
 
 [tool.pytest.ini_options]
 python_files = ["test_*.py", "*_test.py"]

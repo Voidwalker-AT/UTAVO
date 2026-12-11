@@ -214,19 +214,19 @@ jobs:
             if ($actual -ne $expected) { throw "SHA-256 mismatch for $($parts[1]): expected $expected, got $actual" }
           }
 
-      - name: Provision verified ULVO v1.4.1 runtime & verify environment prerequisites
+      - name: Provision verified ULVO v1.5.0 runtime & verify environment prerequisites
         shell: pwsh
         run: |
           $uvCmd = Get-Command uv -ErrorAction Stop
           Write-Host "uv executable: $($uvCmd.Source)"
           & uv --version
-          $ulvoZip = Join-Path $env:RUNNER_TEMP "ULVO-v1.4.1-windows-x64-portable.zip"
-          $ulvoDir = Join-Path $env:RUNNER_TEMP "ulvo-v1.4.1"
+          $ulvoZip = Join-Path $env:RUNNER_TEMP "ULVO-v1.5.0-windows-x64-portable.zip"
+          $ulvoDir = Join-Path $env:RUNNER_TEMP "ulvo-v1.5.0"
           $vaultDir = Join-Path $env:RUNNER_TEMP "ulvo-vault"
-          Invoke-WebRequest -Uri "https://github.com/Voidwalker-AT/ULVO/releases/download/v1.4.1/ULVO-v1.4.1-windows-x64-portable.zip" -OutFile $ulvoZip
+          Invoke-WebRequest -Uri "https://github.com/Voidwalker-AT/ULVO/releases/download/v1.5.0/ULVO-v1.5.0-windows-x64-portable.zip" -OutFile $ulvoZip
           $actual = (Get-FileHash $ulvoZip -Algorithm SHA256).Hash.ToLower()
-          if ($actual -ne "b6f5af2b09598bc36a1e64052cc15f834c10d9afa1bd652134cd5c90489d8781") {
-            throw "ULVO v1.4.1 portable ZIP SHA-256 mismatch: $actual"
+          if ($actual -ne "ad048bc76fb978cd9298d44c19b2fff69fa3c5e8ddecb40cd5e5e11075cb8429") {
+            throw "ULVO v1.5.0 portable ZIP SHA-256 mismatch: $actual"
           }
           Expand-Archive -Path $ulvoZip -DestinationPath $ulvoDir -Force
           New-Item -ItemType Directory -Force -Path $vaultDir | Out-Null
@@ -335,8 +335,10 @@ jobs:
           cd dist
           tr -d '\r' < SHA256SUMS.txt | grep -E '\.whl$' | sha256sum -c -
 
-      - name: Install exact wheel non-editably & run Linux native CLI qualification + telemetry + POSIX cleanup
+      - name: Install exact wheel non-editably & run full Ubuntu x64 native CLI qualification matrix
         run: |
+          set -euo pipefail
+          unset PYTHONPATH
           WHL=$(ls dist/*.whl | head -n 1)
           ROOT="$RUNNER_TEMP/utavo_linux_native"
           ENV_A="$ROOT/env_a"
@@ -351,31 +353,90 @@ jobs:
           "$ENV_A/bin/utavo" legal license >/dev/null
           "$ENV_A/bin/utavo" legal terms >/dev/null
           "$ENV_A/bin/utavo" legal privacy >/dev/null
-          "$ENV_A/bin/utavo" telemetry status --json
+          "$ENV_A/bin/utavo" telemetry status --json | grep -q '"effective_enabled": false'
 
-          # Run portable native unit & telemetry safety suites on Ubuntu x64
-          "$ENV_A/bin/pytest" tests/unit/test_v110_standalone_providers.py tests/unit/test_v113_verdict_correctness.py tests/unit/test_v115_xpass_and_verdict_matrix.py tests/unit/test_v120_telemetry_safety_matrix.py -v --junitxml=dist/linux-native-junit.xml
+          # Run portable native unit, venv symlink, verdict, and telemetry safety suites on Ubuntu x64
+          "$ENV_A/bin/pytest" \
+            tests/unit/test_v110_standalone_providers.py \
+            tests/unit/test_v113_verdict_correctness.py \
+            tests/unit/test_v115_xpass_and_verdict_matrix.py \
+            tests/unit/test_v120_telemetry_safety_matrix.py \
+            tests/unit/test_v120_linux_venv_interpreter_symlink.py \
+            -v --junitxml=dist/linux-native-junit.xml
 
-          # Target project with its own .venv + symlink escape & verdict checks on Linux
+          # Build standard non-copied Linux target .venv (symlinked python) with target-only package
           python -m venv "$PROJ/.venv"
+          test -L "$PROJ/.venv/bin/python"
           "$PROJ/.venv/bin/python" -m pip install --quiet pytest
+          TARGET_PURELIB=$("$PROJ/.venv/bin/python" -c "import sysconfig; print(sysconfig.get_paths()['purelib'])")
+          printf "MARKER = 'linux_target_venv_only_ok'\n" > "$TARGET_PURELIB/utavo_linux_only_dep.py"
+          # Confirm Env A CANNOT import target-only package
+          if "$ENV_A/bin/python" -c "import utavo_linux_only_dep" 2>/dev/null; then
+            echo "ERROR: Env A unexpectedly imported target-only package" >&2
+            exit 1
+          fi
+
           printf '[project]\nname = "linux_target"\nversion = "0.1.0"\n' > "$PROJ/pyproject.toml"
           printf 'def test_ok():\n    assert 2 + 2 == 4\n' > "$PROJ/tests/test_pass.py"
           printf 'def test_bad():\n    assert 1 == 2\n' > "$PROJ/tests/test_fail.py"
           printf 'import pytest\n@pytest.mark.skip(reason="linux_skip")\ndef test_s():\n    assert True\n' > "$PROJ/tests/test_skip.py"
-          printf '# empty\n' > "$PROJ/tests/test_empty.py"
+          printf 'import pytest\n@pytest.mark.xfail(reason="linux_xfail")\ndef test_xf():\n    assert False\n' > "$PROJ/tests/test_xfail.py"
+          printf 'import pytest\n@pytest.mark.xfail(reason="linux_xpass_ns")\ndef test_xp():\n    assert True\n' > "$PROJ/tests/test_xpass_ns.py"
+          printf 'import pytest\n@pytest.mark.xfail(strict=True, reason="linux_xpass_s")\ndef test_xps():\n    assert True\n' > "$PROJ/tests/test_xpass_s.py"
+          printf 'import pytest\ndef test_p():\n    assert True\n@pytest.mark.skip(reason="s")\ndef test_sk():\n    assert True\n' > "$PROJ/tests/test_mixed.py"
+          printf '# no tests here\n' > "$PROJ/tests/test_empty.py"
+          printf 'def broken(:\n    pass\n' > "$PROJ/tests/test_collect_err.py"
+          printf 'import time\ndef test_slow():\n    time.sleep(30)\n' > "$PROJ/tests/test_timeout.py"
+          printf 'import nonexistent_pkg_xyz_999\ndef test_missing_dep():\n    assert True\n' > "$PROJ/tests/test_missing_dep.py"
+          printf 'import os, sys, utavo_linux_only_dep\ndef test_target_venv():\n    assert utavo_linux_only_dep.MARKER == "linux_target_venv_only_ok"\n    assert os.path.realpath(sys.prefix) == os.path.realpath("%s")\n    assert sys.prefix != sys.base_prefix\n' "$PROJ/.venv" > "$PROJ/tests/test_target_venv_dep.py"
 
+          # Execute full Linux native CLI matrix from outside the source checkout
+          cd "$ROOT"
           export UTAVO_DB_PATH="$ROOT/linux.db"
           PID=$("$ENV_A/bin/utavo" project add "$PROJ" --name linux_target --json | python -c "import sys,json; print(json.load(sys.stdin)['id'])")
           DID=$("$ENV_A/bin/utavo" def add pytest-linux --adapter pytest --target tests --json | python -c "import sys,json; print(json.load(sys.stdin)['id'])")
-          SID_P=$("$ENV_A/bin/utavo" suite add "$PID" "$DID" --name l-pass --target tests/test_pass.py --approve --json | python -c "import sys,json; print(json.load(sys.stdin)['id'])")
-          "$ENV_A/bin/utavo" run execute "$SID_P" --provider native --json | grep -q '"status": "passed"'
-          SID_S=$("$ENV_A/bin/utavo" suite add "$PID" "$DID" --name l-skip --target tests/test_skip.py --approve --json | python -c "import sys,json; print(json.load(sys.stdin)['id'])")
-          set +e
-          "$ENV_A/bin/utavo" run execute "$SID_S" --provider native --json | grep -q '"status": "inconclusive"'
-          RC=$?
-          set -e
-          test "$RC" -eq 0
+
+          run_case() {
+            local name="$1"
+            local target="$2"
+            local expect_status="$3"
+            local expect_rc="$4"
+            local extra_args="${5:-}"
+            local sid
+            sid=$("$ENV_A/bin/utavo" suite add "$PID" "$DID" --name "l-$name" --target "$target" --approve --json | python -c "import sys,json; print(json.load(sys.stdin)['id'])")
+            set +e
+            local out
+            out=$("$ENV_A/bin/utavo" run execute "$sid" --provider native $extra_args --json)
+            local rc=$?
+            set -e
+            local got_status
+            got_status=$(printf '%s' "$out" | python -c "import sys,json; d=json.load(sys.stdin); print(d.get('status',''))")
+            echo "LINUX MATRIX [$name]: rc=$rc (expect $expect_rc) status=$got_status (expect $expect_status)"
+            test "$rc" -eq "$expect_rc"
+            printf '%s\n' "$got_status" | grep -Eq "^($expect_status)$"
+          }
+
+          run_case "pass" "tests/test_pass.py" "passed" 0
+          run_case "fail" "tests/test_fail.py" "failed" 1
+          run_case "all_skip" "tests/test_skip.py" "inconclusive" 1
+          run_case "all_xfail" "tests/test_xfail.py" "inconclusive" 1
+          run_case "xpass_nonstrict" "tests/test_xpass_ns.py" "passed" 0
+          run_case "xpass_strict" "tests/test_xpass_s.py" "failed" 1
+          run_case "mixed_pass_skip" "tests/test_mixed.py" "passed" 0
+          run_case "empty" "tests/test_empty.py" "no_tests" 1
+          run_case "collect_err" "tests/test_collect_err.py" "error|failed" 1
+          run_case "missing_dep" "tests/test_missing_dep.py" "error|failed" 1
+          run_case "target_venv_auto" "tests/test_target_venv_dep.py" "passed" 0
+          run_case "target_venv_explicit" "tests/test_target_venv_dep.py" "passed" 0 "--python $PROJ/.venv/bin/python"
+          run_case "timeout" "tests/test_timeout.py" "timeout|timed_out|error|failed" 1 "--timeout 2"
+
+          # Verify persisted runs survive process restart
+          RUN_COUNT=$("$ENV_A/bin/utavo" run list --json | python -c "import sys,json; print(len(json.load(sys.stdin)))")
+          echo "Persisted Linux runs: $RUN_COUNT"
+          test "$RUN_COUNT" -ge 13
+
+          # Confirm default-off telemetry never created queue
+          "$ENV_A/bin/utavo" telemetry status --json | grep -q '"queued_event_count": 0'
           "$ENV_A/bin/python" -m pip uninstall -y utavo
 
       - name: Upload Linux native CLI JUnit report

@@ -686,6 +686,77 @@ class ExecutionProvider:
         raise NotImplementedError
 
 
+class PythonInterpreterIdentity(BaseModel):
+    """Separates selected invocation path from canonical executable & venv approval identity."""
+
+    invocation_path: str
+    canonical_executable: str
+    venv_root: Optional[str] = None
+    ownership: str = "user_managed"
+    approval_fingerprint: str
+
+
+def build_python_interpreter_identity(
+    candidate: Path,
+    ownership: str = "user_managed",
+) -> PythonInterpreterIdentity:
+    """Validate and describe a Python interpreter WITHOUT dereferencing venv symlinks for invocation.
+
+    On POSIX/Linux, `.venv/bin/python` is typically a symlink to a shared base Python binary.
+    Invoking the dereferenced target loses `pyvenv.cfg` / `sys.prefix` virtual environment semantics.
+    We therefore keep `invocation_path` un-dereferenced (absolute normalized path) while recording
+    `canonical_executable`, `venv_root`, and an `approval_fingerprint` that uniquely binds both
+    the environment and its underlying executable target.
+    """
+    inv_str = os.path.abspath(str(candidate))
+    inv_path = Path(inv_str)
+    if not os.path.lexists(inv_str):
+        raise ProviderUnavailableError("native", f"Python interpreter not found: {candidate}")
+    if not inv_path.is_file():
+        raise ProviderUnavailableError(
+            "native",
+            f"Python interpreter path is broken or not a regular executable file: {candidate}",
+        )
+    try:
+        canonical = str(inv_path.resolve(strict=True))
+    except OSError as exc:
+        raise ProviderUnavailableError(
+            "native",
+            f"Python interpreter symlink target is broken or unreadable ({candidate}): {exc}",
+        ) from exc
+
+    venv_root: Optional[str] = None
+    pyvenv_cfg_hash = ""
+    for maybe_root in (inv_path.parent.parent, inv_path.parent):
+        cfg = maybe_root / "pyvenv.cfg"
+        if cfg.is_file():
+            venv_root = os.path.abspath(str(maybe_root))
+            try:
+                pyvenv_cfg_hash = hashlib.sha256(cfg.read_bytes()).hexdigest()
+            except OSError:
+                pyvenv_cfg_hash = ""
+            break
+
+    fp_payload = json.dumps(
+        {
+            "invocation_path": inv_str,
+            "canonical_executable": canonical,
+            "venv_root": venv_root,
+            "pyvenv_cfg_sha256": pyvenv_cfg_hash,
+            "ownership": ownership,
+        },
+        sort_keys=True,
+    )
+    fingerprint = hashlib.sha256(fp_payload.encode("utf-8")).hexdigest()
+    return PythonInterpreterIdentity(
+        invocation_path=inv_str,
+        canonical_executable=canonical,
+        venv_root=venv_root,
+        ownership=ownership,
+        approval_fingerprint=fingerprint,
+    )
+
+
 class NativeExecutionProvider(ExecutionProvider):
     """Standalone OS-supervised execution provider using existing host/project runtimes.
 
@@ -713,30 +784,29 @@ class NativeExecutionProvider(ExecutionProvider):
             "os_sandbox": False,
         }
 
-    def resolve_python_executable(self, project_root: Path) -> Tuple[str, str]:
-        """Resolve Python interpreter for project_root without modifying project files.
-        Returns (python_executable, environment_ownership).
-        """
+    def resolve_python_interpreter_identity(self, project_root: Path) -> PythonInterpreterIdentity:
+        """Resolve Python interpreter identity without dereferencing venv symlinks for invocation."""
         if self.explicit_python:
-            ep = Path(self.explicit_python)
-            if not ep.is_file():
-                raise ProviderUnavailableError(
-                    "native",
-                    f"Explicit Python interpreter not found: {self.explicit_python}",
-                )
-            return str(ep.resolve()), "user_managed"
+            return build_python_interpreter_identity(Path(self.explicit_python), ownership="user_managed")
         for venv_name in (".venv", "venv"):
             vdir = Path(project_root) / venv_name
             if vdir.is_dir():
                 py_exe = _venv_python_path(vdir)
                 if py_exe is not None:
-                    return str(py_exe.resolve()), "user_managed"
+                    return build_python_interpreter_identity(py_exe, ownership="user_managed")
         active_venv = os.environ.get("VIRTUAL_ENV")
         if active_venv and Path(active_venv).is_dir():
             py_exe = _venv_python_path(Path(active_venv))
             if py_exe is not None:
-                return str(py_exe.resolve()), "user_managed"
-        return sys.executable, "host_runtime"
+                return build_python_interpreter_identity(py_exe, ownership="user_managed")
+        return build_python_interpreter_identity(Path(sys.executable), ownership="host_runtime")
+
+    def resolve_python_executable(self, project_root: Path) -> Tuple[str, str]:
+        """Resolve Python interpreter invocation path for project_root without modifying project files.
+        Returns (python_invocation_path, environment_ownership).
+        """
+        ident = self.resolve_python_interpreter_identity(project_root)
+        return ident.invocation_path, ident.ownership
 
     def resolve_command(self, cmd: List[str], project_root: Path) -> Tuple[List[str], str]:
         """Resolve leading 'python' or console script inside the selected Python env."""
@@ -818,14 +888,15 @@ class NativeExecutionProvider(ExecutionProvider):
         duration_ms = round((time.monotonic() - t0) * 1000.0, 2)
         ended_at = _utc_now()
 
-        py_exe, _ = self.resolve_python_executable(resolved_root)
+        py_ident = self.resolve_python_interpreter_identity(resolved_root)
+        py_exe = py_ident.invocation_path
         py_ver = _safe_probe_version(py_exe, ("--version",), timeout=3.0)
         runtime_id = RuntimeIdentity(
             provider="native",
             environment_ownership=ownership,
             ulvo_version=None,
-            environment_id=f"native:{ownership}",
-            environment_path=str(Path(py_exe).parent),
+            environment_id=f"native:{ownership}:{py_ident.approval_fingerprint[:12]}",
+            environment_path=py_ident.venv_root or str(Path(py_exe).parent),
             python_executable=py_exe,
             python_version=py_ver,
             runner_name=Path(resolved_cmd[0]).stem,
