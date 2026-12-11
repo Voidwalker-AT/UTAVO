@@ -79,7 +79,8 @@ jobs:
         shell: pwsh
         run: |
           python -m venv verify_env
-          verify_env/Scripts/python.exe -m pip install dist/*.whl
+          $whl = (Get-ChildItem dist -Filter "*.whl" | Select-Object -First 1).FullName
+          verify_env/Scripts/python.exe -m pip install $whl
           verify_env/Scripts/utavo.exe --version
           verify_env/Scripts/utavo.exe doctor --json | Out-Null
           Get-ChildItem dist -File | Where-Object { $_.Extension -in ".whl",".gz",".zip",".exe" } | ForEach-Object {
