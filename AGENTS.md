@@ -46,12 +46,13 @@ Minimal JSON-RPC 2.0 request:
 - Always check `verification_depth` (`V1_structural` vs `V2_behavioral`) and `depth_achieved` before making behavioral claims. Distinguish static AST/manifest checks from runtime ULVO behavioral execution.
 - Both Git repositories and non-Git directories (via deterministic `non_git_content_manifest`) support evidence freshness checks in `verify_agent_claim`.
 
-## ULVO Execution & Resource Hygiene
+## Execution Providers & Resource Hygiene
 
-- UTAVO delegates managed execution to ULVO (`v1.4.0+`). Set `ULVO_VAULT_ROOT=<your-ulvo-vault-root>` (and `ULVO_CONFIG_ROOT` when isolating tests) so all runtimes and caches resolve through one canonical vault.
+- UTAVO works standalone without ULVO using `NativeExecutionProvider` (discovering and reusing existing project `.venv` / conventional runtimes). ULVO (`v1.4.0+`) is an optional preferred execution provider selectable via `--provider auto|native|ulvo` or `UTAVO_EXECUTION_PROVIDER`.
+- When using ULVO, set `ULVO_VAULT_ROOT=<your-ulvo-vault-root>` (and `ULVO_CONFIG_ROOT` when isolating tests) so all runtimes and caches resolve through one canonical vault.
 - Reuse scoped ULVO sessions (`ulvo session start` / `exec` / `close`) across related verification commands and close temporary `ulvo-agent` or `utavo mcp serve` instances when finished.
 - On Windows, launch non-interactive background verification jobs with `CREATE_NO_WINDOW` (`0x08000000`) and redirected log files rather than spawning stray console windows.
 
-## Complete MCP Tool Surface (`39` Tools)
+## Complete MCP Tool Surface (`41` Tools)
 
-`discover_capabilities`, `register_project`, `classify_project`, `find_project`, `inspect_project`, `search_catalog`, `resolve_verification_plan`, `inspect_plan`, `execute_approved_plan`, `get_run`, `get_failures`, `get_evidence`, `compare_runs`, `resolve_retest_plan`, `execute_retest`, `get_verification_status`, `validate_test_pack`, `self_verify_test_pack`, `verify_agent_claim`, `suggest_product_onboarding`, `get_verification_report`, `list_security_profiles`, `run_security_assessment`, `run_loopback_resilience_lab`, `discover_architecture`, `get_architecture`, `mutate_architecture_module`, `create_custom_test`, `list_custom_tests`, `validate_custom_test`, `approve_custom_test`, `resolve_scoped_plan`, `get_automation_policy`, `set_automation_policy`, `generate_improvement_backlog`, `execute_custom_test`, `execute_scoped_plan`, `get_workbench_run`, `list_workbench_runs`, `compare_workbench_runs`.
+`discover_capabilities`, `inspect_providers`, `discover_environments`, `register_project`, `classify_project`, `find_project`, `inspect_project`, `search_catalog`, `resolve_verification_plan`, `inspect_plan`, `execute_approved_plan`, `get_run`, `get_failures`, `get_evidence`, `compare_runs`, `resolve_retest_plan`, `execute_retest`, `get_verification_status`, `validate_test_pack`, `self_verify_test_pack`, `verify_agent_claim`, `suggest_product_onboarding`, `get_verification_report`, `list_security_profiles`, `run_security_assessment`, `run_loopback_resilience_lab`, `discover_architecture`, `get_architecture`, `mutate_architecture_module`, `create_custom_test`, `list_custom_tests`, `validate_custom_test`, `approve_custom_test`, `resolve_scoped_plan`, `get_automation_policy`, `set_automation_policy`, `generate_improvement_backlog`, `execute_custom_test`, `execute_scoped_plan`, `get_workbench_run`, `list_workbench_runs`, `compare_workbench_runs`.

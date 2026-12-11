@@ -1013,28 +1013,47 @@ class UlvoExecutionProvider(ExecutionProvider):
         ulvo_env = build_sanitized_ulvo_env(self.ulvo_bin)
         if env_overrides:
             ulvo_env.update(env_overrides)
+        owned_ev_dir = evidence_dir is None
         ev_dir = Path(evidence_dir) if evidence_dir is not None else Path(tempfile.mkdtemp(prefix="utavo_ulvo_ev_"))
         ev_dir.mkdir(parents=True, exist_ok=True)
         exec_id = str(uuid4())
         t0 = time.monotonic()
-        res = run_ulvo_command(
-            ulvo_bin=self.ulvo_bin,
-            ulvo_env=ulvo_env,
-            resolved_root=resolved_root,
-            target_argv=list(cmd),
-            evidence_dir=ev_dir,
-            artifact_prefix=f"ulvo_exec_{exec_id[:8]}",
-            timeout_seconds=timeout_seconds,
-        )
+        try:
+            res = run_ulvo_command(
+                ulvo_bin=self.ulvo_bin,
+                ulvo_env=ulvo_env,
+                resolved_root=resolved_root,
+                target_argv=list(cmd),
+                evidence_dir=ev_dir,
+                artifact_prefix=f"ulvo_exec_{exec_id[:8]}",
+                timeout_seconds=timeout_seconds,
+            )
+        finally:
+            if owned_ev_dir:
+                shutil.rmtree(ev_dir, ignore_errors=True)
         duration_ms = round((time.monotonic() - t0) * 1000.0, 2)
         receipt = res.get("native_receipt") or res.get("ulvo_envelope")
+        err_msg = res.get("launch_error") or ("ULVO execution timed out." if res.get("timed_out") else None)
+        if not err_msg and res.get("exit_code") not in (0, None):
+            env_err = (res.get("ulvo_envelope") or {}).get("error")
+            if isinstance(env_err, str) and env_err.strip():
+                err_msg = env_err.strip()
+            else:
+                raw_out = (res.get("stdout") or "").strip()
+                if raw_out.startswith("{") and raw_out.endswith("}"):
+                    try:
+                        parsed = json.loads(raw_out)
+                        if isinstance(parsed, dict) and isinstance(parsed.get("error"), str):
+                            err_msg = parsed["error"].strip()
+                    except json.JSONDecodeError:
+                        pass
         runtime_id = RuntimeIdentity(
             provider="ulvo",
             environment_ownership="ulvo_managed",
             ulvo_version=self.probe.version,
             environment_id=(receipt or {}).get("instance_id") or (receipt or {}).get("environment_id"),
-            environment_path=(receipt or {}).get("environment_path"),
-            python_executable=(receipt or {}).get("python_executable"),
+            environment_path=(receipt or {}).get("environment_path") or (receipt or {}).get("materialized_path"),
+            python_executable=(receipt or {}).get("runtime_executable") or (receipt or {}).get("python_executable"),
             runner_name=Path(cmd[0]).stem,
             working_dir=str(resolved_cwd),
         )
@@ -1054,7 +1073,7 @@ class UlvoExecutionProvider(ExecutionProvider):
             ulvo_receipt=receipt,
             cleanup_verdict=(receipt or {}).get("cleanup_verdict", "CLEAN"),
             environment_ownership="ulvo_managed",
-            error_message=res.get("launch_error") or ("ULVO execution timed out." if res.get("timed_out") else None),
+            error_message=err_msg,
         )
 
 

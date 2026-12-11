@@ -179,13 +179,13 @@ class TestCentralizedUlvoTestingSlice:
         approved_no_ulvo = testing_service.register_suite(
             proj.id, defn.id, name="missing-ulvo-suite", target_path="tests/test_x.py", approved=True
         )
-        run_blocked = testing_service.execute_suite(approved_no_ulvo.id)
+        run_blocked = testing_service.execute_suite(approved_no_ulvo.id, execution_mode="ulvo")
         assert run_blocked.status == RunStatus.BLOCKED
         assert run_blocked.is_green is False
         assert "missing ulvo connector" in (run_blocked.notes or "").lower()
 
         # Comparing two blocked runs must NOT report comparable=True
-        run_blocked_2 = testing_service.execute_suite(approved_no_ulvo.id)
+        run_blocked_2 = testing_service.execute_suite(approved_no_ulvo.id, execution_mode="ulvo")
         cmp_blocked = testing_service.compare_runs(run_blocked.id, run_blocked_2.id)
         assert cmp_blocked.comparable is False
         assert any("Non-comparable execution status" in w for w in cmp_blocked.comparability_warnings)

@@ -162,7 +162,10 @@ def test_positive_negative_blocked_and_unsupported_cli_qualification(tmp_path: P
         },
     )
     blocked_run = qual_svc.execute_qualification(
-        no_ulvo_proj.id, approved=True, expected_plan_id=qual_svc.resolve_plan(no_ulvo_proj.id).plan_id
+        no_ulvo_proj.id,
+        approved=True,
+        expected_plan_id=qual_svc.resolve_plan(no_ulvo_proj.id).plan_id,
+        execution_mode="ulvo",
     )
     assert blocked_run.verdict == QualificationVerdict.BLOCKED
     db.close()

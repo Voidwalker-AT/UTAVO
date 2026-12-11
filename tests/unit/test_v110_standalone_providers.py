@@ -41,8 +41,11 @@ from utavo.services.testing_service import TestingService
 def _hide_ulvo(monkeypatch: pytest.MonkeyPatch) -> None:
     """Ensure ULVO is completely invisible for standalone tests."""
     monkeypatch.delenv("UTAVO_CANDIDATE_ULVO", raising=False)
+    monkeypatch.delenv("UTAVO_REAL_ULVO", raising=False)
     monkeypatch.delenv("UTAVO_ULVO_BIN", raising=False)
+    monkeypatch.delenv("UTAVO_ULVO_PATH", raising=False)
     monkeypatch.delenv("ULVO_BIN", raising=False)
+    monkeypatch.delenv("ULVO_EXE", raising=False)
     monkeypatch.delenv("UTAVO_EXECUTION_PROVIDER", raising=False)
     monkeypatch.delenv("UTAVO_PROVIDER", raising=False)
     orig_which = __import__("shutil").which
@@ -420,3 +423,94 @@ def test_gateway_and_mcp_standalone_without_ulvo(tmp_path: Path, monkeypatch: py
     }))
     assert resp_env is not None and resp_env["result"]["isError"] is False
     assert len(resp_env["result"]["structuredContent"]["result"]["environments"]) >= 1
+
+
+def test_ulvo_provider_surfaces_json_error_and_cleans_temp_evidence(tmp_path: Path) -> None:
+    """Regression test: UlvoExecutionProvider surfaces JSON error on exit!=0 and cleans internal temp evidence_dir."""
+    from utavo.execution.providers import UlvoExecutionProvider, UlvoProbeResult
+
+    fake_probe = UlvoProbeResult(available=True, compatible=True, executable="ulvo", version="ulvo 1.4.0")
+    provider = UlvoExecutionProvider("ulvo", probe=fake_probe)
+    captured_dirs: list[Path] = []
+
+    def _fake_run_ulvo_command(**kwargs):
+        captured_dirs.append(Path(kwargs["evidence_dir"]))
+        return {
+            "command_argv": ["ulvo", "run", "--json", str(tmp_path), "python", "-c", "print(1)"],
+            "exit_code": 1,
+            "stdout": json.dumps({"error": "ULVO project manifest not found", "schema_version": 1}),
+            "stderr": "",
+            "timed_out": False,
+            "launch_error": None,
+            "native_receipt": None,
+            "ulvo_envelope": {"error": "ULVO project manifest not found", "schema_version": 1},
+        }
+
+    with patch("utavo.execution.providers.run_ulvo_command", side_effect=_fake_run_ulvo_command):
+        res = provider.execute(["python", "-c", "print(1)"], cwd=tmp_path, project_root=tmp_path)
+
+    assert res.exit_code == 1
+    assert res.error_message == "ULVO project manifest not found"
+    assert len(captured_dirs) == 1
+    assert not captured_dirs[0].exists()
+
+
+def test_separate_project_venv_standalone_execution_without_ulvo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Phase 4 CI acceptance: target project executes in its own separate .venv with target-only dep and zero ULVO."""
+    import subprocess as _sp
+
+    _hide_ulvo(monkeypatch)
+    proj = tmp_path / "target_proj"
+    (proj / "tests").mkdir(parents=True)
+    (proj / "pyproject.toml").write_text('[project]\nname = "target_proj"\nversion = "0.1.0"\n', encoding="utf-8")
+
+    # Create a real separate venv for the target project (Environment B)
+    target_venv = proj / ".venv"
+    _sp.run([sys.executable, "-m", "venv", "--without-pip", str(target_venv)], check=True)
+    venv_py = target_venv / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
+    assert venv_py.is_file()
+
+    # Install a target-only package exclusively inside Environment B's site-packages (NOT in UTAVO's env)
+    site_pkgs = next(target_venv.glob("Lib/site-packages" if os.name == "nt" else "lib/python*/site-packages"))
+    (site_pkgs / "target_only_dep_v111.py").write_text("MAGIC_VALUE = 'ENV_B_ISOLATED_OK'\n", encoding="utf-8")
+
+    # Verify target-only dep is NOT importable in current UTAVO interpreter
+    with pytest.raises(ModuleNotFoundError):
+        __import__("target_only_dep_v111")
+
+    # Track all subprocess launches to prove neither ulvo.exe nor ulvo-agent.exe is invoked
+    launched_executables: list[str] = []
+    orig_popen = _sp.Popen
+
+    def _tracked_popen(args, *a, **kw):
+        cmd0 = str(args[0]) if isinstance(args, (list, tuple)) and args else str(args)
+        launched_executables.append(cmd0)
+        return orig_popen(args, *a, **kw)
+
+    monkeypatch.setattr(_sp, "Popen", _tracked_popen)
+
+    provider, selection = select_execution_provider(mode="auto", project_root=proj)
+    assert isinstance(provider, NativeExecutionProvider)
+    assert selection.selected_provider == "native"
+    assert selection.environment_ownership == "user_managed"
+    assert Path(selection.python_executable or "").resolve() == venv_py.resolve()
+
+    res = provider.execute(
+        [
+            selection.python_executable or str(venv_py),
+            "-c",
+            "import sys, target_only_dep_v111; print(sys.prefix); print(target_only_dep_v111.MAGIC_VALUE)",
+        ],
+        cwd=proj,
+        project_root=proj,
+        timeout_seconds=20.0,
+        evidence_dir=tmp_path / "ev",
+        explicit_authorization=True,
+    )
+    assert res.exit_code == 0, res.stderr
+    assert "ENV_B_ISOLATED_OK" in res.stdout
+    assert str(target_venv.resolve()).lower() in res.stdout.lower()
+    assert res.native_receipt is not None
+    assert res.native_receipt.schema_version == NATIVE_RECEIPT_SCHEMA_VERSION
+    assert all("ulvo" not in Path(exe).name.lower() for exe in launched_executables)
+
