@@ -57,7 +57,7 @@ jobs:
       - name: Validate version & run complete regression suite
         shell: pwsh
         run: |
-          python -m pip install --upgrade pip build pytest
+          python -m pip install --upgrade pip build pytest uv
           python -m pip install -e .
           pytest -v --junitxml=dist/utavo-junit.xml
 
