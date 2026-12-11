@@ -214,19 +214,19 @@ jobs:
             if ($actual -ne $expected) { throw "SHA-256 mismatch for $($parts[1]): expected $expected, got $actual" }
           }
 
-      - name: Provision verified ULVO v1.5.0 runtime & verify environment prerequisites
+      - name: Provision verified ULVO v1.5.1 runtime & verify environment prerequisites
         shell: pwsh
         run: |
           $uvCmd = Get-Command uv -ErrorAction Stop
           Write-Host "uv executable: $($uvCmd.Source)"
           & uv --version
-          $ulvoZip = Join-Path $env:RUNNER_TEMP "ULVO-v1.5.0-windows-x64-portable.zip"
-          $ulvoDir = Join-Path $env:RUNNER_TEMP "ulvo-v1.5.0"
+          $ulvoZip = Join-Path $env:RUNNER_TEMP "ULVO-v1.5.1-windows-x64-portable.zip"
+          $ulvoDir = Join-Path $env:RUNNER_TEMP "ulvo-v1.5.1"
           $vaultDir = Join-Path $env:RUNNER_TEMP "ulvo-vault"
-          Invoke-WebRequest -Uri "https://github.com/Voidwalker-AT/ULVO/releases/download/v1.5.0/ULVO-v1.5.0-windows-x64-portable.zip" -OutFile $ulvoZip
+          Invoke-WebRequest -Uri "https://github.com/Voidwalker-AT/ULVO/releases/download/v1.5.1/ULVO-v1.5.1-windows-x64-portable.zip" -OutFile $ulvoZip
           $actual = (Get-FileHash $ulvoZip -Algorithm SHA256).Hash.ToLower()
-          if ($actual -ne "ad048bc76fb978cd9298d44c19b2fff69fa3c5e8ddecb40cd5e5e11075cb8429") {
-            throw "ULVO v1.5.0 portable ZIP SHA-256 mismatch: $actual"
+          if ($actual -ne "ce8bc582e673966a26d7d3e45ece0ee525d396e5efea9034c6acf292fe9b07b2") {
+            throw "ULVO v1.5.1 portable ZIP SHA-256 mismatch: $actual"
           }
           Expand-Archive -Path $ulvoZip -DestinationPath $ulvoDir -Force
           New-Item -ItemType Directory -Force -Path $vaultDir | Out-Null
@@ -428,12 +428,26 @@ jobs:
           run_case "missing_dep" "tests/test_missing_dep.py" "error|failed" 1
           run_case "target_venv_auto" "tests/test_target_venv_dep.py" "passed" 0
           run_case "target_venv_explicit" "tests/test_target_venv_dep.py" "passed" 0 "--python $PROJ/.venv/bin/python"
-          run_case "timeout" "tests/test_timeout.py" "timeout|timed_out|error|failed" 1 "--timeout 2"
+
+          # Verify auto provider without ULVO falls back cleanly to native, and explicit --provider ulvo fails closed
+          SID_AUTO=$("$ENV_A/bin/utavo" suite add "$PID" "$DID" --name l-auto --target tests/test_pass.py --approve --json | python -c "import sys,json; print(json.load(sys.stdin)['id'])")
+          "$ENV_A/bin/utavo" run execute "$SID_AUTO" --provider auto --json | grep -q '"status": "passed"'
+          set +e
+          "$ENV_A/bin/utavo" run execute "$SID_AUTO" --provider ulvo --json >/dev/null 2>&1
+          ULVO_UNAVAIL_RC=$?
+          set -e
+          test "$ULVO_UNAVAIL_RC" -ne 0
+
+          # Verify POSIX timeout + process-group cleanup & symlink escape rejection
+          "$ENV_A/bin/python" -c 'import sys; from pathlib import Path; from utavo.execution.providers import NativeExecutionProvider; from utavo.execution.process_control import validate_execution_scope; proj = Path(sys.argv[1]); prov = NativeExecutionProvider(); res = prov.execute(["python", "-c", "import time; time.sleep(30)"], cwd=proj, project_root=proj, timeout_seconds=1.5, explicit_authorization=True); assert res.timed_out is True and res.cleanup_verdict == "TERMINATED_ON_TIMEOUT"; esc = proj / "escape_link"; esc.symlink_to(Path("/tmp")); ok = False
+try: validate_execution_scope(esc, str(proj))
+except Exception: ok = True
+esc.unlink(); assert ok; print("LINUX TIMEOUT + PROCESS-GROUP CLEANUP + SYMLINK ESCAPE REJECTION PASSED")' "$PROJ"
 
           # Verify persisted runs survive process restart
           RUN_COUNT=$("$ENV_A/bin/utavo" run list --json | python -c "import sys,json; print(len(json.load(sys.stdin)))")
           echo "Persisted Linux runs: $RUN_COUNT"
-          test "$RUN_COUNT" -ge 13
+          test "$RUN_COUNT" -ge 12
 
           # Confirm default-off telemetry never created queue
           "$ENV_A/bin/utavo" telemetry status --json | grep -q '"queued_event_count": 0'
