@@ -188,6 +188,11 @@ jobs:
         with:
           python-version: '3.13'
 
+      - name: Provision version-pinned uv on PATH
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.6.14"
+
       - name: Download authoritative built artifacts
         uses: actions/download-artifact@v4
         with:
@@ -207,20 +212,29 @@ jobs:
             if ($actual -ne $expected) { throw "SHA-256 mismatch for $($parts[1]): expected $expected, got $actual" }
           }
 
-      - name: Provision verified ULVO runtime for full real-ULVO regression
+      - name: Provision verified ULVO v1.4.1 runtime & verify environment prerequisites
         shell: pwsh
         run: |
-          $ulvoZip = Join-Path $env:RUNNER_TEMP "ULVO-v1.4.0-windows-x64-portable.zip"
-          $ulvoDir = Join-Path $env:RUNNER_TEMP "ulvo-v1.4.0"
+          $uvCmd = Get-Command uv -ErrorAction Stop
+          Write-Host "uv executable: $($uvCmd.Source)"
+          & uv --version
+          $ulvoZip = Join-Path $env:RUNNER_TEMP "ULVO-v1.4.1-windows-x64-portable.zip"
+          $ulvoDir = Join-Path $env:RUNNER_TEMP "ulvo-v1.4.1"
           $vaultDir = Join-Path $env:RUNNER_TEMP "ulvo-vault"
-          Invoke-WebRequest -Uri "https://github.com/Voidwalker-AT/ULVO/releases/download/v1.4.0/ULVO-v1.4.0-windows-x64-portable.zip" -OutFile $ulvoZip
+          Invoke-WebRequest -Uri "https://github.com/Voidwalker-AT/ULVO/releases/download/v1.4.1/ULVO-v1.4.1-windows-x64-portable.zip" -OutFile $ulvoZip
           $actual = (Get-FileHash $ulvoZip -Algorithm SHA256).Hash.ToLower()
-          if ($actual -ne "3a8f65b12722d27b6b86b008b97331f96d896e29b818a03322a9e342b38de9e7") {
-            throw "ULVO portable ZIP SHA-256 mismatch: $actual"
+          if ($actual -ne "b6f5af2b09598bc36a1e64052cc15f834c10d9afa1bd652134cd5c90489d8781") {
+            throw "ULVO v1.4.1 portable ZIP SHA-256 mismatch: $actual"
           }
           Expand-Archive -Path $ulvoZip -DestinationPath $ulvoDir -Force
           New-Item -ItemType Directory -Force -Path $vaultDir | Out-Null
           $ulvoExe = Join-Path $ulvoDir "ulvo.exe"
+          $ulvoSha = (Get-FileHash $ulvoExe -Algorithm SHA256).Hash.ToLower()
+          Write-Host "ULVO executable: $ulvoExe (SHA-256: $ulvoSha)"
+          Write-Host "ULVO disposable vault: $vaultDir"
+          Write-Host "Python runtime: $((Get-Command python).Source) ($(python --version))"
+          $whl = (Get-ChildItem dist -Filter "*.whl" | Select-Object -First 1)
+          Write-Host "UTAVO wheel: $($whl.Name) (SHA-256: $((Get-FileHash $whl.FullName -Algorithm SHA256).Hash.ToLower()))"
           Add-Content -Path $env:GITHUB_PATH -Value $ulvoDir
           Add-Content -Path $env:GITHUB_ENV -Value "ULVO_BIN=$ulvoExe"
           Add-Content -Path $env:GITHUB_ENV -Value "UTAVO_REAL_ULVO=$ulvoExe"
@@ -233,7 +247,7 @@ jobs:
         run: |
           $whl = (Get-ChildItem dist -Filter "*.whl" | Select-Object -First 1).FullName
           python -m venv verify_env
-          & "verify_env\Scripts\python.exe" -m pip install --upgrade --quiet pip pytest uv
+          & "verify_env\Scripts\python.exe" -m pip install --upgrade --quiet pip pytest
           & "verify_env\Scripts\python.exe" -m pip install --quiet $whl
           & "verify_env\Scripts\utavo.exe" --version
           & "verify_env\Scripts\utavo.exe" doctor --json | Out-Null
@@ -251,6 +265,9 @@ jobs:
           Set-Content -Path "$proj\tests\test_skip_only.py" -Value "import pytest`n@pytest.mark.skip(reason='required capability unavailable')`ndef test_s1(): assert True`n@pytest.mark.skip(reason='required capability unavailable')`ndef test_s2(): assert True"
           Set-Content -Path "$proj\tests\test_empty.py" -Value "# no tests collected"
           Set-Content -Path "$proj\tests\test_mixed.py" -Value "import pytest`ndef test_ok(): assert True`n@pytest.mark.skip(reason='optional')`ndef test_opt(): assert True"
+          Set-Content -Path "$proj\tests\test_xfail.py" -Value "import pytest`n@pytest.mark.xfail(reason='known bug')`ndef test_xf(): assert False"
+          Set-Content -Path "$proj\tests\test_xpass_ns.py" -Value "import pytest`n@pytest.mark.xfail(reason='fixed non-strict')`ndef test_xp(): assert True"
+          Set-Content -Path "$proj\tests\test_xpass_strict.py" -Value "import pytest`n@pytest.mark.xfail(strict=True, reason='strict xfail')`ndef test_xps(): assert True"
           $env:UTAVO_DB_PATH = Join-Path $mroot "ci_ulvo_matrix.db"
           $utavoExe = (Resolve-Path "verify_env/Scripts/utavo.exe").Path
           $pid_id = (& $utavoExe project add $proj --name ci_ulvo_target --json | ConvertFrom-Json).id
@@ -260,7 +277,10 @@ jobs:
             @{ name="m-fail"; target="tests/test_fail.py"; expect="failed"; expect_rc=1 },
             @{ name="m-skip"; target="tests/test_skip_only.py"; expect="inconclusive"; expect_rc=1 },
             @{ name="m-empty"; target="tests/test_empty.py"; expect="no_tests"; expect_rc=1 },
-            @{ name="m-mixed"; target="tests/test_mixed.py"; expect="passed"; expect_rc=0 }
+            @{ name="m-mixed"; target="tests/test_mixed.py"; expect="passed"; expect_rc=0 },
+            @{ name="m-xfail"; target="tests/test_xfail.py"; expect="inconclusive"; expect_rc=1 },
+            @{ name="m-xpass-ns"; target="tests/test_xpass_ns.py"; expect="passed"; expect_rc=0 },
+            @{ name="m-xpass-strict"; target="tests/test_xpass_strict.py"; expect="failed"; expect_rc=1 }
           )
           foreach ($c in $cases) {
             $sid = (& $utavoExe suite add $pid_id $did_id --name $c.name --target $c.target --approve --json | ConvertFrom-Json).id
@@ -273,6 +293,9 @@ jobs:
               }
               if ($c.name -eq "m-skip" -and ($obj.exit_code -ne 0 -or $obj.passed -ne 0 -or $obj.skipped -ne 2)) {
                 throw "All-skipped [$prov] failed raw preservation check: $raw"
+              }
+              if ($c.name -eq "m-xpass-ns" -and ($obj.xpassed -ne 1 -or $obj.passed -ne 0)) {
+                throw "Non-strict XPASS [$prov] failed xpassed check: $raw"
               }
             }
           }

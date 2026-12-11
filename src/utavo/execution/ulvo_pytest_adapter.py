@@ -162,8 +162,10 @@ def parse_junit_xml_with_status(xml_path: Path) -> Tuple[List[TestItemResult], s
 
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-_XPASS_VERBOSE_RE = re.compile(r"^(\S+::\S+)\s+XPASS(?:\s+\(([^)]*)\))?\s+\[\s*\d+%\]\s*$")
 _XPASS_SUMMARY_RE = re.compile(r"^XPASS\s+(\S+::\S+)(?:\s+(.*))?$")
+_SHORT_SUMMARY_HEADER_RE = re.compile(r"^=+\s+short test summary info\s+=+$")
+_PYTEST_FOOTER_RE = re.compile(r"^=+\s+.*\bin\s+[\d.]+s(?:\s+\([^)]*\))?\s*=+$")
+_PYTEST_FOOTER_XPASS_RE = re.compile(r"\b(\d+)\s+xpassed\b")
 
 
 def _normalize_pytest_node_key(nodeid: str) -> str:
@@ -179,18 +181,47 @@ def _normalize_pytest_node_key(nodeid: str) -> str:
 def reconcile_xpass_from_stdout(
     items: List[TestItemResult], runner_stdout: str
 ) -> List[TestItemResult]:
-    """Reclassify bare-PASSED JUnit items that pytest genuinely reported as non-strict XPASS on stdout.
+    """Reclassify bare-PASSED JUnit items that pytest genuinely reported as non-strict XPASS.
 
     Pytest's JUnit XML writes non-strict XPASS tests as bare `<testcase />` elements
-    indistinguishable from normal passes. Only items explicitly marked `XPASS` in real
-    pytest `-v`/`-rX` stdout are reclassified to `TestItemStatus.XPASS`; nothing is fabricated.
+    indistinguishable from normal passes. To prevent arbitrary target stdout from spoofing
+    XPASS verdicts, this parser ONLY accepts `XPASS <nodeid>` lines inside pytest's final
+    authoritative `short test summary info` block immediately preceding a final pytest
+    summary footer that itself declares `N xpassed` (with `N >= 1`), and never reclassifies
+    more items than `N`.
     """
     if not items or not runner_stdout:
         return items
     clean = _ANSI_ESCAPE_RE.sub("", runner_stdout)
+    lines = [ln.strip() for ln in clean.splitlines()]
+
+    # Locate the final authoritative pytest summary footer from the bottom.
+    footer_idx: Optional[int] = None
+    for idx in range(len(lines) - 1, -1, -1):
+        if _PYTEST_FOOTER_RE.match(lines[idx]):
+            footer_idx = idx
+            break
+    if footer_idx is None:
+        return items
+
+    footer_xpass = _PYTEST_FOOTER_XPASS_RE.search(lines[footer_idx])
+    if not footer_xpass:
+        return items
+    expected_xpass_count = int(footer_xpass.group(1))
+    if expected_xpass_count <= 0:
+        return items
+
+    # Locate the last `short test summary info` header strictly before the final footer.
+    summary_start: Optional[int] = None
+    for idx in range(footer_idx - 1, -1, -1):
+        if _SHORT_SUMMARY_HEADER_RE.match(lines[idx]):
+            summary_start = idx + 1
+            break
+    if summary_start is None:
+        return items
+
     observed: Dict[str, Optional[str]] = {}
-    for raw_line in clean.splitlines():
-        line = raw_line.strip()
+    for line in lines[summary_start:footer_idx]:
         if not line:
             continue
         m = _XPASS_SUMMARY_RE.match(line)
@@ -198,19 +229,14 @@ def reconcile_xpass_from_stdout(
             key = _normalize_pytest_node_key(m.group(1))
             reason = (m.group(2) or "").strip() or None
             observed[key] = reason
-            continue
-        m2 = _XPASS_VERBOSE_RE.match(line)
-        if m2:
-            key = _normalize_pytest_node_key(m2.group(1))
-            reason = (m2.group(2) or "").strip() or None
-            observed.setdefault(key, reason)
 
     if not observed:
         return items
 
     updated: List[TestItemResult] = []
+    reclassified = 0
     for item in items:
-        if item.status == TestItemStatus.PASSED:
+        if item.status == TestItemStatus.PASSED and reclassified < expected_xpass_count:
             key = _normalize_pytest_node_key(item.nodeid)
             if key in observed:
                 updated.append(
@@ -221,6 +247,7 @@ def reconcile_xpass_from_stdout(
                         }
                     )
                 )
+                reclassified += 1
                 continue
         updated.append(item)
     return updated

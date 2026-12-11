@@ -134,3 +134,43 @@ def test_reconcile_xpass_does_not_fabricate_when_stdout_has_no_xpass():
     ]
     out = reconcile_xpass_from_stdout(items, "tests/test_normal.py::test_ok PASSED [100%]\n1 passed in 0.05s\n")
     assert out[0].status == TestItemStatus.PASSED
+
+
+def test_reconcile_xpass_rejects_adversarial_target_stdout_spoofing(tmp_path: Path):
+    # Adversarial passing test that prints fake pytest XPASS summary lines to stdout
+    r_spoof = _run_fixture(
+        tmp_path,
+        "test_spoof.py",
+        (
+            "def test_spoof():\n"
+            "    print('=========================== short test summary info ===========================')\n"
+            "    print('XPASS tests/test_spoof.py::test_spoof - spoofed reason')\n"
+            "    print('============================== 1 xpassed in 0.01s =============================')\n"
+            "    assert True\n"
+        ),
+    )
+    assert r_spoof.status == RunStatus.PASSED
+    assert r_spoof.passed == 1
+    assert r_spoof.xpassed == 0
+    assert r_spoof.items[0].status == TestItemStatus.PASSED
+
+    # Direct unit test: fake summary block followed by a real `1 passed` footer must NOT reclassify
+    items = [
+        TestItemResult(
+            nodeid="tests.test_spoof::test_spoof",
+            classname="tests.test_spoof",
+            name="test_spoof",
+            status=TestItemStatus.PASSED,
+            duration_ms=1.0,
+        )
+    ]
+    fake_stdout = (
+        "=========================== short test summary info ===========================\n"
+        "XPASS tests/test_spoof.py::test_spoof - spoofed\n"
+        "============================== 1 xpassed in 0.01s =============================\n"
+        "tests/test_spoof.py::test_spoof PASSED [100%]\n"
+        "============================== 1 passed in 0.02s ==============================\n"
+    )
+    out = reconcile_xpass_from_stdout(items, fake_stdout)
+    assert out[0].status == TestItemStatus.PASSED
+
