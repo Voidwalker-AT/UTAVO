@@ -81,8 +81,9 @@ See [docs/QUICK_START.md](docs/QUICK_START.md) for a complete walkthrough.
 
 ## Installation & Distribution Status
 
-- **Supported Platform**: Windows 10/11 x64 (`x86_64`) with Python `3.12+` (64-bit). UTAVO runs **standalone without ULVO** using native local/project environments (`.venv`, Poetry, Conda, or explicit `--python`), with [ULVO v1.4.0+](https://github.com/Voidwalker-AT/ULVO) as an optional preferred execution provider. **Windows x86 (32-bit) is unsupported.**
-- **Windows x64 Installer & Portable ZIP (`v1.1.4`)**: Built with Inno Setup 6 (`UTAVO-v1.1.4-windows-x64-setup.exe`, unsigned per-user installer) and complete portable archive (`UTAVO-v1.1.4-windows-x64-portable.zip` containing `utavo-desktop.exe`, `WebView2Loader.dll`, and `utavo.cmd`), plus Python wheel (`utavo-1.1.4-py3-none-any.whl`), sdist (`utavo-1.1.4.tar.gz`), and `SHA256SUMS.txt`.
+- **Supported Platform**: Windows 10/11 x64 (`x86_64`) with Python `3.12+` (64-bit). UTAVO runs **standalone without ULVO** using native local/project environments (`.venv`, Poetry, Conda, or explicit `--python`), with [ULVO v1.4.1+](https://github.com/Voidwalker-AT/ULVO) as an optional preferred execution provider. **Windows x86 (32-bit) is unsupported.**
+- **Windows x64 Installer & Portable ZIP (`v1.1.5`)**: Built with Inno Setup 6 (`UTAVO-v1.1.5-windows-x64-setup.exe`, unsigned per-user installer) and complete portable archive (`UTAVO-v1.1.5-windows-x64-portable.zip` containing `utavo-desktop.exe`, `WebView2Loader.dll`, and `utavo.cmd`), plus Python wheel (`utavo-1.1.5-py3-none-any.whl`), sdist (`utavo-1.1.5.tar.gz`), and `SHA256SUMS.txt`.
+- **Desktop Backend Identity & Compatibility (`v1.1.5`)**: `utavo-desktop.exe` enforces semver compatibility (`>=1.1.3, <2.0.0`), rejects older/incompatible `utavo` binaries on `PATH` with actionable recovery instructions, pins the verified backend executable by SHA-256 identity in Tauri state so health checks and executions use the exact same binary, and exposes full backend identity diagnostics in Settings.
 - **Package Managers (Current Status)**:
   - **GitHub Releases**: Published at `https://github.com/Voidwalker-AT/UTAVO/releases` with verified `SHA256SUMS.txt`.
   - **Scoop**: Published in `Voidwalker-AT/scoop-bucket` (`scoop bucket add voidwalker https://github.com/Voidwalker-AT/scoop-bucket && scoop install utavo`).
@@ -99,7 +100,7 @@ UTAVO preserves raw runner exit codes, counts, and individual skip/xfail reasons
 
 | Run Status / Verdict | CLI Exit | Meaning |
 | --- | --- | --- |
-| `passed` (`VERIFIED_PASS`) | `0` | Raw exit `0`, valid JUnit XML, `passed > 0`, `failed == 0`, `errors == 0`. Mixed pass+skip preserves skipped counts and reasons in notes. |
+| `passed` (`VERIFIED_PASS`) | `0` | Raw exit `0`, valid JUnit XML, `passed > 0` or non-strict `xpassed > 0`, `failed == 0`, `errors == 0`. Mixed pass+skip and non-strict XPASS (reconciled from real pytest `-v -rX` stdout) preserve exact counts and reasons in notes. |
 | `failed` (`VERIFIED_FAIL`) | `1` | One or more test failures (including `strict=True` xpass) or raw exit code `1`. |
 | `inconclusive` | `1` | Raw exit `0` with `passed == 0` and all collected tests `skipped` or `xfailed`. Never classified as green (`is_green: false`); individual skip/xfail reasons are preserved. |
 | `no_tests` | `1` | Pytest collected zero tests (raw exit `5` or empty JUnit XML). Distinct from `inconclusive`. |

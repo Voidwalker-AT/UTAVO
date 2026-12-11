@@ -24,47 +24,114 @@ permissions:
   contents: read
 
 jobs:
-  standalone-verify:
-    name: Standalone Verification (No ULVO)
+  build-artifacts:
+    name: Build Authoritative Release Artifacts (Once)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python 3.13 & Node.js 20
+      - name: Set up Python 3.13, Node.js 20 & Rust
         uses: actions/setup-python@v5
         with:
           python-version: '3.13'
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
+      - uses: dtolnay/rust-toolchain@stable
 
-      - name: Verify standalone install, doctor, providers & adversarial suite without ULVO
+      - name: Build Python wheel and sdist once
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --outdir dist
+
+      - name: Build & test UTAVO Desktop (Rust + frontend) once
+        shell: pwsh
+        run: |
+          Push-Location apps/utavo-desktop
+          if (Test-Path package-lock.json) { npm ci } else { npm install --no-audit --no-fund }
+          npm run build
+          npm test
+          Pop-Location
+          Push-Location apps/utavo-desktop/src-tauri
+          cargo test -- --nocapture
+          cargo build --release
+          Pop-Location
+          Copy-Item "apps/utavo-desktop/src-tauri/target/release/utavo-desktop.exe" "dist/utavo-desktop.exe"
+
+      - name: Generate immutable SHA256SUMS manifest
+        shell: pwsh
+        run: |
+          Get-ChildItem dist -File | Where-Object { $_.Extension -in ".whl",".gz",".exe" } | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          } | Set-Content -Encoding utf8 dist/SHA256SUMS.txt
+          Get-Content dist/SHA256SUMS.txt
+
+      - name: Upload authoritative built artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: utavo-built-artifacts
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/utavo-desktop.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  standalone-verify:
+    name: Standalone Verification (No ULVO, Exact Built Wheel)
+    needs: [build-artifacts]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Download authoritative built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: utavo-built-artifacts
+          path: dist
+
+      - name: Verify SHA-256 manifest before install
+        shell: pwsh
+        run: |
+          foreach ($line in (Get-Content dist/SHA256SUMS.txt)) {
+            if (-not $line.Trim()) { continue }
+            $parts = $line -split "\s+", 2
+            $expected = $parts[0].ToLower()
+            $file = Join-Path "dist" $parts[1].Trim()
+            if (-not (Test-Path $file)) { throw "Missing artifact from manifest: $file" }
+            $actual = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+            if ($actual -ne $expected) { throw "SHA-256 mismatch for $($parts[1]): expected $expected, got $actual" }
+          }
+
+      - name: Verify standalone non-editable wheel install, doctor, providers & 8-fixture verdict matrix (No ULVO)
         shell: pwsh
         run: |
           if (Get-Command ulvo -ErrorAction SilentlyContinue) {
             throw "Unexpected ULVO binary found on standalone-verify runner"
           }
-          python -m pip install --upgrade pip pytest
-          python -m pip install -e .
-          utavo --version
-          utavo doctor --json
-          utavo provider status --json
-          utavo provider runtimes --json
-          pytest tests/unit/test_v110_standalone_providers.py tests/unit/test_v113_verdict_correctness.py tests/unit/test_operational_workbench_v11.py tests/unit/test_beta3_phase3_defect_closure.py -v --junitxml=standalone-junit.xml
-
-      - name: Verify non-editable wheel public CLI 5-fixture verdict matrix (separate target .venv, no ULVO)
-        shell: pwsh
-        run: |
-          python -m pip install --upgrade build
-          python -m build --wheel --outdir dist_standalone
-          $whl = (Get-ChildItem dist_standalone -Filter "*.whl" | Select-Object -First 1).FullName
-          $root = Join-Path $env:RUNNER_TEMP "utavo_ci_p1"
+          $whl = (Get-ChildItem dist -Filter "*.whl" | Select-Object -First 1).FullName
+          $root = Join-Path $env:RUNNER_TEMP "utavo_ci_standalone"
           $envA = Join-Path $root "env_a"
           $proj = Join-Path $root "target_proj"
           $envB = Join-Path $proj ".venv"
           New-Item -ItemType Directory -Force -Path (Join-Path $proj "tests") | Out-Null
+
           python -m venv $envA
+          & "$envA\Scripts\python.exe" -m pip install --upgrade --quiet pip pytest
           & "$envA\Scripts\python.exe" -m pip install --quiet $whl
+          & "$envA\Scripts\utavo.exe" --version
+          & "$envA\Scripts\utavo.exe" doctor --json | Out-Null
+          & "$envA\Scripts\utavo.exe" provider status --json | Out-Null
+          & "$envA\Scripts\utavo.exe" provider runtimes --json | Out-Null
+          & "$envA\Scripts\pytest.exe" tests/unit/test_v110_standalone_providers.py tests/unit/test_v113_verdict_correctness.py tests/unit/test_v115_xpass_and_verdict_matrix.py tests/unit/test_operational_workbench_v11.py tests/unit/test_beta3_phase3_defect_closure.py -v --junitxml=standalone-junit.xml
+
           python -m venv $envB
           & "$envB\Scripts\python.exe" -m pip install --quiet pytest
           Set-Content -Path "$envB\Lib\site-packages\ci_target_only_dep.py" -Value "VAL = 42"
@@ -74,7 +141,11 @@ jobs:
           Set-Content -Path "$proj\tests\test_ci_skip_only.py" -Value "import pytest`n@pytest.mark.skip(reason='required capability unavailable')`ndef test_s1(): assert True`n@pytest.mark.skip(reason='required capability unavailable')`ndef test_s2(): assert True"
           Set-Content -Path "$proj\tests\test_ci_empty.py" -Value "# no tests collected"
           Set-Content -Path "$proj\tests\test_ci_mixed.py" -Value "import pytest`ndef test_ok(): assert True`n@pytest.mark.skip(reason='optional')`ndef test_opt(): assert True"
-          $env:UTAVO_DB_PATH = Join-Path $root "ci_p1.db"
+          Set-Content -Path "$proj\tests\test_ci_xfail.py" -Value "import pytest`n@pytest.mark.xfail(reason='known bug')`ndef test_xf(): assert False"
+          Set-Content -Path "$proj\tests\test_ci_xpass_nonstrict.py" -Value "import pytest`n@pytest.mark.xfail(reason='fixed non-strict')`ndef test_xp(): assert True"
+          Set-Content -Path "$proj\tests\test_ci_xpass_strict.py" -Value "import pytest`n@pytest.mark.xfail(strict=True, reason='strict xfail')`ndef test_xps(): assert True"
+
+          $env:UTAVO_DB_PATH = Join-Path $root "ci_standalone.db"
           $pid_id = (& "$envA\Scripts\utavo.exe" project add $proj --name ci_target --json | ConvertFrom-Json).id
           $did_id = (& "$envA\Scripts\utavo.exe" def add pytest-ci --adapter pytest --target tests --json | ConvertFrom-Json).id
           $cases = @(
@@ -82,7 +153,10 @@ jobs:
             @{ name="ci-fail"; target="tests/test_ci_fail.py"; expect="failed"; expect_rc=1 },
             @{ name="ci-skip"; target="tests/test_ci_skip_only.py"; expect="inconclusive"; expect_rc=1 },
             @{ name="ci-empty"; target="tests/test_ci_empty.py"; expect="no_tests"; expect_rc=1 },
-            @{ name="ci-mixed"; target="tests/test_ci_mixed.py"; expect="passed"; expect_rc=0 }
+            @{ name="ci-mixed"; target="tests/test_ci_mixed.py"; expect="passed"; expect_rc=0 },
+            @{ name="ci-xfail"; target="tests/test_ci_xfail.py"; expect="inconclusive"; expect_rc=1 },
+            @{ name="ci-xpass-nonstrict"; target="tests/test_ci_xpass_nonstrict.py"; expect="passed"; expect_rc=0 },
+            @{ name="ci-xpass-strict"; target="tests/test_ci_xpass_strict.py"; expect="failed"; expect_rc=1 }
           )
           foreach ($c in $cases) {
             $sid = (& "$envA\Scripts\utavo.exe" suite add $pid_id $did_id --name $c.name --target $c.target --approve --json | ConvertFrom-Json).id
@@ -90,40 +164,50 @@ jobs:
             $rc = $LASTEXITCODE
             $obj = $raw | ConvertFrom-Json
             if ($obj.status -ne $c.expect -or $rc -ne $c.expect_rc) {
-              throw "Matrix case $($c.name) mismatch: status=$($obj.status) (expected $($c.expect)), rc=$rc (expected $($c.expect_rc))"
+              throw "Standalone matrix case $($c.name) mismatch: status=$($obj.status) (expected $($c.expect)), rc=$rc (expected $($c.expect_rc))"
             }
             if ($c.name -eq "ci-skip" -and ($obj.exit_code -ne 0 -or $obj.passed -ne 0 -or $obj.skipped -ne 2)) {
               throw "All-skipped case failed raw preservation check: $raw"
+            }
+            if ($c.name -eq "ci-xpass-nonstrict" -and ($obj.xpassed -ne 1 -or $obj.passed -ne 0)) {
+              throw "Non-strict XPASS case failed genuine xpassed count check: $raw"
             }
             $persisted = & "$envA\Scripts\utavo.exe" run show $obj.id --json | ConvertFrom-Json
             if ($persisted.status -ne $c.expect) { throw "Persisted status mismatch for $($c.name)" }
           }
 
-      - name: Verify UTAVO Desktop frontend build & tests
-        shell: pwsh
-        run: |
-          Push-Location apps/utavo-desktop
-          if (Test-Path package-lock.json) { npm ci } else { npm install --no-audit --no-fund }
-          npm run build
-          npm test
-          Pop-Location
-
-  build-and-verify:
-    name: ULVO-Integrated Verification & Release Packaging
+  ulvo-verify:
+    name: ULVO-Integrated Verification (Exact Built Wheel)
+    needs: [build-artifacts]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python 3.13 & Node.js 20 & Rust
+      - name: Set up Python 3.13
         uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-      - uses: dtolnay/rust-toolchain@stable
 
-      - name: Provision verified ULVO v1.4.0 runtime for full real-ULVO regression
+      - name: Download authoritative built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: utavo-built-artifacts
+          path: dist
+
+      - name: Verify SHA-256 manifest before install
+        shell: pwsh
+        run: |
+          foreach ($line in (Get-Content dist/SHA256SUMS.txt)) {
+            if (-not $line.Trim()) { continue }
+            $parts = $line -split "\s+", 2
+            $expected = $parts[0].ToLower()
+            $file = Join-Path "dist" $parts[1].Trim()
+            if (-not (Test-Path $file)) { throw "Missing artifact from manifest: $file" }
+            $actual = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+            if ($actual -ne $expected) { throw "SHA-256 mismatch for $($parts[1]): expected $expected, got $actual" }
+          }
+
+      - name: Provision verified ULVO runtime for full real-ULVO regression
         shell: pwsh
         run: |
           $ulvoZip = Join-Path $env:RUNNER_TEMP "ULVO-v1.4.0-windows-x64-portable.zip"
@@ -144,35 +228,17 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value "ULVO_VAULT_ROOT=$vaultDir"
           & $ulvoExe --version
 
-      - name: Validate version & run complete regression suite
+      - name: Install exact verified wheel non-editably & run complete regression + native/ULVO matrix
         shell: pwsh
         run: |
-          python -m pip install --upgrade pip build pytest uv
-          python -m pip install -e .
-          pytest -v --junitxml=dist/utavo-junit.xml
-
-      - name: Build wheel and sdist (single authoritative build)
-        run: python -m build --outdir dist
-
-      - name: Build UTAVO Desktop frontend & Tauri binary (x64)
-        shell: pwsh
-        run: |
-          Push-Location apps/utavo-desktop
-          if (Test-Path package-lock.json) { npm ci } else { npm install --no-audit --no-fund }
-          npm run build
-          Pop-Location
-          Push-Location apps/utavo-desktop/src-tauri
-          cargo build --release
-          Pop-Location
-
-      - name: Verify non-editable wheel install, 5-fixture verdict matrix & generate SHA256SUMS
-        shell: pwsh
-        run: |
-          python -m venv verify_env
           $whl = (Get-ChildItem dist -Filter "*.whl" | Select-Object -First 1).FullName
-          verify_env/Scripts/python.exe -m pip install $whl
-          verify_env/Scripts/utavo.exe --version
-          verify_env/Scripts/utavo.exe doctor --json | Out-Null
+          python -m venv verify_env
+          & "verify_env\Scripts\python.exe" -m pip install --upgrade --quiet pip pytest uv
+          & "verify_env\Scripts\python.exe" -m pip install --quiet $whl
+          & "verify_env\Scripts\utavo.exe" --version
+          & "verify_env\Scripts\utavo.exe" doctor --json | Out-Null
+          & "verify_env\Scripts\pytest.exe" -v --junitxml=dist/utavo-junit.xml
+
           $mroot = Join-Path $env:RUNNER_TEMP "utavo_ci_ulvo_matrix"
           $proj = Join-Path $mroot "target_proj"
           New-Item -ItemType Directory -Force -Path (Join-Path $proj "tests"), (Join-Path $proj ".ulvo") | Out-Null
@@ -210,26 +276,16 @@ jobs:
               }
             }
           }
-          Get-ChildItem dist -File | Where-Object { $_.Extension -in ".whl",".gz",".zip",".exe" } | ForEach-Object {
-            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
-            "$h  $($_.Name)"
-          } | Set-Content dist/SHA256SUMS.txt
 
-      - name: Upload immutable verified distributions
+      - name: Upload ULVO-integrated JUnit report
         uses: actions/upload-artifact@v4
         with:
-          name: utavo-verified-release-assets
-          path: |
-            dist/*.whl
-            dist/*.tar.gz
-            dist/*.zip
-            dist/*.exe
-            dist/SHA256SUMS.txt
-            dist/utavo-junit.xml
+          name: utavo-ulvo-verify-junit
+          path: dist/utavo-junit.xml
           if-no-files-found: error
 
   publish-github-release:
-    needs: [standalone-verify, build-and-verify]
+    needs: [build-artifacts, standalone-verify, ulvo-verify]
     if: startsWith(github.ref, 'refs/tags/v') && vars.ENABLE_GITHUB_RELEASE == 'true'
     runs-on: windows-latest
     environment: ${{ contains(github.ref_name, '-') && 'prerelease' || 'production' }}
@@ -238,8 +294,18 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: utavo-verified-release-assets
+          name: utavo-built-artifacts
           path: dist
+
+      - name: Re-verify SHA-256 manifest before GitHub Release publish
+        shell: pwsh
+        run: |
+          foreach ($line in (Get-Content dist/SHA256SUMS.txt)) {
+            if (-not $line.Trim()) { continue }
+            $parts = $line -split "\s+", 2
+            $actual = (Get-FileHash (Join-Path "dist" $parts[1].Trim()) -Algorithm SHA256).Hash.ToLower()
+            if ($actual -ne $parts[0].ToLower()) { throw "SHA-256 mismatch before publish" }
+          }
 
       - name: Publish immutable verified GitHub Release
         uses: softprops/action-gh-release@v2
@@ -248,24 +314,28 @@ jobs:
           files: |
             dist/*.whl
             dist/*.tar.gz
-            dist/*.zip
-            dist/*.exe
+            dist/utavo-desktop.exe
             dist/SHA256SUMS.txt
 
   publish-pypi:
-    needs: build-and-verify
+    needs: [build-artifacts, standalone-verify, ulvo-verify]
     if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') && vars.ENABLE_PYPI_PUBLISH == 'true'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
       id-token: write
     steps:
-      - name: Download exact verified wheel and sdist (never rebuild)
+      - name: Download exact verified wheel, sdist & SHA256SUMS (never rebuild)
         uses: actions/download-artifact@v4
         with:
-          name: utavo-verified-release-assets
+          name: utavo-built-artifacts
           path: dist
-          pattern: "*.{whl,tar.gz}"
+
+      - name: Re-verify wheel & sdist SHA-256 before PyPI publish
+        run: |
+          cd dist
+          grep -E '\.(whl|tar\.gz)$' SHA256SUMS.txt | sha256sum -c -
+          rm -f utavo-desktop.exe SHA256SUMS.txt
 
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:

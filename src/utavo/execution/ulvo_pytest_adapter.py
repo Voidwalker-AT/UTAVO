@@ -161,6 +161,71 @@ def parse_junit_xml_with_status(xml_path: Path) -> Tuple[List[TestItemResult], s
     return items, ("ok" if items else "empty")
 
 
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_XPASS_VERBOSE_RE = re.compile(r"^(\S+::\S+)\s+XPASS(?:\s+\(([^)]*)\))?\s+\[\s*\d+%\]\s*$")
+_XPASS_SUMMARY_RE = re.compile(r"^XPASS\s+(\S+::\S+)(?:\s+(.*))?$")
+
+
+def _normalize_pytest_node_key(nodeid: str) -> str:
+    """Normalize both `tests/test_x.py::test_fn` and `tests.test_x::test_fn` to a common key."""
+    parts = nodeid.strip().split("::")
+    head = parts[0].replace("\\", "/").strip()
+    if head.endswith(".py"):
+        head = head[:-3]
+    head = head.replace("/", ".")
+    return "::".join([head, *parts[1:]])
+
+
+def reconcile_xpass_from_stdout(
+    items: List[TestItemResult], runner_stdout: str
+) -> List[TestItemResult]:
+    """Reclassify bare-PASSED JUnit items that pytest genuinely reported as non-strict XPASS on stdout.
+
+    Pytest's JUnit XML writes non-strict XPASS tests as bare `<testcase />` elements
+    indistinguishable from normal passes. Only items explicitly marked `XPASS` in real
+    pytest `-v`/`-rX` stdout are reclassified to `TestItemStatus.XPASS`; nothing is fabricated.
+    """
+    if not items or not runner_stdout:
+        return items
+    clean = _ANSI_ESCAPE_RE.sub("", runner_stdout)
+    observed: Dict[str, Optional[str]] = {}
+    for raw_line in clean.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        m = _XPASS_SUMMARY_RE.match(line)
+        if m:
+            key = _normalize_pytest_node_key(m.group(1))
+            reason = (m.group(2) or "").strip() or None
+            observed[key] = reason
+            continue
+        m2 = _XPASS_VERBOSE_RE.match(line)
+        if m2:
+            key = _normalize_pytest_node_key(m2.group(1))
+            reason = (m2.group(2) or "").strip() or None
+            observed.setdefault(key, reason)
+
+    if not observed:
+        return items
+
+    updated: List[TestItemResult] = []
+    for item in items:
+        if item.status == TestItemStatus.PASSED:
+            key = _normalize_pytest_node_key(item.nodeid)
+            if key in observed:
+                updated.append(
+                    item.model_copy(
+                        update={
+                            "status": TestItemStatus.XPASS,
+                            "message": observed[key] or item.message or "unexpected pass (non-strict xfail)",
+                        }
+                    )
+                )
+                continue
+        updated.append(item)
+    return updated
+
+
 def evaluate_pytest_outcome(
     *,
     effective_exit: int,
@@ -266,7 +331,7 @@ def evaluate_pytest_outcome(
             "No test cases were recorded in JUnit XML (raw exit code 0).",
         )
 
-    if passed == 0:
+    if passed == 0 and xpassed == 0:
         parts = []
         if skipped > 0:
             parts.append(f"{skipped} skipped")
@@ -280,12 +345,14 @@ def evaluate_pytest_outcome(
         )
 
     note: Optional[str] = None
-    if skipped > 0 or xfailed > 0:
+    if skipped > 0 or xfailed > 0 or xpassed > 0:
         caveats = []
         if skipped > 0:
             caveats.append(f"{skipped} skipped")
         if xfailed > 0:
             caveats.append(f"{xfailed} xfailed")
+        if xpassed > 0:
+            caveats.append(f"{xpassed} xpassed")
         note = f"Passed with caveats: {passed} passed, {', '.join(caveats)} (raw exit code 0)."
     return (RunStatus.PASSED, counts, note)
 
@@ -427,6 +494,7 @@ class UlvoPytestAdapter:
             suite.target_path,
             f"--junitxml={junit_xml_path}",
             "-v",
+            "-rX",
             "--tb=short",
         ]
 
@@ -479,6 +547,7 @@ class UlvoPytestAdapter:
             effective_exit = bres.exit_code if bres.exit_code is not None else -1
 
         items, junit_state = parse_junit_xml_with_status(junit_xml_path)
+        items = reconcile_xpass_from_stdout(items, runner_stdout)
         if env_exit is not None and env_exit != bres.exit_code:
             ulvo_meta["exit_code_mismatch"] = {
                 "process_exit_code": bres.exit_code,
@@ -567,6 +636,7 @@ class UlvoPytestAdapter:
             suite.target_path,
             f"--junitxml={junit_xml_path}",
             "-v",
+            "-rX",
             "--tb=short",
         ]
         res = provider.execute(
@@ -593,6 +663,7 @@ class UlvoPytestAdapter:
 
         effective_exit = -1 if res.timed_out else (res.exit_code if res.exit_code is not None else -1)
         items, junit_state = parse_junit_xml_with_status(junit_xml_path)
+        items = reconcile_xpass_from_stdout(items, res.stdout)
         status, counts, notes = evaluate_pytest_outcome(
             effective_exit=effective_exit,
             items=items,

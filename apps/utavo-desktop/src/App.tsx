@@ -18,8 +18,15 @@ interface BackendHealth {
   healthy: boolean;
   resolution_source: string;
   executable: string | null;
+  executable_sha256?: string | null;
+  invocation_chain?: string[];
   prefix_args: string[];
   version: string | null;
+  parsed_version?: string | null;
+  version_compatible?: boolean;
+  required_version_range?: string;
+  pinned?: boolean;
+  rejected_candidates?: string[];
   native_available?: boolean;
   active_provider?: string;
   ulvo_available?: boolean;
@@ -298,7 +305,7 @@ export default function App() {
             {theme === "dark" ? "Light" : "Dark"}
           </button>
         </div>
-        <span className="eng-badge eng-badge-info" style={{ marginBottom: 10 }}>v1.1.4</span>
+        <span className="eng-badge eng-badge-info" style={{ marginBottom: 10 }}>v1.1.5</span>
         {(
           [
             ["overview", "Overview & Health"],
@@ -786,9 +793,9 @@ export default function App() {
           <section className="eng-panel">
             <h2>Settings, Execution Providers & Safety Authority</h2>
             <p>
-              UTAVO Workbench v1.1.0 runs standalone using the built-in native execution provider and optionally
+              UTAVO Workbench v1.1.5 runs standalone using the built-in native execution provider and optionally
               accelerates runs with ULVO when installed. All discovery, qualification, and evidence storage delegate to
-              the authoritative UTAVO CLI/MCP backend under bounded timeout and process-tree cleanup.
+              the authoritative UTAVO CLI/MCP backend under bounded timeout, semver compatibility gating, and process-tree cleanup.
             </p>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
               <label>
@@ -828,11 +835,37 @@ export default function App() {
               </button>
             </div>
             {backendHealth && (
-              <p style={{ fontSize: 12, opacity: 0.85 }}>
-                Active Provider: <strong>{backendHealth.active_provider || "native"}</strong> | Native:{" "}
-                <strong>{backendHealth.native_available !== false ? "Ready" : "Unavailable"}</strong> | Optional ULVO:{" "}
-                <strong>{backendHealth.ulvo_available ? "Available" : "Not Installed (Optional)"}</strong>
-              </p>
+              <div style={{ fontSize: 12, opacity: 0.9, marginBottom: 10, padding: "8px 10px", border: "1px solid rgba(128,128,128,0.3)", borderRadius: 6 }}>
+                <div>
+                  Active Provider: <strong>{backendHealth.active_provider || "native"}</strong> | Native:{" "}
+                  <strong>{backendHealth.native_available !== false ? "Ready" : "Unavailable"}</strong> | Optional ULVO:{" "}
+                  <strong>{backendHealth.ulvo_available ? "Available" : "Not Installed (Optional)"}</strong>
+                </div>
+                <div style={{ marginTop: 4 }}>
+                  Backend Identity: <strong>{backendHealth.version || "Unavailable"}</strong>{" "}
+                  ({backendHealth.version_compatible ? "Compatible" : "Incompatible"} {backendHealth.required_version_range || ">=1.1.3, <2.0.0"}){" "}
+                  | Pinned: <strong>{backendHealth.pinned ? "Yes" : "No"}</strong> | Source: <code>{backendHealth.resolution_source}</code>
+                </div>
+                {backendHealth.executable && (
+                  <div style={{ marginTop: 4 }}>
+                    Executable: <code>{backendHealth.executable}</code>
+                    {backendHealth.executable_sha256 && (
+                      <> | SHA-256: <code title={backendHealth.executable_sha256}>{backendHealth.executable_sha256.slice(0, 16)}...</code></>
+                    )}
+                  </div>
+                )}
+                {backendHealth.invocation_chain && backendHealth.invocation_chain.length > 0 && (
+                  <div style={{ marginTop: 4 }}>
+                    Invocation Chain: <code>{backendHealth.invocation_chain.join(" ")}</code>
+                  </div>
+                )}
+                {backendHealth.rejected_candidates && backendHealth.rejected_candidates.length > 0 && (
+                  <div style={{ marginTop: 4, color: "#f59e0b" }}>
+                    Rejected Incompatible/Failed Candidates ({backendHealth.rejected_candidates.length}):{" "}
+                    {backendHealth.rejected_candidates.join("; ")}
+                  </div>
+                )}
+              </div>
             )}
             {renderResult(providerRes, "Inspect execution provider status, set default mode, or discover installed local runtimes.")}
           </section>

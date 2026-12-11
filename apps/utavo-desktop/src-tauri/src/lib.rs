@@ -1,4 +1,6 @@
 use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -6,6 +8,9 @@ use std::time::Instant;
 use tauri::State;
 
 const MAX_OUTPUT_BYTES: usize = 65_536;
+const MIN_BACKEND_SEMVER: (u64, u64, u64) = (1, 1, 3);
+const MAX_BACKEND_MAJOR_EXCLUSIVE: u64 = 2;
+const REQUIRED_VERSION_RANGE: &str = ">=1.1.3, <2.0.0";
 
 #[cfg(target_os = "windows")]
 fn configure_no_console(cmd: &mut Command) {
@@ -17,9 +22,83 @@ fn configure_no_console(cmd: &mut Command) {
 #[cfg(not(target_os = "windows"))]
 fn configure_no_console(_cmd: &mut Command) {}
 
+/// Pure-Rust FIPS 180-4 SHA-256 (zero external crate dependencies) for deterministic executable identity.
+fn sha256_bytes(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = data.to_vec();
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in padded.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    let mut out = String::with_capacity(64);
+    for word in h {
+        out.push_str(&format!("{word:08x}"));
+    }
+    out
+}
+
+fn sha256_file_hex(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).ok()?;
+    Some(sha256_bytes(&buf))
+}
+
 #[derive(Default)]
 struct UtavoShellState {
     active_pid: Arc<Mutex<Option<u32>>>,
+    pinned_backend: Arc<Mutex<Option<ResolvedBackend>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,8 +118,15 @@ struct BackendHealth {
     healthy: bool,
     resolution_source: String,
     executable: Option<String>,
+    executable_sha256: Option<String>,
+    invocation_chain: Vec<String>,
     prefix_args: Vec<String>,
     version: Option<String>,
+    parsed_version: Option<String>,
+    version_compatible: bool,
+    required_version_range: String,
+    pinned: bool,
+    rejected_candidates: Vec<String>,
     capabilities_count: usize,
     capabilities_verified: bool,
     database_available: bool,
@@ -57,8 +143,44 @@ struct BackendHealth {
 struct ResolvedBackend {
     source: String,
     exe: PathBuf,
+    executable_sha256: String,
     prefix_args: Vec<String>,
     version: String,
+    parsed_version: String,
+    rejected_candidates: Vec<String>,
+}
+
+impl ResolvedBackend {
+    fn invocation_chain(&self) -> Vec<String> {
+        let mut chain = Vec::with_capacity(1 + self.prefix_args.len());
+        chain.push(self.exe.to_string_lossy().to_string());
+        chain.extend(self.prefix_args.iter().cloned());
+        chain
+    }
+
+    fn verify_pinned_identity(&self) -> Result<(), String> {
+        if !self.exe.is_file() {
+            return Err(format!(
+                "Pinned UTAVO backend executable no longer exists: {}",
+                self.exe.display()
+            ));
+        }
+        let current_hash = sha256_file_hex(&self.exe).ok_or_else(|| {
+            format!(
+                "Failed to read pinned UTAVO backend executable for identity verification: {}",
+                self.exe.display()
+            )
+        })?;
+        if current_hash != self.executable_sha256 {
+            return Err(format!(
+                "Pinned UTAVO backend binary identity changed on disk ({}): expected SHA-256 {}, got {}. Re-run backend health check before executing.",
+                self.exe.display(),
+                self.executable_sha256,
+                current_hash
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn parse_utavo_version_output(stdout: &str, stderr: &str, exit_code: i32) -> Option<String> {
@@ -75,22 +197,92 @@ fn parse_utavo_version_output(stdout: &str, stderr: &str, exit_code: i32) -> Opt
     None
 }
 
-fn probe_backend_candidate(source: &str, exe: &Path, prefix_args: &[String]) -> Option<ResolvedBackend> {
-    let mut cmd = Command::new(exe);
+fn parse_semver_triple(version_str: &str) -> Option<(u64, u64, u64)> {
+    let stripped = version_str
+        .trim()
+        .strip_prefix("UTAVO version ")
+        .or_else(|| version_str.trim().strip_prefix("utavo version "))
+        .unwrap_or(version_str.trim());
+    let core = stripped
+        .split(|c: char| c == '-' || c == '+' || c.is_whitespace())
+        .next()?
+        .trim_start_matches('v');
+    let mut parts = core.split('.');
+    let major: u64 = parts.next()?.parse().ok()?;
+    let minor: u64 = parts.next()?.parse().ok()?;
+    let patch: u64 = parts.next()?.parse().ok()?;
+    Some((major, minor, patch))
+}
+
+fn check_backend_version_compatibility(version_str: &str) -> Result<(u64, u64, u64), String> {
+    let Some(v) = parse_semver_triple(version_str) else {
+        return Err(format!(
+            "unparseable UTAVO version '{version_str}' (requires {REQUIRED_VERSION_RANGE})"
+        ));
+    };
+    if v.0 >= MAX_BACKEND_MAJOR_EXCLUSIVE || v < MIN_BACKEND_SEMVER {
+        return Err(format!(
+            "incompatible UTAVO backend version {}.{}.{} (requires {REQUIRED_VERSION_RANGE})",
+            v.0, v.1, v.2
+        ));
+    }
+    Ok(v)
+}
+
+enum CandidateProbeOutcome {
+    Compatible(ResolvedBackend),
+    Incompatible(String),
+    Failed(String),
+}
+
+fn probe_backend_candidate(source: &str, exe: &Path, prefix_args: &[String]) -> CandidateProbeOutcome {
+    let canonical_exe = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
+    let mut cmd = Command::new(&canonical_exe);
     configure_no_console(&mut cmd);
     cmd.args(prefix_args);
     cmd.arg("--version");
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let out = cmd.output().ok()?;
+    let out = match cmd.output() {
+        Ok(o) => o,
+        Err(e) => {
+            return CandidateProbeOutcome::Failed(format!(
+                "{source} {} (spawn failed: {e})",
+                canonical_exe.display()
+            ));
+        }
+    };
     let code = out.status.code().unwrap_or(-1);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    let version = parse_utavo_version_output(&stdout, &stderr, code)?;
-    Some(ResolvedBackend {
+    let Some(version) = parse_utavo_version_output(&stdout, &stderr, code) else {
+        return CandidateProbeOutcome::Failed(format!(
+            "{source} {} (failed --version, rc={code})",
+            canonical_exe.display()
+        ));
+    };
+    let parsed = match check_backend_version_compatibility(&version) {
+        Ok((maj, min, pat)) => format!("{maj}.{min}.{pat}"),
+        Err(reason) => {
+            return CandidateProbeOutcome::Incompatible(format!(
+                "{source} {}: {reason}",
+                canonical_exe.display()
+            ));
+        }
+    };
+    let Some(hash) = sha256_file_hex(&canonical_exe) else {
+        return CandidateProbeOutcome::Failed(format!(
+            "{source} {} (failed to compute SHA-256 identity)",
+            canonical_exe.display()
+        ));
+    };
+    CandidateProbeOutcome::Compatible(ResolvedBackend {
         source: source.to_string(),
-        exe: exe.to_path_buf(),
+        exe: canonical_exe,
+        executable_sha256: hash,
         prefix_args: prefix_args.to_vec(),
         version,
+        parsed_version: parsed,
+        rejected_candidates: Vec::new(),
     })
 }
 
@@ -126,31 +318,92 @@ fn find_utavo_project_dir() -> Option<PathBuf> {
     None
 }
 
+fn resolve_from_candidates(
+    candidates: Vec<(String, PathBuf, Vec<String>)>,
+) -> Result<ResolvedBackend, BackendHealth> {
+    let mut rejected = Vec::new();
+    let mut saw_incompatible = false;
+
+    for (source, exe, prefix) in candidates {
+        if !exe.is_file() {
+            continue;
+        }
+        match probe_backend_candidate(&source, &exe, &prefix) {
+            CandidateProbeOutcome::Compatible(mut backend) => {
+                backend.rejected_candidates = rejected;
+                return Ok(backend);
+            }
+            CandidateProbeOutcome::Incompatible(reason) => {
+                saw_incompatible = true;
+                rejected.push(reason);
+            }
+            CandidateProbeOutcome::Failed(reason) => {
+                rejected.push(reason);
+            }
+        }
+    }
+
+    let guidance = if saw_incompatible {
+        format!(
+            "An older or incompatible UTAVO backend was detected on this machine (requires {REQUIRED_VERSION_RANGE}). Upgrade UTAVO (`pip install --upgrade \"utavo{REQUIRED_VERSION_RANGE}\"`), remove stale older `utavo` binaries from PATH, or set UTAVO_BIN to a compatible UTAVO >=1.1.3 executable."
+        )
+    } else {
+        format!(
+            "Install a compatible UTAVO CLI ({REQUIRED_VERSION_RANGE}) on PATH (`utavo`), set UTAVO_BIN to a verified utavo executable, or configure UTAVO_PYTHON."
+        )
+    };
+
+    Err(BackendHealth {
+        healthy: false,
+        resolution_source: "none".to_string(),
+        executable: None,
+        executable_sha256: None,
+        invocation_chain: vec![],
+        prefix_args: vec![],
+        version: None,
+        parsed_version: None,
+        version_compatible: false,
+        required_version_range: REQUIRED_VERSION_RANGE.to_string(),
+        pinned: false,
+        rejected_candidates: rejected.clone(),
+        capabilities_count: 0,
+        capabilities_verified: false,
+        database_available: false,
+        catalog_available: false,
+        native_available: false,
+        active_provider: "unavailable".to_string(),
+        ulvo_available: false,
+        ulvo_executable: None,
+        error: Some(format!(
+            "No compatible UTAVO backend ({REQUIRED_VERSION_RANGE}) found. Rejected candidates: {}",
+            if rejected.is_empty() { "none".to_string() } else { rejected.join("; ") }
+        )),
+        recovery_guidance: Some(guidance),
+    })
+}
+
 fn resolve_validated_utavo_invocation() -> Result<ResolvedBackend, BackendHealth> {
-    let mut tried = Vec::new();
     let utavo_exe_name = if cfg!(target_os = "windows") { "utavo.exe" } else { "utavo" };
     let ulvo_exe_name = if cfg!(target_os = "windows") { "ulvo.exe" } else { "ulvo" };
+    let mut candidates: Vec<(String, PathBuf, Vec<String>)> = Vec::new();
 
     // 1. Explicit UTAVO_BIN env override
     if let Ok(bin) = std::env::var("UTAVO_BIN") {
         let p = PathBuf::from(&bin);
         if p.is_file() {
-            if let Some(ok) = probe_backend_candidate("env:UTAVO_BIN", &p, &[]) {
-                return Ok(ok);
-            }
-            tried.push(format!("UTAVO_BIN={} (failed --version)", p.display()));
+            candidates.push(("env:UTAVO_BIN".to_string(), p, vec![]));
         }
     }
 
     // 2. Explicit UTAVO_PYTHON env override
     if let Ok(py) = std::env::var("UTAVO_PYTHON") {
         let p = PathBuf::from(&py);
-        let prefix = vec!["-m".to_string(), "utavo.cli.main".to_string()];
         if p.is_file() {
-            if let Some(ok) = probe_backend_candidate("env:UTAVO_PYTHON", &p, &prefix) {
-                return Ok(ok);
-            }
-            tried.push(format!("UTAVO_PYTHON={} (failed -m utavo.cli.main --version)", p.display()));
+            candidates.push((
+                "env:UTAVO_PYTHON".to_string(),
+                p,
+                vec!["-m".to_string(), "utavo.cli.main".to_string()],
+            ));
         }
     }
 
@@ -159,23 +412,17 @@ fn resolve_validated_utavo_invocation() -> Result<ResolvedBackend, BackendHealth
         if let Some(dir) = cur_exe.parent() {
             let sibling = dir.join(utavo_exe_name);
             if sibling.is_file() {
-                if let Some(ok) = probe_backend_candidate("sibling:utavo", &sibling, &[]) {
-                    return Ok(ok);
-                }
-                tried.push(format!("sibling {} (failed --version)", sibling.display()));
+                candidates.push(("sibling:utavo".to_string(), sibling, vec![]));
             }
         }
     }
 
-    // 4. Installed `utavo` executable on PATH
+    // 4. Installed `utavo` executables on PATH
     for cand in find_on_path(utavo_exe_name) {
-        if let Some(ok) = probe_backend_candidate("path:utavo", &cand, &[]) {
-            return Ok(ok);
-        }
-        tried.push(format!("PATH {} (failed --version)", cand.display()));
+        candidates.push(("path:utavo".to_string(), cand, vec![]));
     }
 
-    // 5. ULVO-managed canonical runtime (`ulvo run <project_dir> -- python -m utavo.cli.main`)
+    // 5. Optional ULVO-managed canonical runtime (`ulvo run <project_dir> -- python -m utavo.cli.main`)
     if let Some(proj_dir) = find_utavo_project_dir() {
         let mut ulvo_candidates = Vec::new();
         if let Ok(u) = std::env::var("UTAVO_ULVO_BIN") {
@@ -194,45 +441,18 @@ fn resolve_validated_utavo_invocation() -> Result<ResolvedBackend, BackendHealth
                 "-m".to_string(),
                 "utavo.cli.main".to_string(),
             ];
-            if let Some(ok) = probe_backend_candidate("ulvo:managed_runtime", &ulvo_exe, &prefix) {
-                return Ok(ok);
-            }
-            tried.push(format!("ULVO {} run {} (failed --version)", ulvo_exe.display(), proj_dir.display()));
+            candidates.push(("ulvo:managed_runtime".to_string(), ulvo_exe, prefix));
         }
     }
 
-    // 6. Verified `python -m utavo.cli.main` on PATH (ONLY if `utavo` is actually importable)
+    // 6. Verified `python -m utavo.cli.main` on PATH
     let py_cmd = if cfg!(target_os = "windows") { "python.exe" } else { "python3" };
     let py_prefix = vec!["-m".to_string(), "utavo.cli.main".to_string()];
     for py in find_on_path(py_cmd) {
-        if let Some(ok) = probe_backend_candidate("path:python", &py, &py_prefix) {
-            return Ok(ok);
-        }
-        tried.push(format!("PATH {} (utavo module unavailable)", py.display()));
+        candidates.push(("path:python".to_string(), py, py_prefix.clone()));
     }
 
-    Err(BackendHealth {
-        healthy: false,
-        resolution_source: "none".to_string(),
-        executable: None,
-        prefix_args: vec![],
-        version: None,
-        capabilities_count: 0,
-        capabilities_verified: false,
-        database_available: false,
-        catalog_available: false,
-        native_available: false,
-        active_provider: "unavailable".to_string(),
-        ulvo_available: false,
-        ulvo_executable: None,
-        error: Some(format!(
-            "No validated UTAVO backend found. Probed candidates: {}",
-            if tried.is_empty() { "none".to_string() } else { tried.join("; ") }
-        )),
-        recovery_guidance: Some(
-            "Install the UTAVO CLI on PATH (`utavo`), set UTAVO_BIN to a verified utavo executable, or ensure `ulvo` is on PATH with UTAVO_PROJECT_DIR configured.".to_string()
-        ),
-    })
+    resolve_from_candidates(candidates)
 }
 
 fn bound_utf8(bytes: &[u8]) -> (String, bool) {
@@ -243,7 +463,7 @@ fn bound_utf8(bytes: &[u8]) -> (String, bool) {
     }
 }
 
-fn probe_deep_backend_health(b: ResolvedBackend) -> BackendHealth {
+fn probe_deep_backend_health(b: &ResolvedBackend, pinned: bool) -> BackendHealth {
     let mut cmd = Command::new(&b.exe);
     configure_no_console(&mut cmd);
     cmd.args(&b.prefix_args)
@@ -264,7 +484,16 @@ fn probe_deep_backend_health(b: ResolvedBackend) -> BackendHealth {
                     let has_core = arr.iter().any(|v| v.as_str() == Some("discover_capabilities"))
                         && arr.iter().any(|v| v.as_str() == Some("run_security_assessment"))
                         && arr.iter().any(|v| v.as_str() == Some("resolve_verification_plan"));
-                    (ok_flag && has_core, arr.len(), ok_flag, if has_core { None } else { Some("Backend missing required capabilities".to_string()) })
+                    (
+                        ok_flag && has_core,
+                        arr.len(),
+                        ok_flag,
+                        if has_core {
+                            None
+                        } else {
+                            Some("Backend missing required capabilities".to_string())
+                        },
+                    )
                 } else {
                     (false, 0, false, Some("Backend capabilities response missing operations list".to_string()))
                 }
@@ -285,7 +514,6 @@ fn probe_deep_backend_health(b: ResolvedBackend) -> BackendHealth {
         Err(e) => (false, 0, false, Some(format!("Failed to invoke backend capabilities: {e}"))),
     };
 
-    // Check catalog availability via `qualify catalog`
     let mut cat_cmd = Command::new(&b.exe);
     configure_no_console(&mut cat_cmd);
     let catalog_ok = cat_cmd
@@ -297,7 +525,6 @@ fn probe_deep_backend_health(b: ResolvedBackend) -> BackendHealth {
         .map(|o| o.status.success())
         .unwrap_or(false);
 
-    // Check ULVO availability
     let ulvo_exe_name = if cfg!(target_os = "windows") { "ulvo.exe" } else { "ulvo" };
     let ulvo_exe = std::env::var("UTAVO_CANDIDATE_ULVO")
         .ok()
@@ -310,10 +537,17 @@ fn probe_deep_backend_health(b: ResolvedBackend) -> BackendHealth {
     let active_provider = if ulvo_ok { "auto (ulvo)" } else { "native" }.to_string();
     BackendHealth {
         healthy,
-        resolution_source: b.source,
+        resolution_source: b.source.clone(),
         executable: Some(b.exe.to_string_lossy().to_string()),
-        prefix_args: b.prefix_args,
-        version: Some(b.version),
+        executable_sha256: Some(b.executable_sha256.clone()),
+        invocation_chain: b.invocation_chain(),
+        prefix_args: b.prefix_args.clone(),
+        version: Some(b.version.clone()),
+        parsed_version: Some(b.parsed_version.clone()),
+        version_compatible: true,
+        required_version_range: REQUIRED_VERSION_RANGE.to_string(),
+        pinned: healthy && pinned,
+        rejected_candidates: b.rejected_candidates.clone(),
         capabilities_count: caps_count,
         capabilities_verified: caps_ok,
         database_available: db_ok,
@@ -326,19 +560,61 @@ fn probe_deep_backend_health(b: ResolvedBackend) -> BackendHealth {
         recovery_guidance: if healthy {
             None
         } else {
-            Some("Verify the UTAVO package installation (`utavo agent capabilities`) or set UTAVO_BIN to a working UTAVO executable.".to_string())
+            Some(format!(
+                "Verify the UTAVO package installation (`utavo agent capabilities`) or set UTAVO_BIN to a compatible UTAVO ({REQUIRED_VERSION_RANGE}) executable."
+            ))
         },
     }
 }
 
 #[tauri::command]
-async fn check_utavo_backend_health() -> Result<BackendHealth, String> {
+async fn check_utavo_backend_health(
+    state: State<'_, UtavoShellState>,
+) -> Result<BackendHealth, String> {
+    let pinned_slot = state.pinned_backend.clone();
     tauri::async_runtime::spawn_blocking(move || match resolve_validated_utavo_invocation() {
-        Ok(b) => probe_deep_backend_health(b),
-        Err(h) => h,
+        Ok(b) => {
+            let health = probe_deep_backend_health(&b, true);
+            if let Ok(mut guard) = pinned_slot.lock() {
+                if health.healthy && health.version_compatible {
+                    *guard = Some(b);
+                } else {
+                    *guard = None;
+                }
+            }
+            health
+        }
+        Err(h) => {
+            if let Ok(mut guard) = pinned_slot.lock() {
+                *guard = None;
+            }
+            h
+        }
     })
     .await
     .map_err(|e| format!("Join error: {e}"))
+}
+
+fn acquire_pinned_or_resolve_backend(
+    pinned_slot: &Arc<Mutex<Option<ResolvedBackend>>>,
+) -> Result<ResolvedBackend, String> {
+    if let Ok(guard) = pinned_slot.lock() {
+        if let Some(ref pinned) = *guard {
+            pinned.verify_pinned_identity()?;
+            return Ok(pinned.clone());
+        }
+    }
+    let resolved = resolve_validated_utavo_invocation().map_err(|h| {
+        format!(
+            "{} {}",
+            h.error.unwrap_or_else(|| "Compatible UTAVO backend unavailable.".to_string()),
+            h.recovery_guidance.unwrap_or_default()
+        )
+    })?;
+    if let Ok(mut guard) = pinned_slot.lock() {
+        *guard = Some(resolved.clone());
+    }
+    Ok(resolved)
 }
 
 #[tauri::command]
@@ -350,15 +626,10 @@ async fn run_utavo_cli(
         return Err("UTAVO CLI args cannot be empty.".to_string());
     }
     let pid_slot = state.active_pid.clone();
+    let pinned_slot = state.pinned_backend.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let start = Instant::now();
-        let backend = resolve_validated_utavo_invocation().map_err(|h| {
-            format!(
-                "{} {}",
-                h.error.unwrap_or_else(|| "UTAVO backend unavailable.".to_string()),
-                h.recovery_guidance.unwrap_or_default()
-            )
-        })?;
+        let backend = acquire_pinned_or_resolve_backend(&pinned_slot)?;
         let mut full_args = backend.prefix_args;
         full_args.extend(args);
         let mut cmd = Command::new(&backend.exe);
@@ -453,25 +724,159 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
-    #[test]
-    fn bound_utf8_enforces_limit() {
-        let data = vec![b'x'; MAX_OUTPUT_BYTES + 10];
-        let (s, trunc) = bound_utf8(&data);
-        assert!(trunc);
-        assert_eq!(s.len(), MAX_OUTPUT_BYTES);
+    fn mk_fake_cli(dir: &Path, name: &str, version_line: &str) -> PathBuf {
+        fs::create_dir_all(dir).unwrap();
+        #[cfg(target_os = "windows")]
+        {
+            let p = dir.join(format!("{name}.cmd"));
+            fs::write(&p, format!("@echo off\r\necho {version_line}\r\n")).unwrap();
+            p
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let p = dir.join(name);
+            fs::write(&p, format!("#!/bin/sh\necho \"{version_line}\"\n")).unwrap();
+            let mut perms = fs::metadata(&p).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&p, perms).unwrap();
+            p
+        }
     }
 
     #[test]
-    fn parse_utavo_version_output_accepts_valid_and_rejects_broken() {
+    fn test_a_semver_compatibility_matrix() {
+        assert_eq!(check_backend_version_compatibility("UTAVO version 1.1.3").unwrap(), (1, 1, 3));
+        assert_eq!(check_backend_version_compatibility("UTAVO version 1.1.4").unwrap(), (1, 1, 4));
+        assert_eq!(check_backend_version_compatibility("UTAVO version 1.1.5").unwrap(), (1, 1, 5));
+        assert_eq!(check_backend_version_compatibility("UTAVO version 1.9.0-rc1").unwrap(), (1, 9, 0));
+        assert!(check_backend_version_compatibility("UTAVO version 1.0.0").is_err());
+        assert!(check_backend_version_compatibility("UTAVO version 1.1.0").is_err());
+        assert!(check_backend_version_compatibility("UTAVO version 1.1.2").is_err());
+        assert!(check_backend_version_compatibility("UTAVO version 2.0.0").is_err());
+        assert!(check_backend_version_compatibility("not a version").is_err());
+    }
+
+    #[test]
+    fn test_b_sha256_matches_nist_vector() {
         assert_eq!(
-            parse_utavo_version_output("UTAVO version 1.0.0\n", "", 0),
-            Some("UTAVO version 1.0.0".to_string())
+            sha256_bytes(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_bytes(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+
+    #[test]
+    fn test_c_compatible_candidate_records_sha256_and_invocation_chain() {
+        let dir = std::env::temp_dir().join(format!("utavo_dt_c_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cli = mk_fake_cli(&dir, "utavo_ok", "UTAVO version 1.1.5");
+        let res = probe_backend_candidate("test:compat", &cli, &[]);
+        match res {
+            CandidateProbeOutcome::Compatible(b) => {
+                assert_eq!(b.parsed_version, "1.1.5");
+                assert_eq!(b.executable_sha256.len(), 64);
+                assert_eq!(b.invocation_chain().len(), 1);
+            }
+            _ => panic!("expected compatible backend"),
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_d_older_incompatible_backend_rejected_with_guidance() {
+        let dir = std::env::temp_dir().join(format!("utavo_dt_d_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let old_cli = mk_fake_cli(&dir, "utavo_old", "UTAVO version 1.0.0");
+        let err = resolve_from_candidates(vec![("path:utavo".into(), old_cli, vec![])]).unwrap_err();
+        assert!(!err.healthy);
+        assert!(!err.version_compatible);
+        assert_eq!(err.rejected_candidates.len(), 1);
+        assert!(err.rejected_candidates[0].contains("1.0.0"));
+        assert!(err.recovery_guidance.unwrap().contains("Upgrade UTAVO"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_e_skips_older_path_candidate_and_selects_compatible() {
+        let dir = std::env::temp_dir().join(format!("utavo_dt_e_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let old_cli = mk_fake_cli(&dir, "utavo_112", "UTAVO version 1.1.2");
+        let new_cli = mk_fake_cli(&dir, "utavo_115", "UTAVO version 1.1.5");
+        let ok = resolve_from_candidates(vec![
+            ("path:utavo".into(), old_cli, vec![]),
+            ("path:utavo".into(), new_cli, vec![]),
+        ])
+        .unwrap();
+        assert_eq!(ok.parsed_version, "1.1.5");
+        assert_eq!(ok.rejected_candidates.len(), 1);
+        assert!(ok.rejected_candidates[0].contains("1.1.2"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_f_explicit_incompatible_override_rejected() {
+        let dir = std::env::temp_dir().join(format!("utavo_dt_f_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let bad_override = mk_fake_cli(&dir, "utavo_200", "UTAVO version 2.0.0");
+        let err = resolve_from_candidates(vec![("env:UTAVO_BIN".into(), bad_override, vec![])]).unwrap_err();
+        assert!(!err.version_compatible);
+        assert!(err.rejected_candidates[0].contains("2.0.0"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_g_pinned_backend_detects_binary_swap_fail_closed() {
+        let dir = std::env::temp_dir().join(format!("utavo_dt_g_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cli = mk_fake_cli(&dir, "utavo_pin", "UTAVO version 1.1.5");
+        let backend = resolve_from_candidates(vec![("sibling:utavo".into(), cli.clone(), vec![])]).unwrap();
+        let slot = Arc::new(Mutex::new(Some(backend.clone())));
+        assert!(acquire_pinned_or_resolve_backend(&slot).is_ok());
+        // Tamper with binary on disk after pinning
+        fs::write(&cli, "@echo off\r\necho UTAVO version 1.0.0\r\n").unwrap();
+        let err = acquire_pinned_or_resolve_backend(&slot).unwrap_err();
+        assert!(err.contains("identity changed on disk"), "unexpected err: {err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_h_parse_utavo_version_output_accepts_valid_and_rejects_broken() {
+        assert_eq!(
+            parse_utavo_version_output("UTAVO version 1.1.5\n", "", 0),
+            Some("UTAVO version 1.1.5".to_string())
         );
         assert_eq!(
             parse_utavo_version_output("", "ModuleNotFoundError: No module named 'utavo'", 1),
             None
         );
         assert_eq!(parse_utavo_version_output("Python 3.13.0", "", 0), None);
+    }
+
+    #[test]
+    fn test_i_backend_health_serializes_identity_fields() {
+        let dir = std::env::temp_dir().join(format!("utavo_dt_i_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let old_cli = mk_fake_cli(&dir, "utavo_old_i", "UTAVO version 1.0.0");
+        let h = resolve_from_candidates(vec![("path:utavo".into(), old_cli, vec![])]).unwrap_err();
+        let val = serde_json::to_value(&h).unwrap();
+        assert_eq!(val["version_compatible"], false);
+        assert_eq!(val["required_version_range"], REQUIRED_VERSION_RANGE);
+        assert_eq!(val["pinned"], false);
+        assert!(val["rejected_candidates"].as_array().unwrap().len() == 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_j_bound_utf8_enforces_limit() {
+        let data = vec![b'x'; MAX_OUTPUT_BYTES + 10];
+        let (s, trunc) = bound_utf8(&data);
+        assert!(trunc);
+        assert_eq!(s.len(), MAX_OUTPUT_BYTES);
     }
 }
