@@ -226,6 +226,16 @@ class TestingService:
             if nodeid not in cand_map:
                 removed_tests.append(nodeid)
 
+        count_deltas = {
+            "total": candidate.total - baseline.total,
+            "passed": candidate.passed - baseline.passed,
+            "failed": candidate.failed - baseline.failed,
+            "errors": candidate.errors - baseline.errors,
+            "skipped": candidate.skipped - baseline.skipped,
+        }
+        if baseline.xfailed or candidate.xfailed:
+            count_deltas["xfailed"] = candidate.xfailed - baseline.xfailed
+
         return RunComparison(
             baseline_run_id=baseline.id,
             candidate_run_id=candidate.id,
@@ -233,14 +243,7 @@ class TestingService:
             comparability_warnings=warnings,
             baseline_status=baseline.status,
             candidate_status=candidate.status,
-            count_deltas={
-                "total": candidate.total - baseline.total,
-                "passed": candidate.passed - baseline.passed,
-                "failed": candidate.failed - baseline.failed,
-                "errors": candidate.errors - baseline.errors,
-                "skipped": candidate.skipped - baseline.skipped,
-                "xfailed": candidate.xfailed - baseline.xfailed,
-            },
+            count_deltas=count_deltas,
             regressions=regressions,
             fixes=fixes,
             unchanged_failures=unchanged_failures,

@@ -82,7 +82,7 @@ See [docs/QUICK_START.md](docs/QUICK_START.md) for a complete walkthrough.
 ## Installation & Distribution Status
 
 - **Supported Platform**: Windows 10/11 x64 (`x86_64`) with Python `3.12+` (64-bit). UTAVO runs **standalone without ULVO** using native local/project environments (`.venv`, Poetry, Conda, or explicit `--python`), with [ULVO v1.4.0+](https://github.com/Voidwalker-AT/ULVO) as an optional preferred execution provider. **Windows x86 (32-bit) is unsupported.**
-- **Windows x64 Installer & Portable ZIP (`v1.1.3`)**: Built with Inno Setup 6 (`UTAVO-v1.1.3-windows-x64-setup.exe`, unsigned per-user installer) and complete portable archive (`UTAVO-v1.1.3-windows-x64-portable.zip` containing `utavo-desktop.exe`, `WebView2Loader.dll`, and `utavo.cmd`), plus Python wheel (`utavo-1.1.3-py3-none-any.whl`), sdist (`utavo-1.1.3.tar.gz`), and `SHA256SUMS.txt`.
+- **Windows x64 Installer & Portable ZIP (`v1.1.4`)**: Built with Inno Setup 6 (`UTAVO-v1.1.4-windows-x64-setup.exe`, unsigned per-user installer) and complete portable archive (`UTAVO-v1.1.4-windows-x64-portable.zip` containing `utavo-desktop.exe`, `WebView2Loader.dll`, and `utavo.cmd`), plus Python wheel (`utavo-1.1.4-py3-none-any.whl`), sdist (`utavo-1.1.4.tar.gz`), and `SHA256SUMS.txt`.
 - **Package Managers (Current Status)**:
   - **GitHub Releases**: Published at `https://github.com/Voidwalker-AT/UTAVO/releases` with verified `SHA256SUMS.txt`.
   - **Scoop**: Published in `Voidwalker-AT/scoop-bucket` (`scoop bucket add voidwalker https://github.com/Voidwalker-AT/scoop-bucket && scoop install utavo`).
@@ -106,7 +106,7 @@ UTAVO preserves raw runner exit codes, counts, and individual skip/xfail reasons
 | `error` | `1` | Collection/import error (`exit 2`), internal error (`exit 3`), usage/config error (`exit 4`), fixture setup/teardown error, missing/malformed JUnit XML, timeout, or cancellation. |
 | `blocked` | `1` | Execution prevented by safety authority, path containment, missing approval, stale plan hash, or policy. |
 
-### Equivalent End-to-End Pytest Benchmarks (`v1.1.3`, 2-test suite, 5 warm trials)
+### Equivalent End-to-End Pytest Benchmarks (`v1.1.4`, 2-test suite, 5 warm trials)
 
 | Execution Mode | Median (ms) | Mean (ms) | Scope |
 | --- | --- | --- | --- |

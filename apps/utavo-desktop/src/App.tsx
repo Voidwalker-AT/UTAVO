@@ -298,7 +298,7 @@ export default function App() {
             {theme === "dark" ? "Light" : "Dark"}
           </button>
         </div>
-        <span className="eng-badge eng-badge-info" style={{ marginBottom: 10 }}>v1.1.3</span>
+        <span className="eng-badge eng-badge-info" style={{ marginBottom: 10 }}>v1.1.4</span>
         {(
           [
             ["overview", "Overview & Health"],
