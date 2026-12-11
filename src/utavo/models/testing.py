@@ -13,6 +13,7 @@ class RunStatus(str, Enum):
 
     PASSED = "passed"
     FAILED = "failed"
+    INCONCLUSIVE = "inconclusive"
     NO_TESTS = "no_tests"
     ERROR = "error"
     BLOCKED = "blocked"
@@ -27,6 +28,8 @@ class TestItemStatus(str, Enum):
     FAILED = "failed"
     ERROR = "error"
     SKIPPED = "skipped"
+    XFAILED = "xfailed"
+    XPASS = "xpass"
 
 
 class TestDefinition(BaseModel):
@@ -100,6 +103,8 @@ class TestRun(BaseModel):
     failed: int = 0
     errors: int = 0
     skipped: int = 0
+    xfailed: int = 0
+    xpassed: int = 0
     runtime_identity: RuntimeIdentity = Field(default_factory=RuntimeIdentity)
     items: List[TestItemResult] = Field(default_factory=list)
     evidence_dir: Optional[str] = None
@@ -111,7 +116,12 @@ class TestRun(BaseModel):
 
     @property
     def is_green(self) -> bool:
-        return self.status == RunStatus.PASSED
+        return (
+            self.status == RunStatus.PASSED
+            and self.passed > 0
+            and self.failed == 0
+            and self.errors == 0
+        )
 
 
 class RunComparison(BaseModel):

@@ -372,7 +372,10 @@ class VerificationService:
                 l4_verdict = L4VerificationVerdict.FAILED
             elif any(st == RunStatus.ERROR for st in statuses):
                 l4_verdict = L4VerificationVerdict.ERROR
-            elif any(st in (RunStatus.BLOCKED, RunStatus.NO_TESTS) for st in statuses):
+            elif any(
+                st in (RunStatus.BLOCKED, RunStatus.NO_TESTS, RunStatus.INCONCLUSIVE)
+                for st in statuses
+            ):
                 l4_verdict = L4VerificationVerdict.BLOCKED
             elif all(st == RunStatus.PASSED for st in statuses):
                 l4_verdict = L4VerificationVerdict.PASSED
@@ -771,9 +774,12 @@ class VerificationService:
         elif q_verdict == QualificationVerdict.ERROR or any(s == RunStatus.ERROR for s in l4_statuses):
             verdict = PartialVerificationVerdict.TARGETED_ERROR
             notes = "Targeted retest encountered an execution error. Full verification required."
-        elif q_verdict == QualificationVerdict.BLOCKED or any(s in (RunStatus.BLOCKED, RunStatus.NO_TESTS) for s in l4_statuses):
+        elif q_verdict == QualificationVerdict.BLOCKED or any(
+            s in (RunStatus.BLOCKED, RunStatus.NO_TESTS, RunStatus.INCONCLUSIVE)
+            for s in l4_statuses
+        ):
             verdict = PartialVerificationVerdict.TARGETED_BLOCKED
-            notes = "Targeted retest blocked by prerequisite or runner failure. Full verification required."
+            notes = "Targeted retest blocked by prerequisite, inconclusive, or runner failure. Full verification required."
         elif q_verdict == QualificationVerdict.NOT_QUALIFIED or any(s == RunStatus.FAILED for s in l4_statuses):
             verdict = PartialVerificationVerdict.TARGETED_FAILED
             notes = "Targeted retest FAILED on selected scope. Inspect failures before full verification."

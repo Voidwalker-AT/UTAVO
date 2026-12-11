@@ -198,7 +198,16 @@ export default function App() {
     const obj = (res.parsed_json && typeof res.parsed_json === "object" && !Array.isArray(res.parsed_json))
       ? (res.parsed_json as Record<string, any>)
       : null;
-    const verdict = obj?.overall_verdict || obj?.verdict;
+    const verdict = obj?.overall_verdict || obj?.verdict || obj?.status;
+    const isPassVerdict = verdict === "VERIFIED_PASS" || verdict === "passed";
+    const isWarnVerdict =
+      verdict === "NOT_VERIFIED" ||
+      verdict === "inconclusive" ||
+      verdict === "no_tests" ||
+      verdict === "blocked";
+    const skippedItems = Array.isArray(obj?.items)
+      ? obj.items.filter((i: any) => i && (i.status === "skipped" || i.status === "xfailed"))
+      : [];
     return (
       <div>
         <div style={{ display: "flex", gap: 8, marginBottom: 6, alignItems: "center", flexWrap: "wrap" }}>
@@ -206,9 +215,12 @@ export default function App() {
             {res.cancelled ? "CANCELLED" : res.ok ? "CLI OK" : `EXIT ${res.exit_code}`}
           </span>
           {verdict && (
-            <span className={`eng-badge ${verdict === "VERIFIED_PASS" ? "eng-badge-pass" : verdict === "NOT_VERIFIED" ? "eng-badge-warn" : "eng-badge-fail"}`}>
-              VERDICT: {String(verdict)}
+            <span className={`eng-badge ${isPassVerdict ? "eng-badge-pass" : isWarnVerdict ? "eng-badge-warn" : "eng-badge-fail"}`}>
+              VERDICT: {String(verdict).toUpperCase()}
             </span>
+          )}
+          {typeof obj?.exit_code === "number" && (
+            <span className="eng-badge eng-badge-info">Raw Exit: {obj.exit_code}</span>
           )}
           {typeof obj?.whole_product_qualified === "boolean" && (
             <span className={`eng-badge ${obj.whole_product_qualified ? "eng-badge-pass" : "eng-badge-warn"}`}>
@@ -221,9 +233,28 @@ export default function App() {
           <span className="eng-badge eng-badge-info">{res.duration_ms} ms</span>
           {res.truncated && <span className="eng-badge eng-badge-warn">TRUNCATED</span>}
         </div>
-        {obj && (obj.summary || obj.selected_module_ids || obj.evaluation || obj.reason) && (
+        {obj && (obj.summary || obj.selected_module_ids || obj.evaluation || obj.reason || obj.notes || typeof obj.skipped === "number") && (
           <div style={{ border: "1px solid var(--border, #334)", borderRadius: 6, padding: 10, marginBottom: 8, fontSize: "0.9em" }}>
             {obj.reason && <div style={{ marginBottom: 4 }}><strong>Reason:</strong> {String(obj.reason)}</div>}
+            {obj.notes && <div style={{ marginBottom: 4 }}><strong>Notes:</strong> {String(obj.notes)}</div>}
+            {typeof obj.total === "number" && !obj.summary && (
+              <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 4 }}>
+                <span>Total: <strong>{obj.total ?? 0}</strong></span>
+                <span>Passed: <strong>{obj.passed ?? 0}</strong></span>
+                <span>Failed: <strong>{obj.failed ?? 0}</strong></span>
+                <span>Errors: <strong>{obj.errors ?? 0}</strong></span>
+                <span>Skipped: <strong>{obj.skipped ?? 0}</strong></span>
+                {typeof obj.xfailed === "number" && obj.xfailed > 0 && (
+                  <span>XFailed: <strong>{obj.xfailed}</strong></span>
+                )}
+              </div>
+            )}
+            {skippedItems.length > 0 && (
+              <div style={{ marginBottom: 4 }}>
+                <strong>Skip/XFail Reasons:</strong>{" "}
+                {skippedItems.map((i: any) => `${i.name}: ${i.message || "(no reason)"}`).join("; ")}
+              </div>
+            )}
             {obj.summary && (
               <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 4 }}>
                 <span>Total: <strong>{obj.summary.total ?? 0}</strong></span>
@@ -267,7 +298,7 @@ export default function App() {
             {theme === "dark" ? "Light" : "Dark"}
           </button>
         </div>
-        <span className="eng-badge eng-badge-info" style={{ marginBottom: 10 }}>v1.0.0</span>
+        <span className="eng-badge eng-badge-info" style={{ marginBottom: 10 }}>v1.1.3</span>
         {(
           [
             ["overview", "Overview & Health"],

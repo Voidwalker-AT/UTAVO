@@ -81,27 +81,39 @@ See [docs/QUICK_START.md](docs/QUICK_START.md) for a complete walkthrough.
 
 ## Installation & Distribution Status
 
-- **Supported Platform**: Windows 10/11 x64 (`x86_64`) with Python `3.12+` (64-bit) and [ULVO v1.4.0+](https://github.com/Voidwalker-AT/ULVO) for managed execution (read-only inspection works without ULVO). **Windows x86 (32-bit) is unsupported.**
-- **Windows x64 Installer & Portable ZIP**: Built with Inno Setup 6 (`UTAVO-v1.0.0-windows-x64-setup.exe`, unsigned per-user installer) and portable archive (`UTAVO-v1.0.0-windows-x64-portable.zip`), plus Python wheel (`utavo-1.0.0-py3-none-any.whl`) and sdist (`utavo-1.0.0.tar.gz`).
+- **Supported Platform**: Windows 10/11 x64 (`x86_64`) with Python `3.12+` (64-bit). UTAVO runs **standalone without ULVO** using native local/project environments (`.venv`, Poetry, Conda, or explicit `--python`), with [ULVO v1.4.0+](https://github.com/Voidwalker-AT/ULVO) as an optional preferred execution provider. **Windows x86 (32-bit) is unsupported.**
+- **Windows x64 Installer & Portable ZIP (`v1.1.3`)**: Built with Inno Setup 6 (`UTAVO-v1.1.3-windows-x64-setup.exe`, unsigned per-user installer) and complete portable archive (`UTAVO-v1.1.3-windows-x64-portable.zip` containing `utavo-desktop.exe`, `WebView2Loader.dll`, and `utavo.cmd`), plus Python wheel (`utavo-1.1.3-py3-none-any.whl`), sdist (`utavo-1.1.3.tar.gz`), and `SHA256SUMS.txt`.
 - **Package Managers (Current Status)**:
-  - **GitHub Releases**: Release assets and checksums are staged and locally verified; public release publication depends on authenticated GitHub release upload.
-  - **PyPI (`utavo`)**: Wheel and sdist metadata are validated locally; not yet published to PyPI (`pip install utavo` is not yet live).
-  - **WinGet (`VoidwalkerAT.UTAVO`)**: Manifests validated with `winget validate`; not yet submitted to `microsoft/winget-pkgs`.
-  - **Scoop**: Manifest prepared; not yet published to a public Scoop bucket.
+  - **GitHub Releases**: Published at `https://github.com/Voidwalker-AT/UTAVO/releases` with verified `SHA256SUMS.txt`.
+  - **Scoop**: Published in `Voidwalker-AT/scoop-bucket` (`scoop bucket add voidwalker https://github.com/Voidwalker-AT/scoop-bucket && scoop install utavo`).
+  - **WinGet (`VoidwalkerAT.UTAVO`)**: Submitted to `microsoft/winget-pkgs` (PR `#503311`, pending upstream review/CLA).
+  - **PyPI (`utavo`)**: Wheel and sdist metadata are validated locally; not yet published to PyPI (`pip install utavo` is not yet live — install from the GitHub Release `.whl`).
 
 See [docs/INSTALLATION.md](docs/INSTALLATION.md) for full install, upgrade, and uninstall instructions.
 
 ---
 
-## Verdict Semantics
+## Verdict Semantics & Pytest Run Outcomes
 
-| Verdict | Meaning |
-| --- | --- |
-| `VERIFIED_PASS` | Executed assertions and observations passed independently within the exercised scope. |
-| `VERIFIED_FAIL` | Target failed one or more independent behavioral, structural, or observation assertions. |
-| `BLOCKED` | Execution prevented by safety authority, path containment, missing approval, stale plan hash, or policy. |
-| `ERROR` / `TIMEOUT` | Infrastructure error or bounded timeout (never promoted to a passing verdict). |
-| `NOT_VERIFIED` | Scope or mandatory whole-product requirements were not fully exercised (`whole_product_qualified: false`). |
+UTAVO preserves raw runner exit codes, counts, and individual skip/xfail reasons without conflating exit code `0` with positive verification:
+
+| Run Status / Verdict | CLI Exit | Meaning |
+| --- | --- | --- |
+| `passed` (`VERIFIED_PASS`) | `0` | Raw exit `0`, valid JUnit XML, `passed > 0`, `failed == 0`, `errors == 0`. Mixed pass+skip preserves skipped counts and reasons in notes. |
+| `failed` (`VERIFIED_FAIL`) | `1` | One or more test failures (including `strict=True` xpass) or raw exit code `1`. |
+| `inconclusive` | `1` | Raw exit `0` with `passed == 0` and all collected tests `skipped` or `xfailed`. Never classified as green (`is_green: false`); individual skip/xfail reasons are preserved. |
+| `no_tests` | `1` | Pytest collected zero tests (raw exit `5` or empty JUnit XML). Distinct from `inconclusive`. |
+| `error` | `1` | Collection/import error (`exit 2`), internal error (`exit 3`), usage/config error (`exit 4`), fixture setup/teardown error, missing/malformed JUnit XML, timeout, or cancellation. |
+| `blocked` | `1` | Execution prevented by safety authority, path containment, missing approval, stale plan hash, or policy. |
+
+### Equivalent End-to-End Pytest Benchmarks (`v1.1.3`, 2-test suite, 5 warm trials)
+
+| Execution Mode | Median (ms) | Mean (ms) | Scope |
+| --- | --- | --- | --- |
+| Direct `pytest` (target `.venv`) | 1,006.38 | 1,011.87 | Completed pytest run |
+| UTAVO CLI Native (target `.venv`, no ULVO) | 3,002.32 | 3,011.89 | Completed pytest run + JUnit parse + SQLite receipt |
+| UTAVO CLI ULVO (per-command, `v1.4.0`) | 9,587.98 | 9,173.74 | Completed pytest run + ULVO dispatch + receipt |
+| `utavo doctor --json` (metadata-only, not pytest) | 1,872.18 | 1,915.93 | Health/metadata check only |
 
 ---
 

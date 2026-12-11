@@ -185,6 +185,10 @@ class TestingService:
             warnings.append(
                 f"Non-comparable execution status: baseline={baseline.status.value}, candidate={candidate.status.value}."
             )
+        if baseline.status.value == "inconclusive" or candidate.status.value == "inconclusive":
+            warnings.append(
+                f"Inconclusive run status (0 passed tests): baseline={baseline.status.value}, candidate={candidate.status.value}."
+            )
         if baseline.runtime_identity.environment_id != candidate.runtime_identity.environment_id:
             warnings.append("ULVO environment ID changed between runs.")
         if baseline.runtime_identity.specification_hash != candidate.runtime_identity.specification_hash:
@@ -235,6 +239,7 @@ class TestingService:
                 "failed": candidate.failed - baseline.failed,
                 "errors": candidate.errors - baseline.errors,
                 "skipped": candidate.skipped - baseline.skipped,
+                "xfailed": candidate.xfailed - baseline.xfailed,
             },
             regressions=regressions,
             fixes=fixes,

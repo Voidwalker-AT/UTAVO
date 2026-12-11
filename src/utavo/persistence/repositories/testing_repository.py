@@ -12,6 +12,7 @@ from ...models.testing import (
     RuntimeIdentity,
     TestDefinition,
     TestItemResult,
+    TestItemStatus,
     TestRun,
 )
 from ..database import Database, QueryError
@@ -252,6 +253,9 @@ class TestRunRepository:
 
     @staticmethod
     def _row_to_run(row: sqlite3.Row) -> TestRun:
+        items = [TestItemResult(**i) for i in json.loads(row["items"])]
+        xfailed = sum(1 for i in items if i.status == TestItemStatus.XFAILED)
+        xpassed = sum(1 for i in items if i.status == TestItemStatus.XPASS)
         return TestRun(
             id=UUID(row["id"]),
             project_id=UUID(row["project_id"]),
@@ -267,8 +271,10 @@ class TestRunRepository:
             failed=row["failed"],
             errors=row["errors"],
             skipped=row["skipped"],
+            xfailed=xfailed,
+            xpassed=xpassed,
             runtime_identity=RuntimeIdentity(**json.loads(row["runtime_identity"])),
-            items=[TestItemResult(**i) for i in json.loads(row["items"])],
+            items=items,
             evidence_dir=row["evidence_dir"],
             stdout_path=row["stdout_path"],
             stderr_path=row["stderr_path"],

@@ -923,6 +923,7 @@ class AgentGateway:
                 RunStatus.ERROR,
                 RunStatus.BLOCKED,
                 RunStatus.NO_TESTS,
+                RunStatus.INCONCLUSIVE,
             ):
                 failures.append(
                     {

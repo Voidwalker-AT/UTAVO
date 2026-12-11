@@ -6,7 +6,8 @@ Key invariants:
 - Never assumes `ulvo run --json` stdout is a single JSON document; cleanly
   separates child runner stdout from any trailing ULVO JSON envelope and stores
   JUnit XML evidence in a dedicated UTAVO-owned directory outside the target repo.
-- Only `exit_code == 0` with `total > 0`, `failed == 0`, `errors == 0` is `passed`.
+- Only `exit_code == 0` with `passed > 0`, `failed == 0`, `errors == 0`, and valid JUnit XML is `passed`.
+- All-skipped or all-xfailed runs (`passed == 0`, `skipped > 0` or `xfailed > 0`, `exit_code == 0`) are `inconclusive` (never `passed`).
 """
 
 import json
@@ -129,14 +130,21 @@ def parse_junit_xml_with_status(xml_path: Path) -> Tuple[List[TestItemResult], s
                 )
             )
         elif skipped is not None:
+            skipped_type = (skipped.attrib.get("type") or "").strip().lower()
+            item_status = (
+                TestItemStatus.XFAILED
+                if skipped_type == "pytest.xfail"
+                else TestItemStatus.SKIPPED
+            )
+            reason_msg = skipped.attrib.get("message") or (skipped.text or "").strip() or None
             items.append(
                 TestItemResult(
                     nodeid=nodeid,
                     classname=classname,
                     name=name,
-                    status=TestItemStatus.SKIPPED,
+                    status=item_status,
                     duration_ms=duration_ms,
-                    message=skipped.attrib.get("message"),
+                    message=reason_msg,
                 )
             )
         else:
@@ -151,6 +159,135 @@ def parse_junit_xml_with_status(xml_path: Path) -> Tuple[List[TestItemResult], s
             )
 
     return items, ("ok" if items else "empty")
+
+
+def evaluate_pytest_outcome(
+    *,
+    effective_exit: int,
+    items: List[TestItemResult],
+    junit_state: str,
+    timed_out: bool = False,
+    cancelled: bool = False,
+    provider_label: str = "Pytest",
+) -> Tuple[RunStatus, Dict[str, int], Optional[str]]:
+    """Single centralized pytest verdict evaluator shared identically by Native and ULVO paths.
+
+    Invariants:
+    - Raw exit_code, individual test items, and skip/xfail reasons are never mutated or hidden.
+    - ONLY `effective_exit == 0` with valid JUnit XML, `passed > 0`, `failed == 0`, and
+      `errors == 0` produces `RunStatus.PASSED`.
+    - `passed == 0` with `skipped > 0` or `xfailed > 0` (even when `effective_exit == 0`)
+      produces `RunStatus.INCONCLUSIVE` (non-green), distinct from `NO_TESTS`, `FAILED`,
+      `ERROR`, and `BLOCKED`.
+    """
+    passed = sum(1 for i in items if i.status == TestItemStatus.PASSED)
+    failed = sum(1 for i in items if i.status == TestItemStatus.FAILED)
+    errors = sum(1 for i in items if i.status == TestItemStatus.ERROR)
+    skipped = sum(1 for i in items if i.status == TestItemStatus.SKIPPED)
+    xfailed = sum(1 for i in items if i.status == TestItemStatus.XFAILED)
+    xpassed = sum(1 for i in items if i.status == TestItemStatus.XPASS)
+    total = len(items)
+
+    counts = {
+        "total": total,
+        "passed": passed,
+        "failed": failed,
+        "errors": errors,
+        "skipped": skipped,
+        "xfailed": xfailed,
+        "xpassed": xpassed,
+    }
+
+    if cancelled:
+        return (
+            RunStatus.ERROR,
+            counts,
+            f"{provider_label} execution was cancelled before completion.",
+        )
+    if timed_out:
+        return (
+            RunStatus.ERROR,
+            counts,
+            f"{provider_label} execution timed out.",
+        )
+    if effective_exit == 5:
+        return (
+            RunStatus.NO_TESTS,
+            counts,
+            "Pytest collected no tests (raw exit code 5).",
+        )
+    if effective_exit in (2, 3, 4):
+        reason_map = {
+            2: "Pytest interrupted or collection/import error (raw exit code 2).",
+            3: "Pytest internal runner error (raw exit code 3).",
+            4: "Pytest CLI usage or configuration error (raw exit code 4).",
+        }
+        suffix = (
+            f" JUnit XML is {junit_state}."
+            if junit_state in ("missing", "malformed")
+            else ""
+        )
+        return (RunStatus.ERROR, counts, f"{reason_map[effective_exit]}{suffix}")
+
+    if junit_state in ("missing", "malformed"):
+        return (
+            RunStatus.ERROR,
+            counts,
+            f"Evidence error: JUnit XML is {junit_state} (raw exit code {effective_exit}).",
+        )
+
+    if errors > 0:
+        return (
+            RunStatus.ERROR,
+            counts,
+            f"Test execution encountered {errors} error(s) (raw exit code {effective_exit}).",
+        )
+
+    if failed > 0 or effective_exit == 1:
+        note = (
+            None
+            if failed > 0
+            else "Pytest exited with code 1 without individual JUnit failure entries."
+        )
+        return (RunStatus.FAILED, counts, note)
+
+    if effective_exit != 0:
+        return (
+            RunStatus.ERROR,
+            counts,
+            f"Unexpected pytest exit code {effective_exit}.",
+        )
+
+    # effective_exit == 0, failed == 0, errors == 0, valid JUnit XML
+    if total == 0:
+        return (
+            RunStatus.NO_TESTS,
+            counts,
+            "No test cases were recorded in JUnit XML (raw exit code 0).",
+        )
+
+    if passed == 0:
+        parts = []
+        if skipped > 0:
+            parts.append(f"{skipped} skipped")
+        if xfailed > 0:
+            parts.append(f"{xfailed} xfailed")
+        detail = ", ".join(parts) if parts else "0 executed"
+        return (
+            RunStatus.INCONCLUSIVE,
+            counts,
+            f"Inconclusive: 0 passed ({detail}; raw pytest exit code 0). No positive verification occurred.",
+        )
+
+    note: Optional[str] = None
+    if skipped > 0 or xfailed > 0:
+        caveats = []
+        if skipped > 0:
+            caveats.append(f"{skipped} skipped")
+        if xfailed > 0:
+            caveats.append(f"{xfailed} xfailed")
+        note = f"Passed with caveats: {passed} passed, {', '.join(caveats)} (raw exit code 0)."
+    return (RunStatus.PASSED, counts, note)
 
 
 def parse_junit_xml(xml_path: Path) -> List[TestItemResult]:
@@ -342,35 +479,19 @@ class UlvoPytestAdapter:
             effective_exit = bres.exit_code if bres.exit_code is not None else -1
 
         items, junit_state = parse_junit_xml_with_status(junit_xml_path)
-        passed = sum(1 for i in items if i.status == TestItemStatus.PASSED)
-        failed = sum(1 for i in items if i.status == TestItemStatus.FAILED)
-        errors = sum(1 for i in items if i.status == TestItemStatus.ERROR)
-        skipped = sum(1 for i in items if i.status == TestItemStatus.SKIPPED)
-        total = len(items)
-
-        notes: Optional[str] = None
         if env_exit is not None and env_exit != bres.exit_code:
             ulvo_meta["exit_code_mismatch"] = {
                 "process_exit_code": bres.exit_code,
                 "envelope_exit_code": env_exit,
             }
 
-        # Strict verdict classification: ONLY pass with valid JUnit evidence and >=1 tests is green
-        if effective_exit == 5:
-            status = RunStatus.NO_TESTS
-        elif junit_state in ("missing", "malformed") and effective_exit == 0:
-            status = RunStatus.ERROR
-            notes = f"Evidence error: JUnit XML is {junit_state}."
-        elif effective_exit == 0 and total == 0:
-            status = RunStatus.NO_TESTS
-        elif effective_exit == 0 and total > 0 and failed == 0 and errors == 0:
-            status = RunStatus.PASSED
-        elif effective_exit == 1 or failed > 0:
-            status = RunStatus.FAILED
-        else:
-            status = RunStatus.ERROR
-            if junit_state in ("missing", "malformed"):
-                notes = f"Runner error (exit {effective_exit}); JUnit XML is {junit_state}."
+        status, counts, notes = evaluate_pytest_outcome(
+            effective_exit=effective_exit,
+            items=items,
+            junit_state=junit_state,
+            timed_out=bool(getattr(bres, "timed_out", False)),
+            provider_label="ULVO pytest",
+        )
 
         # Extract pytest version from runner banner if present
         runner_version = self._extract_pytest_version(runner_stdout)
@@ -400,11 +521,13 @@ class UlvoPytestAdapter:
             started_at=started_at,
             finished_at=finished_at,
             duration_ms=(time.monotonic() - t0) * 1000.0,
-            total=total,
-            passed=passed,
-            failed=failed,
-            errors=errors,
-            skipped=skipped,
+            total=counts["total"],
+            passed=counts["passed"],
+            failed=counts["failed"],
+            errors=counts["errors"],
+            skipped=counts["skipped"],
+            xfailed=counts["xfailed"],
+            xpassed=counts["xpassed"],
             runtime_identity=runtime_identity,
             items=items,
             evidence_dir=str(evidence_dir),
@@ -470,31 +593,13 @@ class UlvoPytestAdapter:
 
         effective_exit = -1 if res.timed_out else (res.exit_code if res.exit_code is not None else -1)
         items, junit_state = parse_junit_xml_with_status(junit_xml_path)
-        passed = sum(1 for i in items if i.status == TestItemStatus.PASSED)
-        failed = sum(1 for i in items if i.status == TestItemStatus.FAILED)
-        errors = sum(1 for i in items if i.status == TestItemStatus.ERROR)
-        skipped = sum(1 for i in items if i.status == TestItemStatus.SKIPPED)
-        total = len(items)
-
-        notes: Optional[str] = None
-        if res.timed_out:
-            status = RunStatus.ERROR
-            notes = "Native pytest execution timed out."
-        elif effective_exit == 5:
-            status = RunStatus.NO_TESTS
-        elif junit_state in ("missing", "malformed") and effective_exit == 0:
-            status = RunStatus.ERROR
-            notes = f"Evidence error: JUnit XML is {junit_state}."
-        elif effective_exit == 0 and total == 0:
-            status = RunStatus.NO_TESTS
-        elif effective_exit == 0 and total > 0 and failed == 0 and errors == 0:
-            status = RunStatus.PASSED
-        elif effective_exit == 1 or failed > 0:
-            status = RunStatus.FAILED
-        else:
-            status = RunStatus.ERROR
-            if junit_state in ("missing", "malformed"):
-                notes = f"Runner error (exit {effective_exit}); JUnit XML is {junit_state}."
+        status, counts, notes = evaluate_pytest_outcome(
+            effective_exit=effective_exit,
+            items=items,
+            junit_state=junit_state,
+            timed_out=res.timed_out,
+            provider_label="Native pytest",
+        )
 
         runner_version = self._extract_pytest_version(res.stdout)
         runtime_identity = RuntimeIdentity(
@@ -520,11 +625,13 @@ class UlvoPytestAdapter:
             started_at=started_at,
             finished_at=finished_at,
             duration_ms=(time.monotonic() - t0) * 1000.0,
-            total=total,
-            passed=passed,
-            failed=failed,
-            errors=errors,
-            skipped=skipped,
+            total=counts["total"],
+            passed=counts["passed"],
+            failed=counts["failed"],
+            errors=counts["errors"],
+            skipped=counts["skipped"],
+            xfailed=counts["xfailed"],
+            xpassed=counts["xpassed"],
             runtime_identity=runtime_identity,
             items=items,
             evidence_dir=str(evidence_dir),

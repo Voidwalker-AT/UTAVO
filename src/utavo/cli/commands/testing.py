@@ -217,8 +217,8 @@ def run_execute(
 ) -> None:
     """Execute an approved project suite using native or ULVO execution provider.
 
-    Exits with code 0 ONLY when verdict is `passed`. Failed, no_tests, error,
-    and blocked runs exit with code 1.
+    Exits with code 0 ONLY when verdict is `passed`. Failed, inconclusive,
+    no_tests, error, and blocked runs exit with code 1.
     """
     svc: TestingService = ctx.obj["testing_service"]
     console = Console()
@@ -228,13 +228,17 @@ def run_execute(
         if json_output:
             typer.echo(run.model_dump_json(indent=2))
         else:
-            color = "green" if run.status == RunStatus.PASSED else "red"
+            color = (
+                "green"
+                if run.status == RunStatus.PASSED
+                else ("yellow" if run.status in (RunStatus.INCONCLUSIVE, RunStatus.NO_TESTS) else "red")
+            )
             console.print(f"[{color}]Run Status: {run.status.value.upper()}[/{color}]")
             console.print(f"  Run ID: [blue]{run.id}[/blue]")
             console.print(f"  Exit Code: {run.exit_code}")
             console.print(
                 f"  Counts: total={run.total} passed={run.passed} failed={run.failed} "
-                f"errors={run.errors} skipped={run.skipped}"
+                f"errors={run.errors} skipped={run.skipped} xfailed={run.xfailed}"
             )
             console.print(f"  ULVO: {run.runtime_identity.ulvo_version} | env={run.runtime_identity.environment_id}")
             console.print(f"  Python: {run.runtime_identity.python_version} ({run.runtime_identity.python_executable})")
@@ -306,12 +310,16 @@ def run_show(
         if json_output:
             typer.echo(run.model_dump_json(indent=2))
             return
-        color = "green" if run.status == RunStatus.PASSED else "red"
+        color = (
+            "green"
+            if run.status == RunStatus.PASSED
+            else ("yellow" if run.status in (RunStatus.INCONCLUSIVE, RunStatus.NO_TESTS) else "red")
+        )
         console.print(f"[bold blue]Run Receipt[/bold blue] ({run.id})")
         console.print(f"  Status: [{color}]{run.status.value}[/{color}] (exit_code={run.exit_code})")
         console.print(
             f"  Counts: total={run.total}, passed={run.passed}, failed={run.failed}, "
-            f"errors={run.errors}, skipped={run.skipped}"
+            f"errors={run.errors}, skipped={run.skipped}, xfailed={run.xfailed}"
         )
         console.print(f"  Runtime: {run.runtime_identity.ulvo_version} | {run.runtime_identity.environment_id}")
         console.print(f"  Python: {run.runtime_identity.python_version} ({run.runtime_identity.python_executable})")

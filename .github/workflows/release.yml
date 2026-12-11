@@ -50,9 +50,9 @@ jobs:
           utavo doctor --json
           utavo provider status --json
           utavo provider runtimes --json
-          pytest tests/unit/test_v110_standalone_providers.py tests/unit/test_operational_workbench_v11.py tests/unit/test_beta3_phase3_defect_closure.py -v --junitxml=standalone-junit.xml
+          pytest tests/unit/test_v110_standalone_providers.py tests/unit/test_v113_verdict_correctness.py tests/unit/test_operational_workbench_v11.py tests/unit/test_beta3_phase3_defect_closure.py -v --junitxml=standalone-junit.xml
 
-      - name: Verify non-editable wheel public CLI pytest acceptance (separate target .venv, no ULVO)
+      - name: Verify non-editable wheel public CLI 5-fixture verdict matrix (separate target .venv, no ULVO)
         shell: pwsh
         run: |
           python -m pip install --upgrade build
@@ -69,15 +69,35 @@ jobs:
           & "$envB\Scripts\python.exe" -m pip install --quiet pytest
           Set-Content -Path "$envB\Lib\site-packages\ci_target_only_dep.py" -Value "VAL = 42"
           Set-Content -Path "$proj\pyproject.toml" -Value "[project]`nname = 'ci_target'`nversion = '0.1.0'"
-          Set-Content -Path "$proj\tests\test_ci_env_b.py" -Value "import ci_target_only_dep`ndef test_dep(): assert ci_target_only_dep.VAL == 42"
+          Set-Content -Path "$proj\tests\test_ci_pass.py" -Value "import ci_target_only_dep`ndef test_dep(): assert ci_target_only_dep.VAL == 42"
+          Set-Content -Path "$proj\tests\test_ci_fail.py" -Value "def test_fail(): assert 1 == 2"
+          Set-Content -Path "$proj\tests\test_ci_skip_only.py" -Value "import pytest`n@pytest.mark.skip(reason='required capability unavailable')`ndef test_s1(): assert True`n@pytest.mark.skip(reason='required capability unavailable')`ndef test_s2(): assert True"
+          Set-Content -Path "$proj\tests\test_ci_empty.py" -Value "# no tests collected"
+          Set-Content -Path "$proj\tests\test_ci_mixed.py" -Value "import pytest`ndef test_ok(): assert True`n@pytest.mark.skip(reason='optional')`ndef test_opt(): assert True"
           $env:UTAVO_DB_PATH = Join-Path $root "ci_p1.db"
           $pid_id = (& "$envA\Scripts\utavo.exe" project add $proj --name ci_target --json | ConvertFrom-Json).id
           $did_id = (& "$envA\Scripts\utavo.exe" def add pytest-ci --adapter pytest --target tests --json | ConvertFrom-Json).id
-          $sid_id = (& "$envA\Scripts\utavo.exe" suite add $pid_id $did_id --name ci-pass --target tests/test_ci_env_b.py --approve --json | ConvertFrom-Json).id
-          $run_obj = & "$envA\Scripts\utavo.exe" run execute $sid_id --provider native --json | ConvertFrom-Json
-          if ($run_obj.status -ne "passed" -or $run_obj.passed -ne 1) { throw "Public CLI native pytest acceptance failed: $($run_obj | ConvertTo-Json -Depth 4)" }
-          $persisted = & "$envA\Scripts\utavo.exe" run show $run_obj.id --json | ConvertFrom-Json
-          if ($persisted.id -ne $run_obj.id) { throw "Persisted run retrieval mismatch" }
+          $cases = @(
+            @{ name="ci-pass"; target="tests/test_ci_pass.py"; expect="passed"; expect_rc=0 },
+            @{ name="ci-fail"; target="tests/test_ci_fail.py"; expect="failed"; expect_rc=1 },
+            @{ name="ci-skip"; target="tests/test_ci_skip_only.py"; expect="inconclusive"; expect_rc=1 },
+            @{ name="ci-empty"; target="tests/test_ci_empty.py"; expect="no_tests"; expect_rc=1 },
+            @{ name="ci-mixed"; target="tests/test_ci_mixed.py"; expect="passed"; expect_rc=0 }
+          )
+          foreach ($c in $cases) {
+            $sid = (& "$envA\Scripts\utavo.exe" suite add $pid_id $did_id --name $c.name --target $c.target --approve --json | ConvertFrom-Json).id
+            $raw = & "$envA\Scripts\utavo.exe" run execute $sid --provider native --json
+            $rc = $LASTEXITCODE
+            $obj = $raw | ConvertFrom-Json
+            if ($obj.status -ne $c.expect -or $rc -ne $c.expect_rc) {
+              throw "Matrix case $($c.name) mismatch: status=$($obj.status) (expected $($c.expect)), rc=$rc (expected $($c.expect_rc))"
+            }
+            if ($c.name -eq "ci-skip" -and ($obj.exit_code -ne 0 -or $obj.passed -ne 0 -or $obj.skipped -ne 2)) {
+              throw "All-skipped case failed raw preservation check: $raw"
+            }
+            $persisted = & "$envA\Scripts\utavo.exe" run show $obj.id --json | ConvertFrom-Json
+            if ($persisted.status -ne $c.expect) { throw "Persisted status mismatch for $($c.name)" }
+          }
 
       - name: Verify UTAVO Desktop frontend build & tests
         shell: pwsh
@@ -145,7 +165,7 @@ jobs:
           cargo build --release
           Pop-Location
 
-      - name: Verify non-editable wheel install & generate SHA256SUMS
+      - name: Verify non-editable wheel install, 5-fixture verdict matrix & generate SHA256SUMS
         shell: pwsh
         run: |
           python -m venv verify_env
@@ -153,6 +173,43 @@ jobs:
           verify_env/Scripts/python.exe -m pip install $whl
           verify_env/Scripts/utavo.exe --version
           verify_env/Scripts/utavo.exe doctor --json | Out-Null
+          $mroot = Join-Path $env:RUNNER_TEMP "utavo_ci_ulvo_matrix"
+          $proj = Join-Path $mroot "target_proj"
+          New-Item -ItemType Directory -Force -Path (Join-Path $proj "tests"), (Join-Path $proj ".ulvo") | Out-Null
+          python -m venv (Join-Path $proj ".venv")
+          & "$proj\.venv\Scripts\python.exe" -m pip install --quiet pytest
+          Set-Content -Path "$proj\pyproject.toml" -Value "[project]`nname = 'ci_ulvo_target'`nversion = '0.1.0'`ndependencies = ['pytest']"
+          Set-Content -Path "$proj\.ulvo\manifest.toml" -Value "schema_version = 1`n[project]`nname = 'ci_ulvo_target'`nversion = '0.1.0'`necosystem = 'python'`n[runtimes]`npython = '>=3.12'`n[python]`ninstall_project = false`n[package_manager]`nname = 'uv'`nrequirements = ['pyproject.toml']"
+          Set-Content -Path "$proj\tests\test_pass.py" -Value "def test_ok(): assert 2 + 2 == 4"
+          Set-Content -Path "$proj\tests\test_fail.py" -Value "def test_bad(): assert 1 == 2"
+          Set-Content -Path "$proj\tests\test_skip_only.py" -Value "import pytest`n@pytest.mark.skip(reason='required capability unavailable')`ndef test_s1(): assert True`n@pytest.mark.skip(reason='required capability unavailable')`ndef test_s2(): assert True"
+          Set-Content -Path "$proj\tests\test_empty.py" -Value "# no tests collected"
+          Set-Content -Path "$proj\tests\test_mixed.py" -Value "import pytest`ndef test_ok(): assert True`n@pytest.mark.skip(reason='optional')`ndef test_opt(): assert True"
+          $env:UTAVO_DB_PATH = Join-Path $mroot "ci_ulvo_matrix.db"
+          $utavoExe = (Resolve-Path "verify_env/Scripts/utavo.exe").Path
+          $pid_id = (& $utavoExe project add $proj --name ci_ulvo_target --json | ConvertFrom-Json).id
+          $did_id = (& $utavoExe def add pytest-ulvo-ci --adapter pytest --target tests --json | ConvertFrom-Json).id
+          $cases = @(
+            @{ name="m-pass"; target="tests/test_pass.py"; expect="passed"; expect_rc=0 },
+            @{ name="m-fail"; target="tests/test_fail.py"; expect="failed"; expect_rc=1 },
+            @{ name="m-skip"; target="tests/test_skip_only.py"; expect="inconclusive"; expect_rc=1 },
+            @{ name="m-empty"; target="tests/test_empty.py"; expect="no_tests"; expect_rc=1 },
+            @{ name="m-mixed"; target="tests/test_mixed.py"; expect="passed"; expect_rc=0 }
+          )
+          foreach ($c in $cases) {
+            $sid = (& $utavoExe suite add $pid_id $did_id --name $c.name --target $c.target --approve --json | ConvertFrom-Json).id
+            foreach ($prov in @("native", "ulvo")) {
+              $raw = & $utavoExe run execute $sid --provider $prov --json
+              $rc = $LASTEXITCODE
+              $obj = $raw | ConvertFrom-Json
+              if ($obj.status -ne $c.expect -or $rc -ne $c.expect_rc) {
+                throw "ULVO-job matrix $($c.name) [$prov] mismatch: status=$($obj.status) (expected $($c.expect)), rc=$rc (expected $($c.expect_rc))"
+              }
+              if ($c.name -eq "m-skip" -and ($obj.exit_code -ne 0 -or $obj.passed -ne 0 -or $obj.skipped -ne 2)) {
+                throw "All-skipped [$prov] failed raw preservation check: $raw"
+              }
+            }
+          }
           Get-ChildItem dist -File | Where-Object { $_.Extension -in ".whl",".gz",".zip",".exe" } | ForEach-Object {
             $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$h  $($_.Name)"
