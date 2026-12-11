@@ -274,8 +274,10 @@ def run_bounded_command(
         else:
             job.close()
             job = None
-    elif os.name != "nt" and pol.enforce_process_tree_cleanup:
+    posix_pgid: Optional[int] = None
+    if os.name != "nt" and pol.enforce_process_tree_cleanup:
         mechanism = "posix_process_group"
+        posix_pgid = proc.pid
 
     if stdin_text is not None and proc.stdin is not None:
         def _feed_stdin(pipe, data: bytes) -> None:
@@ -311,9 +313,11 @@ def run_bounded_command(
         timed_out = True
         if job is not None:
             tree_terminated = job.terminate_and_close()
-        elif os.name != "nt" and pol.enforce_process_tree_cleanup:
+        elif posix_pgid is not None:
             try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                os.killpg(posix_pgid, signal.SIGKILL)
+                tree_terminated = True
+            except ProcessLookupError:
                 tree_terminated = True
             except OSError:
                 proc.kill()
@@ -330,6 +334,15 @@ def run_bounded_command(
             # Closing job handle with KILL_ON_JOB_CLOSE also ensures any lingering grandchild exits
             job.terminate_and_close()
             tree_terminated = True
+        elif posix_pgid is not None:
+            # Sweep any surviving child/grandchild in the owned process group even if parent exited early
+            try:
+                os.killpg(posix_pgid, signal.SIGKILL)
+                tree_terminated = True
+            except ProcessLookupError:
+                pass
+            except OSError:
+                pass
 
     t_out.join(timeout=3.0)
     t_err.join(timeout=3.0)
@@ -385,6 +398,7 @@ class ManagedProcessHandle:
                 job.close()
         else:
             self.cleanup_mechanism = "posix_process_group"
+        self._posix_pgid: Optional[int] = self.proc.pid if os.name != "nt" else None
 
     @property
     def pid(self) -> int:
@@ -398,9 +412,11 @@ class ManagedProcessHandle:
             if self._job is not None:
                 self._job.terminate_and_close()
                 self._job = None
-            elif os.name != "nt":
+            elif self._posix_pgid is not None:
                 try:
-                    os.killpg(os.getpgid(self.proc.pid), signal.SIGTERM)
+                    os.killpg(self._posix_pgid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
                 except OSError:
                     self.proc.terminate()
             else:
@@ -408,9 +424,11 @@ class ManagedProcessHandle:
             try:
                 self.proc.wait(timeout=timeout_s)
             except subprocess.TimeoutExpired:
-                if os.name != "nt":
+                if self._posix_pgid is not None:
                     try:
-                        os.killpg(os.getpgid(self.proc.pid), signal.SIGKILL)
+                        os.killpg(self._posix_pgid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
                     except OSError:
                         self.proc.kill()
                 else:
@@ -422,4 +440,12 @@ class ManagedProcessHandle:
         if self._job is not None:
             self._job.terminate_and_close()
             self._job = None
+        if self._posix_pgid is not None:
+            # Guarantee any descendant that ignored SIGTERM or outlived parent is killed
+            try:
+                os.killpg(self._posix_pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                pass
         return self.proc.poll() is not None, self.proc.returncode

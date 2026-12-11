@@ -4,11 +4,13 @@ on:
   push:
     branches:
       - master
+      - phase6-linux-descendant-cleanup
     tags:
       - 'v*'
   pull_request:
     branches:
       - master
+      - phase6-linux-descendant-cleanup
   workflow_dispatch:
     inputs:
       release_channel:
