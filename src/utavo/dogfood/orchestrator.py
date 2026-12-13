@@ -212,7 +212,8 @@ class DogfoodOrchestrator:
 
                 if sr.screenshot_id and sr.verdict == DogfoodVerdict.PASSED:
                     screenshot_count += 1
-                    run.screenshots.append(record_screenshot_provenance(run_id, step.id, sr.observation, scenario_id=scenario.id))
+                    shot_meta = sr.observation.get("screenshot") if isinstance(sr.observation.get("screenshot"), dict) else sr.observation
+                    run.screenshots.append(record_screenshot_provenance(run_id, step.id, shot_meta, scenario_id=scenario.id))
 
                 run.step_results.append(sr)
                 if progress_callback:

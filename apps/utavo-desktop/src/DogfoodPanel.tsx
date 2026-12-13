@@ -16,6 +16,7 @@ interface Props {
 export const DogfoodPanel: React.FC<Props> = ({ busy, onCancel }) => {
   const [localBusy, setLocalBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [capabilities, setCapabilities] = useState<any>(null);
   const [scenarios, setScenarios] = useState<any[]>([]);
   const [selectedScenarioId, setSelectedScenarioId] = useState<string>("");
@@ -26,6 +27,21 @@ export const DogfoodPanel: React.FC<Props> = ({ busy, onCancel }) => {
   const [evidenceDetail, setEvidenceDetail] = useState<any>(null);
   const [compareRunB, setCompareRunB] = useState<string>("");
   const [compareResult, setCompareResult] = useState<any>(null);
+
+  // Guided Scenario Creator / Editor state
+  const [showBuilder, setShowBuilder] = useState(false);
+  const [formId, setFormId] = useState("DESKTOP-WORKFLOW-01");
+  const [formName, setFormName] = useState("Desktop Application Qualification");
+  const [formProduct, setFormProduct] = useState("WorkCtl");
+  const [formExe, setFormExe] = useState("");
+  const [formArgs, setFormArgs] = useState("");
+  const [formProvider, setFormProvider] = useState("desktop");
+  const [formBackend, setFormBackend] = useState("hybrid");
+  const [formAuthority, setFormAuthority] = useState("DISPOSABLE_STATE_MUTATION");
+  const [formObserveOcr, setFormObserveOcr] = useState(true);
+  const [formExpectedToken, setFormExpectedToken] = useState("Ready");
+  const [formScenarioFile, setFormScenarioFile] = useState("");
+  const [exportOutPath, setExportOutPath] = useState("");
 
   const runDf = async (args: string[]): Promise<any> => {
     setLocalBusy(true);
@@ -82,6 +98,24 @@ export const DogfoodPanel: React.FC<Props> = ({ busy, onCancel }) => {
     if (detail) setScenarioDetail(detail);
   };
 
+  const validateScenarioFile = async () => {
+    if (!formScenarioFile.trim()) return;
+    const res = await runDf(["dogfood", "scenario", "validate", formScenarioFile.trim(), "--json"]);
+    if (res) {
+      setStatusMsg(res.valid ? `Valid scenario (${formScenarioFile})` : `Validation failed: ${(res.issues || []).length} issue(s)`);
+    }
+  };
+
+  const registerScenarioFile = async () => {
+    if (!formScenarioFile.trim()) return;
+    const res = await runDf(["dogfood", "scenario", "register", formScenarioFile.trim(), "--json"]);
+    if (res) {
+      setStatusMsg(`Registered scenario ${res.id || formScenarioFile}`);
+      await refreshAll();
+      if (res.id) await inspectScenario(res.id);
+    }
+  };
+
   const approveScenario = async () => {
     if (!selectedScenarioId) return;
     await runDf([
@@ -93,17 +127,31 @@ export const DogfoodPanel: React.FC<Props> = ({ busy, onCancel }) => {
       "utavo-desktop",
       "--json",
     ]);
+    setStatusMsg(`Approved ${selectedScenarioId}`);
     await inspectScenario(selectedScenarioId);
   };
 
   const executeScenario = async () => {
     if (!selectedScenarioId) return;
+    setStatusMsg(`Running ${selectedScenarioId}...`);
     const result = await runDf(["dogfood", "run", selectedScenarioId, "--json"]);
     if (result) {
       setRunDetail(result);
-      if (result.run_id) setSelectedRunId(result.run_id);
+      if (result.run_id) {
+        setSelectedRunId(result.run_id);
+        const ev = await runDf(["dogfood", "evidence", result.run_id, "--json"]);
+        if (ev) setEvidenceDetail(ev);
+      }
+      setStatusMsg(`Run ${result.run_id || ""} finished: ${result.verdict || "DONE"}`);
       await refreshAll();
     }
+  };
+
+  const cancelActiveRun = async () => {
+    if (selectedRunId) {
+      await runDf(["dogfood", "cancel", selectedRunId, "--json"]);
+    }
+    onCancel();
   };
 
   const inspectRun = async (rid: string) => {
@@ -125,23 +173,78 @@ export const DogfoodPanel: React.FC<Props> = ({ busy, onCancel }) => {
     if (cmp) setCompareResult(cmp);
   };
 
+  const exportEvidence = async () => {
+    if (!selectedRunId || !exportOutPath.trim()) return;
+    const res = await runDf(["dogfood", "export", selectedRunId, "--out", exportOutPath.trim(), "--json"]);
+    if (res) {
+      setStatusMsg(`Exported evidence for ${selectedRunId} to ${exportOutPath.trim()}`);
+    }
+  };
+
+  const buildGuidedPreview = () => ({
+    schema_version: 1,
+    id: formId,
+    name: formName,
+    target: {
+      kind: formProvider === "desktop" ? "desktop_application" : formProvider === "http" ? "local_http_service" : "cli_application",
+      product: formProduct,
+      executable: formExe || "<target-executable>",
+      args: formArgs.trim() ? formArgs.trim().split(/\s+/) : [],
+    },
+    execution: {
+      provider: formProvider,
+      desktop_backend: formBackend,
+      timeout_seconds: 60,
+      step_timeout_seconds: 15,
+    },
+    scope: {
+      authority_level: formAuthority,
+      disposable_state_required: formAuthority !== "READ_ONLY",
+      network: "disabled",
+    },
+    steps: [
+      { id: "launch", action: "launch_application" },
+      { id: "focus", action: "focus", params: { bring_to_front: true } },
+      { id: "shot", action: "capture_screenshot" },
+      ...(formObserveOcr ? [{ id: "ocr", action: "observe_text" }] : []),
+      { id: "close", action: "close_application" },
+    ],
+    assertions: [
+      { id: "a_shot", type: "screenshot_valid", target: "shot" },
+      ...(formObserveOcr ? [{ id: "a_ocr", type: "ocr_text_contains", target: "ocr", expected: formExpectedToken }] : []),
+      { id: "a_clean", type: "no_residual_owned_session" },
+    ],
+  });
+
   const isDisabled = busy || localBusy;
+  const ocrSteps = (runDetail?.step_results || []).filter(
+    (s: any) => s.action === "observe_text" || s.observation?.observed_text
+  );
 
   return (
     <section className="eng-panel">
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
         <h2>Operational Dogfood Workbench</h2>
         <div style={{ display: "flex", gap: 8 }}>
+          <button disabled={isDisabled} onClick={() => setShowBuilder(!showBuilder)}>
+            {showBuilder ? "Hide Scenario Builder" : "New / Register Scenario"}
+          </button>
           <button disabled={isDisabled} onClick={() => void refreshAll()}>
             Refresh Providers, Scenarios &amp; Runs
           </button>
           {isDisabled && (
-            <button onClick={onCancel} className="eng-badge-fail">
+            <button onClick={() => void cancelActiveRun()} className="eng-badge-fail">
               Cancel Run
             </button>
           )}
         </div>
       </div>
+
+      {statusMsg && (
+        <div style={{ padding: 8, marginBottom: 10, borderRadius: 6, background: "rgba(56,139,253,0.15)", fontSize: 12 }}>
+          {statusMsg}
+        </div>
+      )}
 
       {error && (
         <div className="eng-badge-fail" style={{ padding: 8, marginBottom: 10, borderRadius: 6 }}>
@@ -165,13 +268,70 @@ export const DogfoodPanel: React.FC<Props> = ({ busy, onCancel }) => {
         </div>
       )}
 
+      {showBuilder && (
+        <div style={{ marginBottom: 12, padding: 10, border: "1px solid rgba(128,128,128,0.3)", borderRadius: 8 }}>
+          <h3 style={{ margin: "0 0 8px 0" }}>Register / Validate External Scenario or Draft Desktop Workflow</h3>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+            <input
+              placeholder="Path to scenario JSON file (e.g. qualification_packs/workctl/WORKCTL-D-TERMINAL-EXEC-01.json)"
+              value={formScenarioFile}
+              onChange={(e) => setFormScenarioFile(e.target.value)}
+              style={{ flex: 1, minWidth: 320 }}
+            />
+            <button disabled={isDisabled || !formScenarioFile.trim()} onClick={() => void validateScenarioFile()}>
+              Validate File
+            </button>
+            <button disabled={isDisabled || !formScenarioFile.trim()} onClick={() => void registerScenarioFile()}>
+              Register File
+            </button>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 8, fontSize: 12 }}>
+            <label>Scenario ID<input value={formId} onChange={(e) => setFormId(e.target.value)} style={{ width: "100%" }} /></label>
+            <label>Product<input value={formProduct} onChange={(e) => setFormProduct(e.target.value)} style={{ width: "100%" }} /></label>
+            <label>Provider
+              <select value={formProvider} onChange={(e) => setFormProvider(e.target.value)} style={{ width: "100%" }}>
+                <option value="desktop">desktop</option>
+                <option value="cli">cli</option>
+                <option value="http">http</option>
+              </select>
+            </label>
+            <label>Desktop Backend
+              <select value={formBackend} onChange={(e) => setFormBackend(e.target.value)} style={{ width: "100%" }}>
+                <option value="hybrid">hybrid (UIA + Visual/OCR)</option>
+                <option value="uia">uia</option>
+                <option value="webview2_cdp">webview2_cdp</option>
+              </select>
+            </label>
+            <label>Authority Scope
+              <select value={formAuthority} onChange={(e) => setFormAuthority(e.target.value)} style={{ width: "100%" }}>
+                <option value="READ_ONLY">READ_ONLY</option>
+                <option value="DISPOSABLE_STATE_MUTATION">DISPOSABLE_STATE_MUTATION</option>
+              </select>
+            </label>
+            <label>Executable Path<input value={formExe} onChange={(e) => setFormExe(e.target.value)} placeholder="C:\\path\\to\\app.exe" style={{ width: "100%" }} /></label>
+            <label>Arguments<input value={formArgs} onChange={(e) => setFormArgs(e.target.value)} placeholder="--cwd ... --settings-path ..." style={{ width: "100%" }} /></label>
+            <label style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 14 }}>
+              <input type="checkbox" checked={formObserveOcr} onChange={(e) => setFormObserveOcr(e.target.checked)} />
+              Enable Visual / OCR Observation
+            </label>
+            {formObserveOcr && (
+              <label>Expected OCR Token<input value={formExpectedToken} onChange={(e) => setFormExpectedToken(e.target.value)} style={{ width: "100%" }} /></label>
+            )}
+          </div>
+          <details style={{ marginTop: 8 }}>
+            <summary style={{ cursor: "pointer", fontSize: 12 }}>Preview Generated Scenario JSON</summary>
+            <pre style={{ maxHeight: 160, overflow: "auto", fontSize: 11 }}>{JSON.stringify(buildGuidedPreview(), null, 2)}</pre>
+          </details>
+        </div>
+      )}
+
       <div style={{ marginBottom: 12, padding: 10, border: "1px solid rgba(128,128,128,0.3)", borderRadius: 8 }}>
         <h3 style={{ margin: "0 0 8px 0" }}>Scenario Selection, Governance &amp; Execution</h3>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
           <select
             value={selectedScenarioId}
             onChange={(e) => void inspectScenario(e.target.value)}
-            style={{ minWidth: 260 }}
+            style={{ minWidth: 280 }}
           >
             <option value="">-- Select Registered Dogfood Scenario ({scenarios.length}) --</option>
             {scenarios.map((s: any) => (
@@ -189,14 +349,26 @@ export const DogfoodPanel: React.FC<Props> = ({ busy, onCancel }) => {
         </div>
 
         {scenarioDetail && (
-          <pre style={{ marginTop: 8, maxHeight: 160, overflow: "auto", fontSize: 11 }}>
-            {JSON.stringify(scenarioDetail, null, 2)}
-          </pre>
+          <div style={{ marginTop: 8, fontSize: 12 }}>
+            <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 6 }}>
+              <span><strong>Product:</strong> {scenarioDetail.scenario?.target?.product || scenarioDetail.target?.product}</span>
+              <span><strong>Provider:</strong> {scenarioDetail.scenario?.execution?.provider || scenarioDetail.execution?.provider}</span>
+              <span><strong>Backend:</strong> {scenarioDetail.scenario?.execution?.desktop_backend || scenarioDetail.execution?.desktop_backend || "auto"}</span>
+              <span><strong>Scope:</strong> {scenarioDetail.scenario?.scope?.authority_level || scenarioDetail.scope?.authority_level}</span>
+              <span><strong>Approval:</strong> {scenarioDetail.approval ? `APPROVED by ${scenarioDetail.approval.approved_by}` : "UNAPPROVED"}</span>
+            </div>
+            <details>
+              <summary style={{ cursor: "pointer" }}>Raw Scenario &amp; Approval Binding JSON</summary>
+              <pre style={{ marginTop: 6, maxHeight: 160, overflow: "auto", fontSize: 11 }}>
+                {JSON.stringify(scenarioDetail, null, 2)}
+              </pre>
+            </details>
+          </div>
         )}
       </div>
 
       <div style={{ marginBottom: 12, padding: 10, border: "1px solid rgba(128,128,128,0.3)", borderRadius: 8 }}>
-        <h3 style={{ margin: "0 0 8px 0" }}>Historical Runs, Step/Assertion Trace &amp; Evidence</h3>
+        <h3 style={{ margin: "0 0 8px 0" }}>Run Timeline, Screenshots, OCR, Assertions &amp; Evidence Export</h3>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
           <select
             value={selectedRunId}
@@ -225,41 +397,116 @@ export const DogfoodPanel: React.FC<Props> = ({ busy, onCancel }) => {
           <button disabled={isDisabled || !selectedRunId || !compareRunB} onClick={() => void compareRuns()}>
             Compare Runs
           </button>
+          <input
+            placeholder="Export path (e.g. C:\\temp\\run_evidence.zip)"
+            value={exportOutPath}
+            onChange={(e) => setExportOutPath(e.target.value)}
+            style={{ minWidth: 220 }}
+          />
+          <button disabled={isDisabled || !selectedRunId || !exportOutPath.trim()} onClick={() => void exportEvidence()}>
+            Export Evidence
+          </button>
         </div>
 
         {runDetail && (
           <div style={{ fontSize: 12 }}>
-            <div style={{ marginBottom: 6 }}>
+            <div style={{ marginBottom: 8, padding: 8, borderRadius: 6, background: "rgba(128,128,128,0.1)" }}>
               <strong>Verdict:</strong> {runDetail.verdict} |{" "}
               <strong>Duration:</strong> {Math.round(runDetail.duration_ms || 0)} ms |{" "}
-              <strong>Cleanup:</strong> {runDetail.cleanup_receipt?.succeeded ? "OK" : "FAILED"} |{" "}
+              <strong>Cleanup:</strong> {runDetail.cleanup_receipt?.succeeded ? "OK" : "FAILED"} (residual PIDs: {(runDetail.cleanup_receipt?.residual_pids || []).length}) |{" "}
               <strong>Screenshots:</strong> {(runDetail.screenshots || []).length}
             </div>
+
             {Array.isArray(runDetail.step_results) && runDetail.step_results.length > 0 && (
-              <div style={{ marginBottom: 6 }}>
-                <strong>Steps:</strong>{" "}
-                {runDetail.step_results.map((st: any) => `${st.step_id}[${st.action}:${st.verdict}]`).join(" -> ")}
+              <div style={{ marginBottom: 10 }}>
+                <strong>Action Timeline ({runDetail.step_results.length} steps)</strong>
+                <table style={{ width: "100%", borderCollapse: "collapse", marginTop: 4, fontSize: 11 }}>
+                  <thead>
+                    <tr style={{ textAlign: "left", borderBottom: "1px solid rgba(128,128,128,0.3)" }}>
+                      <th>Step</th><th>Action</th><th>Capability</th><th>Verdict</th><th>Duration</th><th>Note</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {runDetail.step_results.map((st: any) => (
+                      <tr key={st.step_id} style={{ borderBottom: "1px solid rgba(128,128,128,0.15)" }}>
+                        <td>{st.step_id}</td>
+                        <td>{st.action}</td>
+                        <td>{st.capability || "-"}</td>
+                        <td>{st.verdict}</td>
+                        <td>{Math.round(st.duration_ms || 0)} ms</td>
+                        <td>{st.error || ""}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
+
             {Array.isArray(runDetail.assertion_results) && runDetail.assertion_results.length > 0 && (
-              <div style={{ marginBottom: 6 }}>
-                <strong>Assertions:</strong>{" "}
-                {runDetail.assertion_results.map((asrt: any) => `${asrt.assertion_id}:${asrt.verdict}`).join(", ")}
+              <div style={{ marginBottom: 10 }}>
+                <strong>Independent Assertions ({runDetail.assertion_results.length})</strong>
+                <table style={{ width: "100%", borderCollapse: "collapse", marginTop: 4, fontSize: 11 }}>
+                  <thead>
+                    <tr style={{ textAlign: "left", borderBottom: "1px solid rgba(128,128,128,0.3)" }}>
+                      <th>ID</th><th>Type</th><th>Verdict</th><th>Message</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {runDetail.assertion_results.map((a: any) => (
+                      <tr key={a.assertion_id} style={{ borderBottom: "1px solid rgba(128,128,128,0.15)" }}>
+                        <td>{a.assertion_id}</td>
+                        <td>{a.type}</td>
+                        <td>{a.verdict}</td>
+                        <td>{a.message}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {ocrSteps.length > 0 && (
+              <div style={{ marginBottom: 10 }}>
+                <strong>OCR Observations</strong>
+                {ocrSteps.map((s: any) => (
+                  <pre key={s.step_id} style={{ maxHeight: 100, overflow: "auto", fontSize: 11, margin: "4px 0" }}>
+                    [{s.step_id}] {s.observation?.observed_text || "(empty)"}
+                  </pre>
+                ))}
+              </div>
+            )}
+
+            {Array.isArray(runDetail.screenshots) && runDetail.screenshots.length > 0 && (
+              <div style={{ marginBottom: 10 }}>
+                <strong>Screenshot Provenance ({runDetail.screenshots.length})</strong>
+                <ul style={{ margin: "4px 0", paddingLeft: 18, fontSize: 11 }}>
+                  {runDetail.screenshots.map((sp: any, idx: number) => (
+                    <li key={idx}>
+                      <strong>{sp.step_id}</strong>: <code>{sp.file_path}</code> (sha256: {(sp.sha256 || "").slice(0, 16)}...)
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
           </div>
         )}
 
         {evidenceDetail && (
-          <pre style={{ marginTop: 8, maxHeight: 160, overflow: "auto", fontSize: 11 }}>
-            {JSON.stringify(evidenceDetail, null, 2)}
-          </pre>
+          <details style={{ marginTop: 6 }}>
+            <summary style={{ cursor: "pointer", fontSize: 12 }}>Raw Evidence &amp; Process Cleanup JSON</summary>
+            <pre style={{ marginTop: 6, maxHeight: 160, overflow: "auto", fontSize: 11 }}>
+              {JSON.stringify(evidenceDetail, null, 2)}
+            </pre>
+          </details>
         )}
 
         {compareResult && (
-          <pre style={{ marginTop: 8, maxHeight: 160, overflow: "auto", fontSize: 11 }}>
-            {JSON.stringify(compareResult, null, 2)}
-          </pre>
+          <details open style={{ marginTop: 6 }}>
+            <summary style={{ cursor: "pointer", fontSize: 12 }}>Run Comparison Result</summary>
+            <pre style={{ marginTop: 6, maxHeight: 160, overflow: "auto", fontSize: 11 }}>
+              {JSON.stringify(compareResult, null, 2)}
+            </pre>
+          </details>
         )}
       </div>
     </section>

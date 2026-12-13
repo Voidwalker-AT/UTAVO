@@ -17,33 +17,47 @@ DOGFOOD_SCHEMA_VERSION = 1
 SUPPORTED_TARGET_KINDS = frozenset({"cli_application", "desktop_application", "http_service", "hybrid_application"})
 SUPPORTED_INTERACTION_PROVIDERS = frozenset({"cli", "desktop", "http"})
 SUPPORTED_RUNTIME_PROVIDERS = frozenset({"auto", "native", "ulvo"})
-SUPPORTED_DESKTOP_BACKENDS = frozenset({"auto", "uia", "webview2_cdp"})
+SUPPORTED_DESKTOP_BACKENDS = frozenset({"auto", "uia", "webview2_cdp", "hybrid"})
 SUPPORTED_NETWORK_MODES = frozenset({"disabled", "loopback_only", "explicitly_approved"})
 
 SUPPORTED_ACTIONS = frozenset({
     "run_command", "launch_process", "wait_for_exit", "terminate_process",
-    "launch_application", "attach_application", "discover_windows", "enumerate_controls",
-    "read_control_state", "activate_control", "enter_text", "select_option",
-    "navigate_view", "wait_for_state", "detect_error_dialogs", "capture_screenshot",
+    "launch_application", "attach_application", "restart_application",
+    "discover_windows", "inspect_window", "enumerate_controls", "find_control",
+    "read_control_state", "activate_control", "click", "focus",
+    "enter_text", "type_text", "send_keys", "scroll", "select", "select_option",
+    "navigate_view", "wait_for_state", "detect_error_dialogs",
+    "capture_screenshot", "observe_text", "clipboard_read", "clipboard_write",
+    "resize_window", "minimize_window", "restore_window",
     "close_application", "http_request", "write_disposable_file", "sleep", "observe_state",
 })
 
 DESKTOP_ONLY_ACTIONS = frozenset({
-    "launch_application", "attach_application", "discover_windows", "enumerate_controls",
-    "read_control_state", "activate_control", "enter_text", "select_option",
-    "navigate_view", "wait_for_state", "detect_error_dialogs", "capture_screenshot",
+    "launch_application", "attach_application", "restart_application",
+    "discover_windows", "inspect_window", "enumerate_controls", "find_control",
+    "read_control_state", "activate_control", "click", "focus",
+    "enter_text", "type_text", "send_keys", "scroll", "select", "select_option",
+    "navigate_view", "wait_for_state", "detect_error_dialogs",
+    "capture_screenshot", "observe_text", "clipboard_read", "clipboard_write",
+    "resize_window", "minimize_window", "restore_window",
     "close_application",
 })
 
 HTTP_ONLY_ACTIONS = frozenset({"http_request"})
 MUTATING_ACTIONS = frozenset({
-    "write_disposable_file", "activate_control", "enter_text", "select_option",
-    "navigate_view", "http_request",
+    "write_disposable_file", "activate_control", "click", "enter_text", "type_text",
+    "send_keys", "scroll", "select", "select_option", "navigate_view",
+    "clipboard_write", "resize_window", "minimize_window", "restore_window",
+    "restart_application", "http_request",
 })
 
 SUPPORTED_ASSERTIONS = frozenset({
-    "process_exists", "process_exited", "exit_code_equals", "window_exists",
-    "control_exists", "control_state_equals", "visible_text_contains", "visible_text_not_contains",
+    "process_exists", "process_exited", "process_tree_healthy", "exit_code_equals",
+    "window_exists", "window_bounds_changed", "control_exists", "control_state_equals",
+    "visible_text_contains", "visible_text_not_contains",
+    "ocr_text_contains", "ocr_text_not_contains",
+    "visual_changed", "visual_unchanged", "template_matches", "screenshot_valid",
+    "clipboard_equals", "clipboard_contains",
     "file_exists", "file_not_exists", "file_hash_equals", "file_unchanged",
     "directory_unchanged", "json_field_equals", "json_schema_matches", "database_record_exists",
     "persisted_state_equals", "http_status_equals", "target_version_equals",
@@ -52,7 +66,8 @@ SUPPORTED_ASSERTIONS = frozenset({
 })
 
 SELECTOR_ALLOWED_KEYS = frozenset({
-    "role", "name", "automation_id", "text", "css", "control_type", "index", "window_title"
+    "role", "name", "automation_id", "text", "css", "control_type", "class_name",
+    "index", "window_title", "rel_x", "rel_y", "region",
 })
 MAX_SCENARIO_TIMEOUT_SECONDS = 3600.0
 MAX_STEP_TIMEOUT_SECONDS = 900.0
@@ -140,13 +155,21 @@ class DogfoodSelector(BaseModel):
     text: Optional[str] = None
     css: Optional[str] = None
     control_type: Optional[str] = None
+    class_name: Optional[str] = None
     window_title: Optional[str] = None
     index: Optional[int] = None
+    rel_x: Optional[int] = None
+    rel_y: Optional[int] = None
+    region: Optional[Dict[str, Any]] = None
 
     def is_empty(self) -> bool:
         return not any(
             v is not None and (not isinstance(v, str) or v.strip() != "")
-            for v in (self.role, self.name, self.automation_id, self.text, self.css, self.control_type, self.window_title)
+            for v in (
+                self.role, self.name, self.automation_id, self.text, self.css,
+                self.control_type, self.class_name, self.window_title,
+                self.rel_x, self.rel_y, self.region,
+            )
         )
 
 
@@ -273,6 +296,9 @@ class StepResult(BaseModel):
     action: str
     phase: str = "operation"
     verdict: DogfoodVerdict
+    provider: Optional[str] = None
+    capability: Optional[str] = None
+    backend: Optional[str] = None
     started_at: Optional[str] = None
     finished_at: Optional[str] = None
     duration_ms: float = 0.0
@@ -497,6 +523,29 @@ def validate_scenario_dict(raw: Dict[str, Any]) -> Tuple[Optional[DogfoodScenari
             sec = step.params.get("seconds")
             if not isinstance(sec, (int, float)) or sec < 0 or sec > MAX_STEP_TIMEOUT_SECONDS:
                 issues.append(ScenarioValidationIssue(code="invalid_sleep_seconds", path=f"$.steps[{idx}].params.seconds", message="sleep seconds must be >= 0 and <= MAX_STEP_TIMEOUT_SECONDS"))
+        if step.action == "type_text" and step.value is None:
+            issues.append(ScenarioValidationIssue(code="missing_value", path=f"$.steps[{idx}].value", message="type_text requires a string value"))
+        if step.action == "send_keys":
+            keys_val = step.value if step.value is not None else step.params.get("keys")
+            if not isinstance(keys_val, str) or not keys_val.strip():
+                issues.append(ScenarioValidationIssue(code="missing_keys", path=f"$.steps[{idx}].value", message="send_keys requires value or params.keys"))
+            else:
+                low_k = keys_val.lower().replace(" ", "")
+                if any(bad in low_k for bad in ("ctrl+alt+del", "ctrl+shift+esc", "win+", "lwin", "rwin")):
+                    issues.append(ScenarioValidationIssue(code="forbidden_key_chord", path=f"$.steps[{idx}].value", message=f"OS-reserved key chord rejected: {keys_val!r}"))
+        if step.action == "click":
+            has_sel = step.selector is not None and not step.selector.is_empty()
+            has_coords = ("rel_x" in step.params and "rel_y" in step.params)
+            if not has_sel and not has_coords:
+                issues.append(ScenarioValidationIssue(code="missing_click_target", path=f"$.steps[{idx}]", message="click requires a non-empty selector or params.rel_x/rel_y"))
+        if step.action == "resize_window":
+            w = step.params.get("width")
+            h = step.params.get("height")
+            if not isinstance(w, int) or not isinstance(h, int) or w < 100 or h < 100:
+                issues.append(ScenarioValidationIssue(code="invalid_window_size", path=f"$.steps[{idx}].params", message="resize_window requires integer width >= 100 and height >= 100"))
+        if step.action == "scroll" and "direction" in step.params:
+            if str(step.params.get("direction")).lower() not in {"up", "down", "left", "right"}:
+                issues.append(ScenarioValidationIssue(code="invalid_scroll_direction", path=f"$.steps[{idx}].params.direction", message="scroll direction must be up, down, left, or right"))
         if step.action == "http_request":
             if not (step.params.get("url") or scenario.target.base_url):
                 issues.append(ScenarioValidationIssue(code="missing_url", path=f"$.steps[{idx}].params.url", message="http_request requires params.url or target.base_url"))

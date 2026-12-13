@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -21,6 +22,7 @@ from .models import (
 )
 from .provider_base import DogfoodInteractionProvider, expand_placeholders
 from .safety import get_windows_process_creation_time, sha256_file
+from .visual_obs import analyze_screenshot, match_template
 
 
 def snapshot_directory(path: Path) -> Dict[str, str]:
@@ -37,20 +39,38 @@ def snapshot_directory(path: Path) -> Dict[str, str]:
     return out
 
 
+_MISSING = object()
+_JSON_PATH_TOKEN_RE = re.compile(r"([^[.\]]+)|\[(\d+)\]")
+
+
 def _json_path_get(data: Any, path_expr: str) -> Any:
+    """Strictly resolve dot/bracket JSONPath expressions; returns _MISSING if absent or mismatched."""
+    if data is None:
+        return _MISSING
+    expr = (path_expr or "").strip()
+    if not expr:
+        return data
+    # Reject malformed bracket expressions (e.g., negative, non-numeric, unclosed)
+    stripped = _JSON_PATH_TOKEN_RE.sub("", expr).replace(".", "")
+    if stripped:
+        return _MISSING
     cur = data
-    for part in path_expr.split("."):
-        if not part:
-            continue
-        if isinstance(cur, dict):
-            cur = cur.get(part)
-        elif isinstance(cur, list):
-            try:
-                cur = cur[int(part)]
-            except Exception:
-                return None
+    for m in _JSON_PATH_TOKEN_RE.finditer(expr):
+        key, idx = m.group(1), m.group(2)
+        if key is not None:
+            if isinstance(cur, dict) and key in cur:
+                cur = cur[key]
+            else:
+                return _MISSING
         else:
-            return None
+            if isinstance(cur, list):
+                i = int(idx)
+                if 0 <= i < len(cur):
+                    cur = cur[i]
+                else:
+                    return _MISSING
+            else:
+                return _MISSING
     return cur
 
 
@@ -184,15 +204,18 @@ def evaluate_assertion(
 
         if atype in {"json_field_equals", "persisted_state_equals"}:
             data = None
-            if params.get("file_path"):
-                fp = Path(expand_placeholders(str(params["file_path"]), variables))
+            st = _step_by_id(step_results, assertion.target or params.get("step_id"))
+            fp_raw = params.get("file_path") or (assertion.target if (assertion.target and st is None) else None)
+            if fp_raw:
+                fp = Path(expand_placeholders(str(fp_raw), variables))
                 if fp.is_file():
                     data = json.loads(fp.read_text(encoding="utf-8-sig"))
-            else:
-                st = _step_by_id(step_results, assertion.target or params.get("step_id"))
-                data = st.observation.get("parsed_json") if st else None
+            elif st is not None:
+                data = st.observation.get("parsed_json") if "parsed_json" in st.observation else st.observation
             field_path = str(params.get("field", ""))
-            actual = _json_path_get(data, field_path) if field_path else data
+            actual = _json_path_get(data, field_path) if field_path else (data if data is not None else _MISSING)
+            if actual is _MISSING:
+                return _mk(False, None, f"{field_path or '$'} is missing (cannot satisfy assertion)")
             op = str(params.get("operator", "eq"))
             if op == "gte":
                 ok = actual is not None and actual >= expected
@@ -280,6 +303,101 @@ def evaluate_assertion(
             text_repr = json.dumps(parsed, ensure_ascii=True)
             ok = str(expected) in text_repr
             return _mk(ok, ok, f"resource_identity {expected!r} in output -> {ok}")
+
+        if atype == "screenshot_valid":
+            st = _step_by_id(step_results, assertion.target or params.get("step_id"))
+            fp = Path(str(st.observation.get("file_path", ""))) if (st and isinstance(st.observation, dict)) else None
+            if fp is None or not fp.is_file():
+                return _mk(False, None, "Mandatory screenshot file is missing")
+            analysis = analyze_screenshot(fp)
+            ok = bool(analysis.get("valid", False))
+            return _mk(ok, {"width": analysis.get("width"), "height": analysis.get("height"), "pixel_std": analysis.get("pixel_std")}, f"screenshot_valid={ok}")
+
+        if atype in {"visual_changed", "visual_unchanged"}:
+            shots = provider._last_observation.get("screenshots") or {}
+            before_id = params.get("before_step")
+            after_id = params.get("after_step") or assertion.target
+            p_before = Path(shots[before_id]) if before_id and before_id in shots else None
+            p_after = Path(shots[after_id]) if after_id and after_id in shots else None
+            if p_before is None or p_after is None or not p_before.is_file() or not p_after.is_file():
+                return _mk(False, None, f"{atype} requires valid before_step and after_step screenshots")
+            analysis = analyze_screenshot(p_after, prev_image_path=p_before)
+            diff_info = analysis.get("diff") or {}
+            changed = bool(diff_info.get("visual_changed", False))
+            min_frac = float(params.get("min_changed_fraction", 0.0005))
+            frac = float(diff_info.get("changed_fraction", 0.0))
+            if atype == "visual_changed":
+                ok = bool(analysis.get("valid")) and (frac >= min_frac)
+            else:
+                ok = bool(analysis.get("valid")) and (not changed or frac < min_frac)
+            return _mk(ok, diff_info, f"{atype}={ok} (changed_fraction={frac})")
+
+        if atype == "template_matches":
+            shots = provider._last_observation.get("screenshots") or {}
+            step_id = assertion.target or params.get("step_id")
+            p_shot = Path(shots[step_id]) if step_id and step_id in shots else None
+            tpl = Path(expand_placeholders(str(params.get("template_path", "")), variables))
+            if p_shot is None or not p_shot.is_file() or not tpl.is_file():
+                return _mk(False, None, "template_matches requires valid screenshot and template_path")
+            res = match_template(p_shot, tpl, threshold=float(params.get("threshold", 0.85)))
+            ok = bool(res.get("matched", False))
+            return _mk(ok, res, f"template_matches={ok} (score={res.get('score')})")
+
+        if atype in {"ocr_text_contains", "ocr_text_not_contains"}:
+            st = _step_by_id(step_results, assertion.target or params.get("step_id"))
+            obs_txt = ""
+            if st and isinstance(st.observation, dict) and st.observation.get("observed_text") is not None:
+                obs_txt = str(st.observation.get("observed_text", ""))
+            else:
+                raw_ocr = provider._last_observation.get("ocr_text")
+                if isinstance(raw_ocr, dict):
+                    obs_txt = str(raw_ocr.get("text", ""))
+                elif isinstance(raw_ocr, str):
+                    obs_txt = raw_ocr
+            if not obs_txt.strip():
+                return _mk(False, "", f"{atype}: no OCR text observed (missing observe_text evidence)")
+            needle = str(expected or "")
+            ignore_case = bool(params.get("ignore_case", True))
+            ignore_underscores = bool(params.get("ignore_underscores", True))
+            hay = obs_txt
+            nd = needle
+            if ignore_case:
+                hay = hay.lower()
+                nd = nd.lower()
+            if ignore_underscores:
+                hay = " ".join(hay.replace("_", " ").split())
+                nd = " ".join(nd.replace("_", " ").split())
+            found = (nd in hay) or (needle in obs_txt)
+            ok = found if atype == "ocr_text_contains" else (not found)
+            return _mk(ok, obs_txt[:500], f"{atype}({needle!r})={ok}")
+
+        if atype in {"clipboard_equals", "clipboard_contains"}:
+            st = _step_by_id(step_results, assertion.target or params.get("step_id"))
+            clip = ""
+            if st and isinstance(st.observation, dict) and st.observation.get("text") is not None:
+                clip = str(st.observation.get("text", ""))
+            else:
+                clip = str(provider._last_observation.get("clipboard_text", ""))
+            exp_s = str(expected or "")
+            ok = (clip.strip() == exp_s.strip()) if atype == "clipboard_equals" else (exp_s in clip)
+            return _mk(ok, clip[:300], f"{atype}={ok}")
+
+        if atype == "window_bounds_changed":
+            st = _step_by_id(step_results, assertion.target or params.get("step_id"))
+            before_b = (st.observation.get("before_bounds") if st and isinstance(st.observation, dict) else None) or provider._last_observation.get("before_window_bounds")
+            after_b = (st.observation.get("bounds") if st and isinstance(st.observation, dict) else None) or provider._last_observation.get("window_bounds")
+            if not before_b or not after_b:
+                return _mk(False, None, "window_bounds_changed requires before and after window bounds")
+            ok = (before_b.get("width") != after_b.get("width")) or (before_b.get("height") != after_b.get("height"))
+            return _mk(ok, {"before": before_b, "after": after_b}, f"window_bounds_changed={ok}")
+
+        if atype == "process_tree_healthy":
+            pid = int(params.get("pid") or (provider._binding.pid if provider._binding else 0))
+            alive = (get_windows_process_creation_time(pid) is not None) if (os.name == "nt" and pid > 0) else False
+            children = provider._last_observation.get("child_pids") or []
+            min_c = int(params.get("min_children", 0))
+            ok = alive and (len(children) >= min_c)
+            return _mk(ok, {"pid": pid, "alive": alive, "child_pids": children}, f"process_tree_healthy={ok}")
 
         if atype in {"no_unexpected_child_process", "no_residual_owned_session"}:
             residual = [h.pid for h in provider._managed_handles if h.poll() is None]
