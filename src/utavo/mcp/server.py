@@ -1105,12 +1105,9 @@ class UtavoMcpServer:
         if name == "list_workbench_runs":
             return gw.list_workbench_runs(str(a["project_id"]), limit=int(a.get("limit", 50)))
         elif name == "get_telemetry_status":
-            from ..telemetry import telemetry_status
-            return GatewayResponse.success(action="get_telemetry_status", data=telemetry_status())
+            return gw.get_telemetry_status()
         elif name == "export_diagnostic_bundle_preview":
-            from .. import __version__
-            from ..telemetry import export_manual_bundle
-            return GatewayResponse.success(action="export_diagnostic_bundle_preview", data=export_manual_bundle(__version__))
+            return gw.export_diagnostic_bundle_preview()
         if name == "compare_workbench_runs":
             return gw.compare_workbench_runs(str(a["run_id_a"]), str(a["run_id_b"]))
         if name == "inspect_providers":

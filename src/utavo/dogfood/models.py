@@ -1,4 +1,4 @@
-﻿"""UTAVO Dogfood Engine — foundational domain models, schema, and validation."""
+"""UTAVO Dogfood Engine — foundational domain models, schema, and validation."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 DOGFOOD_SCHEMA_VERSION = 1
 
@@ -94,6 +94,7 @@ AUTHORITY_RANK: Dict[InteractionAuthorityLevel, int] = {
 
 
 class DogfoodTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     kind: str = "cli_application"
     product: str
     version: Optional[str] = None
@@ -111,6 +112,7 @@ class DogfoodTarget(BaseModel):
 
 
 class DogfoodExecutionConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     provider: str = "cli"
     runtime_provider: str = "native"
     desktop_backend: str = "auto"
@@ -121,6 +123,7 @@ class DogfoodExecutionConfig(BaseModel):
 
 
 class DogfoodScope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     authority_level: InteractionAuthorityLevel = InteractionAuthorityLevel.READ_ONLY
     target_source_mutation: bool = False
     disposable_state_required: bool = True
@@ -130,6 +133,7 @@ class DogfoodScope(BaseModel):
 
 
 class DogfoodSelector(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     role: Optional[str] = None
     name: Optional[str] = None
     automation_id: Optional[str] = None
@@ -147,6 +151,7 @@ class DogfoodSelector(BaseModel):
 
 
 class DogfoodStep(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     id: str
     action: str
     description: str = ""
@@ -161,6 +166,7 @@ class DogfoodStep(BaseModel):
 
 
 class DogfoodAssertion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     id: str
     type: str
     description: str = ""
@@ -173,6 +179,7 @@ class DogfoodAssertion(BaseModel):
 
 
 class DogfoodEvidencePolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     capture_screenshots: bool = True
     capture_stdout_stderr: bool = True
     capture_control_tree: bool = False
@@ -182,6 +189,7 @@ class DogfoodEvidencePolicy(BaseModel):
 
 
 class DogfoodCleanupPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     close_owned_application: bool = True
     terminate_descendants: bool = True
     remove_owned_disposable_state: bool = True
@@ -189,6 +197,7 @@ class DogfoodCleanupPolicy(BaseModel):
 
 
 class DogfoodScenario(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     schema_version: int = DOGFOOD_SCHEMA_VERSION
     id: str
     name: str
@@ -291,13 +300,21 @@ class AssertionResult(BaseModel):
 class ScreenshotProvenance(BaseModel):
     artifact_id: str
     run_id: str
+    scenario_id: str = ""
     step_id: str
     timestamp: str
     pid: Optional[int] = None
+    hwnd: Optional[int] = None
     process_executable: Optional[str] = None
     window_id: Optional[str] = None
     window_title: Optional[str] = None
     capture_method: str
+    capture_scope: str = "target_window"
+    width: int = 0
+    height: int = 0
+    success: bool = True
+    degraded: bool = False
+    error: Optional[str] = None
     file_path: str
     size_bytes: int
     sha256: str
@@ -421,6 +438,14 @@ def validate_scenario_dict(raw: Dict[str, Any]) -> Tuple[Optional[DogfoodScenari
         return None, ScenarioValidationResult(valid=False, issues=issues)
     try:
         scenario = DogfoodScenario.model_validate(raw)
+    except ValidationError as exc:
+        parse_issues: List[ScenarioValidationIssue] = []
+        for err in exc.errors():
+            loc_parts = [str(p) for p in err.get("loc", ())]
+            jpath = "$." + ".".join(loc_parts) if loc_parts else "$"
+            code = "unknown_field" if err.get("type") == "extra_forbidden" else str(err.get("type", "schema_parse_error"))
+            parse_issues.append(ScenarioValidationIssue(code=code, path=jpath, message=str(err.get("msg", exc))))
+        return None, ScenarioValidationResult(valid=False, issues=parse_issues)
     except Exception as exc:
         return None, ScenarioValidationResult(valid=False, issues=[ScenarioValidationIssue(code="schema_parse_error", path="$", message=str(exc))])
 
@@ -464,6 +489,20 @@ def validate_scenario_dict(raw: Dict[str, Any]) -> Tuple[Optional[DogfoodScenari
             rel = str(step.params.get("relative_path", ""))
             if not rel or ".." in Path(rel).parts or Path(rel).is_absolute():
                 issues.append(ScenarioValidationIssue(code="path_traversal_rejected", path=f"$.steps[{idx}].params.relative_path", message="write_disposable_file requires a safe relative_path"))
+        if step.action == "run_command":
+            cmd = step.command or step.params.get("command")
+            if not isinstance(cmd, list) or not cmd or not all(isinstance(c, str) and c for c in cmd):
+                issues.append(ScenarioValidationIssue(code="missing_command", path=f"$.steps[{idx}].command", message="run_command requires a non-empty list of command strings"))
+        if step.action == "sleep" and "seconds" in step.params:
+            sec = step.params.get("seconds")
+            if not isinstance(sec, (int, float)) or sec < 0 or sec > MAX_STEP_TIMEOUT_SECONDS:
+                issues.append(ScenarioValidationIssue(code="invalid_sleep_seconds", path=f"$.steps[{idx}].params.seconds", message="sleep seconds must be >= 0 and <= MAX_STEP_TIMEOUT_SECONDS"))
+        if step.action == "http_request":
+            if not (step.params.get("url") or scenario.target.base_url):
+                issues.append(ScenarioValidationIssue(code="missing_url", path=f"$.steps[{idx}].params.url", message="http_request requires params.url or target.base_url"))
+            method = str(step.params.get("method", "GET")).upper()
+            if method not in {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}:
+                issues.append(ScenarioValidationIssue(code="invalid_http_method", path=f"$.steps[{idx}].params.method", message=f"Unsupported HTTP method '{method}'"))
 
     seen_assertion_ids = set()
     for idx, assertion in enumerate(scenario.assertions):
@@ -472,6 +511,14 @@ def validate_scenario_dict(raw: Dict[str, Any]) -> Tuple[Optional[DogfoodScenari
         seen_assertion_ids.add(assertion.id)
         if assertion.type not in SUPPORTED_ASSERTIONS:
             issues.append(ScenarioValidationIssue(code="unknown_assertion", path=f"$.assertions[{idx}].type", message=f"Unknown assertion type '{assertion.type}'"))
+        if assertion.type == "exit_code_equals" and not isinstance(assertion.expected, int):
+            issues.append(ScenarioValidationIssue(code="invalid_expected_type", path=f"$.assertions[{idx}].expected", message="exit_code_equals requires an integer expected value"))
+        if assertion.type == "json_field_equals" and not (assertion.params.get("field") or assertion.params.get("json_path")):
+            issues.append(ScenarioValidationIssue(code="missing_field_param", path=f"$.assertions[{idx}].params.field", message="json_field_equals requires params.field"))
+        if assertion.type == "database_record_exists":
+            q = str(assertion.params.get("query", "")).strip().lower()
+            if not q.startswith("select "):
+                issues.append(ScenarioValidationIssue(code="invalid_sql_query", path=f"$.assertions[{idx}].params.query", message="database_record_exists requires a SELECT query"))
 
     valid = len(issues) == 0
     return (scenario if valid else None, ScenarioValidationResult(valid=valid, scenario_id=scenario.id, scenario_hash=scenario.compute_hash() if valid else None, issues=issues))

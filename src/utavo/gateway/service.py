@@ -2013,3 +2013,12 @@ class AgentGateway:
         except Exception as exc:
             return self._err("dogfood_compare_runs", GatewayErrorCode.INVALID_INPUT, str(exc))
 
+
+    def get_telemetry_status(self) -> GatewayResponse:
+        from ..telemetry import telemetry_status
+        return self._ok("get_telemetry_status", telemetry_status())
+
+    def export_diagnostic_bundle_preview(self) -> GatewayResponse:
+        from .. import __version__
+        from ..telemetry import export_manual_bundle
+        return self._ok("export_diagnostic_bundle_preview", export_manual_bundle(__version__))

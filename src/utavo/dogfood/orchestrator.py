@@ -212,7 +212,7 @@ class DogfoodOrchestrator:
 
                 if sr.screenshot_id and sr.verdict == DogfoodVerdict.PASSED:
                     screenshot_count += 1
-                    run.screenshots.append(record_screenshot_provenance(run_id, step.id, sr.observation))
+                    run.screenshots.append(record_screenshot_provenance(run_id, step.id, sr.observation, scenario_id=scenario.id))
 
                 run.step_results.append(sr)
                 if progress_callback:
@@ -226,7 +226,9 @@ class DogfoodOrchestrator:
                         run.step_results.append(StepResult(step_id=rem.id, action=rem.action, phase=rem.phase, verdict=DogfoodVerdict.NOT_EXECUTED))
                     break
 
-            # Refresh provider identity after launch/backend selection
+            if scenario.scope.network == "disabled" and scenario.execution.provider in {"cli", "desktop"}:
+                run.limitations.append("scope.network='disabled' governs UTAVO HTTP actions; native child processes are not OS-firewall-sandboxed.")
+        # Refresh provider identity after launch/backend selection
             run.provider_identity = provider.identity()
             run.observations = provider.observe()
 

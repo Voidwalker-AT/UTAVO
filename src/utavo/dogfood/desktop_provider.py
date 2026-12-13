@@ -155,14 +155,23 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
         res = self._cdp.eval_js(js)
         return res if isinstance(res, dict) else {"ok": False, "error": f"Unexpected CDP result: {res!r}"}
 
-    def capture_evidence(self, output_path: Path, step_id: str) -> Optional[Dict[str, Any]]:
+    def capture_evidence(self, output_path: Path, step_id: str, timeout_s: float = 15.0) -> Optional[Dict[str, Any]]:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         if self.active_backend == "webview2_cdp" and self._cdp is not None:
-            png_bytes = self._cdp.capture_screenshot_png(timeout=15.0)
+            try:
+                png_bytes = self._cdp.capture_screenshot_png(timeout=max(0.5, min(15.0, timeout_s)))
+            except Exception as exc:
+                return {"success": False, "degraded": False, "capture_method": "webview2_cdp_page_screenshot", "capture_scope": "webview2_content", "error": str(exc)}
+            if not png_bytes.startswith(b"\x89PNG\r\n\x1a\n") or len(png_bytes) < 64:
+                return {"success": False, "degraded": False, "capture_method": "webview2_cdp_page_screenshot", "capture_scope": "webview2_content", "error": "Invalid or empty PNG from WebView2 CDP"}
             output_path.write_bytes(png_bytes)
             return {
+                "success": True,
+                "degraded": False,
                 "capture_method": "webview2_cdp_page_screenshot",
+                "capture_scope": "webview2_content",
                 "pid": self._binding.pid if self._binding else None,
+                "hwnd": self._window_hwnd,
                 "executable": self._binding.executable_path if self._binding else None,
                 "window_id": str(self._window_hwnd) if self._window_hwnd else f"cdp:{self._cdp_port}",
                 "window_title": self._window_title,
@@ -171,11 +180,20 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                 "sha256": sha256_file(output_path) or "",
             }
         if self._binding is not None:
-            r = _run_uia_ps({"op": "capture_screenshot", "pid": self._binding.pid, "hwnd": self._window_hwnd or 0, "window_title_contains": self._window_title or "", "output_path": str(output_path)}, timeout=15.0)
+            r = _run_uia_ps({"op": "capture_screenshot", "pid": self._binding.pid, "hwnd": self._window_hwnd or 0, "window_title_contains": self._window_title or "", "output_path": str(output_path)}, timeout=max(0.5, min(15.0, timeout_s)))
             if r.get("ok") and output_path.is_file():
+                hdr = output_path.read_bytes()[:8]
+                if not hdr.startswith(b"\x89PNG\r\n\x1a\n"):
+                    return {"success": False, "degraded": False, "capture_method": str(r.get("capture_method", "win32_print_window")), "capture_scope": "target_window", "error": "Invalid PNG header"}
                 return {
+                    "success": True,
+                    "degraded": bool(r.get("degraded", False)),
                     "capture_method": str(r.get("capture_method", "win32_print_window")),
+                    "capture_scope": str(r.get("capture_scope", "target_window")),
                     "pid": self._binding.pid,
+                    "hwnd": r.get("hwnd"),
+                    "width": int(r.get("width", 0) or 0),
+                    "height": int(r.get("height", 0) or 0),
                     "executable": self._binding.executable_path,
                     "window_id": str(r.get("hwnd", "")),
                     "window_title": str(r.get("title", "")),
@@ -183,6 +201,16 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                     "size_bytes": output_path.stat().st_size,
                     "sha256": sha256_file(output_path) or "",
                 }
+            return {
+                "success": False,
+                "degraded": bool(r.get("degraded", False)),
+                "capture_method": str(r.get("capture_method", "win32_print_window")),
+                "capture_scope": str(r.get("capture_scope", "target_window")),
+                "hwnd": r.get("hwnd"),
+                "width": int(r.get("width", 0) or 0),
+                "height": int(r.get("height", 0) or 0),
+                "error": str(r.get("error", "Screenshot capture failed")),
+            }
         return None
 
     def close(self) -> Dict[str, Any]:
@@ -316,9 +344,10 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
 
         if step.action == "capture_screenshot":
             shot_path = evidence_dir / "screenshots" / f"{step.id}.png"
-            meta = self.capture_evidence(shot_path, step.id)
-            if not meta:
-                return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.ERROR, started_at=started, finished_at=utc_now_iso(), error="Screenshot capture failed")
+            meta = self.capture_evidence(shot_path, step.id, timeout_s=timeout_s)
+            if not meta or not meta.get("success", False):
+                err_msg = (meta or {}).get("error") or "Screenshot capture failed"
+                return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.FAILED, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0, observation=meta or {}, error=str(err_msg))
             return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.PASSED, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0, observation=meta, screenshot_id=step.id)
 
         if step.action == "wait_for_state":
@@ -326,11 +355,16 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
             forbid_text = expand_placeholders(str(step.params.get("visible_text_not_contains", "")), variables)
             deadline = time.monotonic() + timeout_s
             last_text = ""
-            while time.monotonic() < deadline:
+            while True:
+                if self._cancelled:
+                    return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.CANCELLED, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0, error="Cancelled during wait_for_state")
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    break
                 if self.active_backend == "webview2_cdp" and self._cdp is not None:
                     r = self._cdp_find_and_act("enumerate_controls", None)
                 else:
-                    r = _run_uia_ps({"op": "enumerate_controls", "pid": self._binding.pid if self._binding else 0, "hwnd": self._window_hwnd or 0, "window_title_contains": self._window_title or ""}, timeout=10.0)
+                    r = _run_uia_ps({"op": "enumerate_controls", "pid": self._binding.pid if self._binding else 0, "hwnd": self._window_hwnd or 0, "window_title_contains": self._window_title or ""}, timeout=min(10.0, max(0.2, rem)))
                 last_text = str(r.get("visible_text", ""))
                 ok_want = (not want_text) or (want_text in last_text)
                 ok_forbid = (not forbid_text) or (forbid_text not in last_text)
@@ -338,7 +372,10 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                     self._last_observation["visible_text"] = sanitize_untrusted_observation(last_text)
                     self._last_observation["controls"] = r.get("controls", [])
                     return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.PASSED, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0, observation={"matched": True, "visible_text": sanitize_untrusted_observation(last_text)})
-                time.sleep(0.35)
+                rem_after = deadline - time.monotonic()
+                if rem_after <= 0:
+                    break
+                time.sleep(min(0.25, rem_after))
             return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.TIMEOUT, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0, error=f"Timed out waiting for state (want={want_text!r}, forbid={forbid_text!r})", observation={"visible_text": sanitize_untrusted_observation(last_text)})
 
         eff_op = "activate_control" if step.action == "navigate_view" else step.action
@@ -357,5 +394,12 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
         if r.get("control") is not None:
             self._last_observation["last_control"] = r.get("control")
 
-        verdict = DogfoodVerdict.TIMEOUT if r.get("timeout") else (DogfoodVerdict.PASSED if r.get("ok") else DogfoodVerdict.FAILED)
+        if r.get("focus_blocked"):
+            verdict = DogfoodVerdict.BLOCKED
+        elif r.get("timeout"):
+            verdict = DogfoodVerdict.TIMEOUT
+        elif r.get("ok"):
+            verdict = DogfoodVerdict.PASSED
+        else:
+            verdict = DogfoodVerdict.FAILED
         return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=verdict, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0, observation=r, error=None if r.get("ok") else str(r.get("error", "Desktop action failed")))

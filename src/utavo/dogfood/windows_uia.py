@@ -58,6 +58,10 @@ public class UtavoWin32 {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder lpString, int nMaxCount);
@@ -173,8 +177,27 @@ if ($op -eq 'discover_windows') {
     exit 0
 }
 
+function Test-TargetWindow($hwndVal, $expectedPid) {
+    if ($hwndVal -le 0) { return @{ ok = $false; error = "Invalid window handle ($hwndVal)" } }
+    $ptr = [IntPtr]$hwndVal
+    if (-not [UtavoWin32]::IsWindow($ptr)) { return @{ ok = $false; error = "Stale or closed window handle ($hwndVal)" } }
+    if ($expectedPid -gt 0) {
+        [uint32]$wPid = 0
+        [UtavoWin32]::GetWindowThreadProcessId($ptr, [ref]$wPid) | Out-Null
+        if ([int]$wPid -ne [int]$expectedPid) {
+            return @{ ok = $false; error = "Window handle ($hwndVal) belongs to pid=$wPid, expected pid=$expectedPid" }
+        }
+    }
+    return @{ ok = $true }
+}
+
 $win = $null
 if ($req.hwnd -and [int64]$req.hwnd -gt 0) {
+    $chk = Test-TargetWindow ([int64]$req.hwnd) $targetPid
+    if (-not $chk.ok) {
+        @{ ok = $false; stale_window = $true; error = $chk.error } | ConvertTo-Json -Compress
+        exit 0
+    }
     try { $win = $AE::FromHandle([IntPtr]([int64]$req.hwnd)) } catch {}
 }
 if ($null -eq $win) {
@@ -218,25 +241,59 @@ if ($op -eq 'detect_error_dialogs') {
 
 if ($op -eq 'capture_screenshot') {
     $outPath = [string]$req.output_path
+    $chk = Test-TargetWindow $winHwnd $targetPid
+    if (-not $chk.ok) {
+        @{ ok = $false; hwnd = $winHwnd; capture_method = 'win32_print_window'; capture_scope = 'target_window'; error = $chk.error } | ConvertTo-Json -Compress
+        exit 0
+    }
+    if ([UtavoWin32]::IsIconic([IntPtr]$winHwnd)) {
+        @{ ok = $false; hwnd = $winHwnd; capture_method = 'win32_print_window'; capture_scope = 'target_window'; error = 'Target window is minimized; cannot capture target-window screenshot' } | ConvertTo-Json -Compress
+        exit 0
+    }
+    if (-not [UtavoWin32]::IsWindowVisible([IntPtr]$winHwnd)) {
+        @{ ok = $false; hwnd = $winHwnd; capture_method = 'win32_print_window'; capture_scope = 'target_window'; error = 'Target window is not visible' } | ConvertTo-Json -Compress
+        exit 0
+    }
     $rect = New-Object UtavoWin32+RECT
     $got = [UtavoWin32]::GetWindowRect([IntPtr]$winHwnd, [ref]$rect)
-    $w = [Math]::Max(1, $rect.Right - $rect.Left)
-    $h = [Math]::Max(1, $rect.Bottom - $rect.Top)
+    $w = $rect.Right - $rect.Left
+    $h = $rect.Bottom - $rect.Top
+    if (-not $got -or $w -le 1 -or $h -le 1) {
+        @{ ok = $false; hwnd = $winHwnd; capture_method = 'win32_print_window'; capture_scope = 'target_window'; width = $w; height = $h; error = "Invalid window dimensions (${w}x${h})" } | ConvertTo-Json -Compress
+        exit 0
+    }
     $bmp = New-Object System.Drawing.Bitmap($w, $h)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $hdc = $g.GetHdc()
     $pwOk = [UtavoWin32]::PrintWindow([IntPtr]$winHwnd, $hdc, 2)
     $g.ReleaseHdc($hdc)
-    if (-not $pwOk) {
-        $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, (New-Object System.Drawing.Size($w, $h)))
-        $method = 'win32_copy_from_screen'
-    } else {
-        $method = 'win32_print_window'
-    }
     $g.Dispose()
+    if (-not $pwOk) {
+        $bmp.Dispose()
+        @{ ok = $false; hwnd = $winHwnd; capture_method = 'win32_print_window'; capture_scope = 'target_window'; width = $w; height = $h; degraded = $true; error = 'PrintWindow failed; refused silent screen-crop substitution' } | ConvertTo-Json -Compress
+        exit 0
+    }
+    # Verify image is not completely blank / uniform solid color
+    $firstPx = $bmp.GetPixel(0, 0).ToArgb()
+    $nonUniform = $false
+    $stepX = [Math]::Max(1, [int]($w / 12))
+    $stepY = [Math]::Max(1, [int]($h / 12))
+    for ($px = 0; $px -lt $w -and -not $nonUniform; $px += $stepX) {
+        for ($py = 0; $py -lt $h; $py += $stepY) {
+            if ($bmp.GetPixel($px, $py).ToArgb() -ne $firstPx) {
+                $nonUniform = $true
+                break
+            }
+        }
+    }
+    if (-not $nonUniform) {
+        $bmp.Dispose()
+        @{ ok = $false; hwnd = $winHwnd; capture_method = 'win32_print_window'; capture_scope = 'target_window'; width = $w; height = $h; error = 'Captured screenshot is blank or uniform solid color' } | ConvertTo-Json -Compress
+        exit 0
+    }
     $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
     $bmp.Dispose()
-    @{ ok = $true; hwnd = $winHwnd; title = $winTitle; capture_method = $method; width = $w; height = $h; path = $outPath } | ConvertTo-Json -Compress
+    @{ ok = $true; hwnd = $winHwnd; title = $winTitle; capture_method = 'win32_print_window'; capture_scope = 'target_window'; width = $w; height = $h; path = $outPath } | ConvertTo-Json -Compress
     exit 0
 }
 
@@ -296,11 +353,33 @@ if ($op -eq 'activate_control') {
         @{ ok = $true; method = 'Win32_BM_CLICK'; control = (Describe-Element $el) } | ConvertTo-Json -Depth 5 -Compress
         exit 0
     }
-    # Fallback: focus + Enter/Space
+    # Focus-guarded fallback: never send keyboard input unless target window owns foreground & control has focus
     try {
-        [UtavoWin32]::SetForegroundWindow([IntPtr]$winHwnd) | Out-Null
+        $chk = Test-TargetWindow $winHwnd $targetPid
+        if (-not $chk.ok) {
+            @{ ok = $false; focus_blocked = $true; error = $chk.error } | ConvertTo-Json -Compress
+            exit 0
+        }
+        if ([UtavoWin32]::IsIconic([IntPtr]$winHwnd)) {
+            @{ ok = $false; focus_blocked = $true; error = 'Target window is minimized; refusing keyboard fallback' } | ConvertTo-Json -Compress
+            exit 0
+        }
+        $fg = [UtavoWin32]::GetForegroundWindow()
+        [uint32]$fgPid = 0
+        if ($fg -ne [IntPtr]::Zero) { [UtavoWin32]::GetWindowThreadProcessId($fg, [ref]$fgPid) | Out-Null }
+        if ($targetPid -gt 0 -and [int]$fgPid -ne [int]$targetPid) {
+            @{ ok = $false; focus_blocked = $true; error = "Focus safety violation: foreground belongs to pid=$fgPid, expected pid=$targetPid" } | ConvertTo-Json -Compress
+            exit 0
+        }
         $el.SetFocus()
-        Start-Sleep -Milliseconds 80
+        Start-Sleep -Milliseconds 60
+        $fgAfter = [UtavoWin32]::GetForegroundWindow()
+        [uint32]$fgPidAfter = 0
+        if ($fgAfter -ne [IntPtr]::Zero) { [UtavoWin32]::GetWindowThreadProcessId($fgAfter, [ref]$fgPidAfter) | Out-Null }
+        if (($targetPid -gt 0 -and [int]$fgPidAfter -ne [int]$targetPid) -or (-not $el.Current.HasKeyboardFocus)) {
+            @{ ok = $false; focus_blocked = $true; error = "Focus safety violation before SendKeys: fgPid=$fgPidAfter hasFocus=$($el.Current.HasKeyboardFocus)" } | ConvertTo-Json -Compress
+            exit 0
+        }
         [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
         @{ ok = $true; method = 'FocusSendKeys'; control = (Describe-Element $el) } | ConvertTo-Json -Depth 5 -Compress
         exit 0
@@ -324,9 +403,31 @@ if ($op -eq 'enter_text') {
         @{ ok = $true; method = 'Win32_WM_SETTEXT'; control = (Describe-Element $el) } | ConvertTo-Json -Depth 5 -Compress
         exit 0
     }
-    [UtavoWin32]::SetForegroundWindow([IntPtr]$winHwnd) | Out-Null
+    $chk = Test-TargetWindow $winHwnd $targetPid
+    if (-not $chk.ok) {
+        @{ ok = $false; focus_blocked = $true; error = $chk.error } | ConvertTo-Json -Compress
+        exit 0
+    }
+    if ([UtavoWin32]::IsIconic([IntPtr]$winHwnd)) {
+        @{ ok = $false; focus_blocked = $true; error = 'Target window is minimized; refusing keyboard fallback' } | ConvertTo-Json -Compress
+        exit 0
+    }
+    $fg = [UtavoWin32]::GetForegroundWindow()
+    [uint32]$fgPid = 0
+    if ($fg -ne [IntPtr]::Zero) { [UtavoWin32]::GetWindowThreadProcessId($fg, [ref]$fgPid) | Out-Null }
+    if ($targetPid -gt 0 -and [int]$fgPid -ne [int]$targetPid) {
+        @{ ok = $false; focus_blocked = $true; error = "Focus safety violation: foreground belongs to pid=$fgPid, expected pid=$targetPid" } | ConvertTo-Json -Compress
+        exit 0
+    }
     $el.SetFocus()
-    Start-Sleep -Milliseconds 80
+    Start-Sleep -Milliseconds 60
+    $fgAfter = [UtavoWin32]::GetForegroundWindow()
+    [uint32]$fgPidAfter = 0
+    if ($fgAfter -ne [IntPtr]::Zero) { [UtavoWin32]::GetWindowThreadProcessId($fgAfter, [ref]$fgPidAfter) | Out-Null }
+    if (($targetPid -gt 0 -and [int]$fgPidAfter -ne [int]$targetPid) -or (-not $el.Current.HasKeyboardFocus)) {
+        @{ ok = $false; focus_blocked = $true; error = "Focus safety violation before SendKeys: fgPid=$fgPidAfter hasFocus=$($el.Current.HasKeyboardFocus)" } | ConvertTo-Json -Compress
+        exit 0
+    }
     [System.Windows.Forms.SendKeys]::SendWait('^a')
     Start-Sleep -Milliseconds 40
     $escaped = $txt -replace '([+^%~(){}\[\]])', '{$1}'

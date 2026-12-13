@@ -24,10 +24,107 @@ def test_capability_discovery_matches_mcp_tool_surface(tmp_path: Path) -> None:
         "run_security_assessment",
         "run_loopback_resilience_lab",
     }
+    from utavo.gateway.contracts import OPERATION_SCHEMAS
+    from utavo.mcp.server import UtavoMcpServer, _tool_definitions
+
+    expected_dogfood_ops = {
+        "dogfood_capabilities", "dogfood_providers", "dogfood_validate_scenario",
+        "dogfood_register_scenario", "dogfood_list_scenarios", "dogfood_show_scenario",
+        "dogfood_approve_scenario", "dogfood_run_scenario", "dogfood_cancel_run",
+        "dogfood_list_runs", "dogfood_show_run", "dogfood_get_evidence",
+        "dogfood_compare_runs",
+    }
+    expected_telemetry_ops = {"get_telemetry_status", "export_diagnostic_bundle_preview"}
+
+    tool_defs = _tool_definitions()
+    tool_names_list = [t["name"] for t in tool_defs]
+    assert len(tool_names_list) == len(set(tool_names_list)), "Duplicate MCP tool definitions detected"
+    schema_ops = set(OPERATION_SCHEMAS.keys())
+
     assert required_security_ops.issubset(gw_ops), f"Missing security ops in AgentGateway: {required_security_ops - gw_ops}"
     assert required_security_ops.issubset(mcp_tools), f"Missing security ops in MCP: {required_security_ops - mcp_tools}"
-    assert gw_ops == mcp_tools, f"Mismatch: gw-mcp={gw_ops - mcp_tools}, mcp-gw={mcp_tools - gw_ops}"
-    assert len(mcp_tools) == 41
+    assert expected_dogfood_ops.issubset(gw_ops), f"Missing dogfood ops in AgentGateway: {expected_dogfood_ops - gw_ops}"
+    assert expected_telemetry_ops.issubset(gw_ops), f"Missing telemetry ops in AgentGateway: {expected_telemetry_ops - gw_ops}"
+    assert gw_ops == mcp_tools == schema_ops, (
+        f"Parity mismatch: gw-mcp={gw_ops - mcp_tools}, mcp-gw={mcp_tools - gw_ops}, "
+        f"gw-schemas={gw_ops - schema_ops}, schemas-gw={schema_ops - gw_ops}"
+    )
+    assert len(mcp_tools) == 56
+
+    # Explicit 56-operation baseline contract so silent removal across all interfaces fails
+    expected_all_56 = {
+        'approve_custom_test',
+        'classify_project',
+        'compare_runs',
+        'compare_workbench_runs',
+        'create_custom_test',
+        'create_module',
+        'discover_architecture',
+        'discover_capabilities',
+        'discover_environments',
+        'dogfood_approve_scenario',
+        'dogfood_cancel_run',
+        'dogfood_capabilities',
+        'dogfood_compare_runs',
+        'dogfood_get_evidence',
+        'dogfood_list_runs',
+        'dogfood_list_scenarios',
+        'dogfood_providers',
+        'dogfood_register_scenario',
+        'dogfood_run_scenario',
+        'dogfood_show_run',
+        'dogfood_show_scenario',
+        'dogfood_validate_scenario',
+        'execute_approved_plan',
+        'execute_custom_test',
+        'execute_retest',
+        'execute_scoped_plan',
+        'export_diagnostic_bundle_preview',
+        'find_project',
+        'generate_improvement_backlog',
+        'get_architecture',
+        'get_automation_policy',
+        'get_evidence',
+        'get_failures',
+        'get_run',
+        'get_telemetry_status',
+        'get_verification_report',
+        'get_verification_status',
+        'get_workbench_run',
+        'inspect_plan',
+        'inspect_project',
+        'inspect_providers',
+        'list_security_profiles',
+        'list_workbench_runs',
+        'register_project',
+        'resolve_retest_plan',
+        'resolve_scoped_plan',
+        'resolve_verification_plan',
+        'run_loopback_resilience_lab',
+        'run_security_assessment',
+        'search_catalog',
+        'self_verify_test_pack',
+        'set_automation_policy',
+        'suggest_product_onboarding',
+        'validate_custom_test',
+        'validate_test_pack',
+        'verify_agent_claim',
+    }
+    assert len(expected_all_56) == 56
+    assert gw_ops == expected_all_56, f"Baseline mismatch: extra={gw_ops - expected_all_56}, missing={expected_all_56 - gw_ops}"
+
+    # Read-only MCP mode must not acquire execution authority for Dogfood mutating/execution ops
+    ro_server = UtavoMcpServer(gateway=gw, allow_execution=False)
+    for blocked_tool in ("dogfood_register_scenario", "dogfood_approve_scenario", "dogfood_run_scenario", "dogfood_cancel_run"):
+        raw_resp = ro_server.handle_message(json.dumps({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": blocked_tool, "arguments": {}},
+        }))
+        assert raw_resp is not None
+        resp = raw_resp if isinstance(raw_resp, dict) else json.loads(raw_resp)
+        assert resp.get("result", {}).get("isError") is True or "error" in resp, f"Expected error for {blocked_tool}: {resp}"
 
 
 def test_real_stale_plan_rejection_for_valid_project_blocks_execution(tmp_path: Path) -> None:

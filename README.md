@@ -1,6 +1,6 @@
 # UTAVO — Universal Test and Verification Orchestrator
 
-[![Release](https://img.shields.io/badge/release-v1.1.0-blue.svg)](https://github.com/Voidwalker-AT/UTAVO/releases)
+[![Release](https://img.shields.io/badge/release-v1.3.0-blue.svg)](https://github.com/Voidwalker-AT/UTAVO/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](docs/INSTALLATION.md)
 [![Python](https://img.shields.io/badge/python-3.12%2B-3776AB.svg)](pyproject.toml)
@@ -37,7 +37,7 @@ UTAVO separates **who defines requirements** from **what is being tested**:
 - **Security & Loopback Resilience Lab (`utavo security`)**: Four authorization-gated profiles (`safe-external`, `authorized-active`, `internal-repository`, `approved-resilience`), 8-class read-only source security analysis with secret redaction, scope-validated scanner parsers (Nmap XML, HTTPX, Nuclei, Subfinder), and a `127.0.0.1`-only loopback resilience lab.
 - **Execution-Boundary Safety**: `SafetyAuthority`, path/reparse-point containment, and argument validation run before any subprocess is spawned.
 - **Standalone Native Execution + Optional ULVO Acceleration (`utavo provider`)**: Runs out of the box using `NativeExecutionProvider` (bounded subprocess control, process-tree cleanup, read-only runtime/environment discovery, and `utavo.native_execution_receipt.v1` receipts) with deterministic `auto | native | ulvo` selection. When [ULVO v1.4.0+](https://github.com/Voidwalker-AT/ULVO) is installed, UTAVO optionally accelerates runs with canonical vault deduplication and ULVO-native receipts.
-- **AI Agent Gateway & MCP (`utavo agent`, `utavo mcp serve`)**: `41` unified operations (including `inspect_providers` and `discover_environments`) exposed with schema parity across CLI, Python `AgentGateway`, and local stdio JSON-RPC 2.0 MCP.
+- **AI Agent Gateway & MCP (`utavo agent`, `utavo mcp serve`)**: `56` unified operations (including `inspect_providers` and `discover_environments`) exposed with schema parity across CLI, Python `AgentGateway`, and local stdio JSON-RPC 2.0 MCP.
 - **Desktop Workbench (`utavo-desktop.exe`)**: Tauri v2 + React 19 + TypeScript shell over UTAVO's validated backend with standalone health diagnostics, execution provider selection (`auto` / `native` / `ulvo`), runtime discovery, project/module views, verdicts, approval controls, run history comparison, and Security views.
 
 ---
@@ -82,8 +82,8 @@ See [docs/QUICK_START.md](docs/QUICK_START.md) for a complete walkthrough.
 ## Installation & Distribution Status
 
 - **Supported Platform**: Windows 10/11 x64 (`x86_64`) with Python `3.12+` (64-bit). UTAVO runs **standalone without ULVO** using native local/project environments (`.venv`, Poetry, Conda, or explicit `--python`), with [ULVO v1.4.1+](https://github.com/Voidwalker-AT/ULVO) as an optional preferred execution provider. **Windows x86 (32-bit) is unsupported.**
-- **Windows x64 Installer & Portable ZIP (`v1.1.5`)**: Built with Inno Setup 6 (`UTAVO-v1.1.5-windows-x64-setup.exe`, unsigned per-user installer) and complete portable archive (`UTAVO-v1.1.5-windows-x64-portable.zip` containing `utavo-desktop.exe`, `WebView2Loader.dll`, and `utavo.cmd`), plus Python wheel (`utavo-1.1.5-py3-none-any.whl`), sdist (`utavo-1.1.5.tar.gz`), and `SHA256SUMS.txt`.
-- **Desktop Backend Identity & Compatibility (`v1.1.5`)**: `utavo-desktop.exe` enforces semver compatibility (`>=1.1.3, <2.0.0`), rejects older/incompatible `utavo` binaries on `PATH` with actionable recovery instructions, pins the verified backend executable by SHA-256 identity in Tauri state so health checks and executions use the exact same binary, and exposes full backend identity diagnostics in Settings.
+- **Windows x64 Installer & Portable ZIP (`v1.3.0`)**: Built with Inno Setup 6 (`UTAVO-v1.3.0-windows-x64-setup.exe`, unsigned per-user installer) and complete portable archive (`UTAVO-v1.3.0-windows-x64-portable.zip` containing `utavo-desktop.exe`, `WebView2Loader.dll`, and `utavo.cmd`), plus Python wheel (`utavo-1.3.0-py3-none-any.whl`), sdist (`utavo-1.3.0.tar.gz`), and `SHA256SUMS.txt`.
+- **Desktop Backend Identity & Compatibility (`v1.3.0`)**: `utavo-desktop.exe` enforces semver compatibility (`>=1.1.3, <2.0.0`), rejects older/incompatible `utavo` binaries on `PATH` with actionable recovery instructions, pins the verified backend executable by SHA-256 identity in Tauri state so health checks and executions use the exact same binary, and exposes full backend identity diagnostics in Settings.
 - **Package Managers (Current Status)**:
   - **GitHub Releases**: Published at `https://github.com/Voidwalker-AT/UTAVO/releases` with verified `SHA256SUMS.txt`.
   - **Scoop**: Published in `Voidwalker-AT/scoop-bucket` (`scoop bucket add voidwalker https://github.com/Voidwalker-AT/scoop-bucket && scoop install utavo`).
@@ -139,7 +139,7 @@ UTAVO is licensed under the [MIT License](LICENSE). Security assessment modules 
 UTAVO operates independently without ULVO on Windows and Linux (Ubuntu x64 CLI):
 
 ```bash
-python -m pip install https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.2.0/utavo-1.2.0-py3-none-any.whl
+python -m pip install https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.3.0/utavo-1.3.0-py3-none-any.whl
 utavo --version
 utavo doctor --json
 ```
@@ -156,6 +156,17 @@ UTAVO operates **100% locally by default** with optional diagnostic reporting se
 - [Third-Party Notices](./THIRD_PARTY_NOTICES.md)
 
 
-## Operational Dogfood Engine (Foundation)
+## Operational Dogfood Engine (`v1.3.0`)
 
-UTAVO supports governed, deterministic software dogfooding across CLI, Windows Desktop (`.NET UIA` + scoped WebView2 CDP), and Local HTTP targets with independent multi-channel verification, disposable-state isolation, and CRC/SHA-256 verified evidence bundles. See `docs/DOGFOOD_ENGINE.md` for architecture, CLI (`utavo dogfood ... --json`), MCP tools (`dogfood_*`), and Desktop `Dogfood Workbench` usage.
+UTAVO provides governed, non-invasive software dogfooding across **CLI**, **Windows Desktop** (`.NET UIA` + scoped `WebView2 CDP`), and **Local HTTP** targets with independent multi-channel verification, disposable-state isolation, and SHA-256 verified evidence bundles. See [`docs/DOGFOOD_ENGINE.md`](docs/DOGFOOD_ENGINE.md) for architecture, CLI (`utavo dogfood ... --json`), MCP tools (`dogfood_*`), and Desktop `Dogfood Workbench` usage.
+
+![UTAVO Dogfood Workbench - Providers and Scenarios](docs/assets/dogfood_workbench_list.png)
+
+![UTAVO Dogfood Workbench - Verified Run Trace](docs/assets/dogfood_pass_run.png)
+
+### Safety Boundaries & Honest Platform Limits
+
+- **Non-Invasive Target Contract**: UTAVO never modifies target source code, build configs, or UI hooks (no `AutomationPeer` injection, no target test hooks, no OCR).
+- **Focus & Capture Safety**: Windows UIA input verifies foreground HWND/PID before sending input and refuses minimized/mismatched targets; screenshots use scoped `PrintWindow` or `WebView2 CDP` with zero full-desktop fallback.
+- **Governance & Determinism**: Scenarios require explicit approval bound to `scenario_hash` (any edit invalidates approval), enforce monotonic deadlines and process-tree cleanup, and block mutating/execution `dogfood_*` tools in read-only MCP mode.
+- **Custom Terminal Buffer Limitation (`UNSUPPORTED_CUSTOM_TERMINAL_BUFFER`)**: Custom-rendered terminal canvases (such as WorkCtl Terminal's WPF `Pane` without UIA `TextPattern`/`ValuePattern`) do not expose their rendered text buffer to UIA; UTAVO reports `UNSUPPORTED_CUSTOM_TERMINAL_BUFFER` rather than fabricating terminal output checks.
