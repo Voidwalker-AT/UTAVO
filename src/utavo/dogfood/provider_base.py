@@ -93,6 +93,25 @@ class DogfoodInteractionProvider(ABC):
     def observe(self) -> Dict[str, Any]:
         return dict(self._last_observation)
 
+    def get_owned_pids(self) -> List[int]:
+        pids: List[int] = []
+        for h in list(self._managed_handles):
+            pid = getattr(h, "pid", None)
+            if pid:
+                pids.append(int(pid))
+        if self._binding is not None and getattr(self._binding, "pid", None):
+            if int(self._binding.pid) not in pids:
+                pids.append(int(self._binding.pid))
+        return pids
+
+    def capture_state_snapshot(self, *, recording_level: str = "standard") -> Dict[str, Any]:
+        obs = self.observe()
+        return {
+            "owned_pids": self.get_owned_pids(),
+            "last_exit_code": obs.get("exit_code"),
+            "observation_boundary": "provider_base_observe",
+        }
+
     @abstractmethod
     def execute_action(
         self,

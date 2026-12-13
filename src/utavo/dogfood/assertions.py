@@ -136,14 +136,20 @@ def evaluate_assertion(
             return _mk(ok, {"hwnd": hwnd, "title": title}, f"window_title={title!r}")
 
         if atype == "control_exists":
-            obs = provider.observe()
-            controls = obs.get("controls") or []
+            st_ref = _step_by_id(step_results, assertion.target or params.get("step_id")) if (assertion.target or params.get("step_id")) else None
+            obs = (st_ref.observation if st_ref and isinstance(st_ref.observation, dict) else None) or provider.observe()
+            controls = list(obs.get("controls") or [])
+            if not controls and isinstance(obs.get("control"), dict) and obs["control"]:
+                controls = [obs["control"]]
             sel = assertion.selector
             matched = []
             for c in controls:
                 cname = str(c.get("name", ""))
                 ctype = str(c.get("control_type") or c.get("role") or "")
+                caid = str(c.get("automation_id", ""))
                 if sel:
+                    if sel.automation_id and caid != sel.automation_id:
+                        continue
                     if sel.name and cname != sel.name:
                         continue
                     if sel.text and sel.text not in cname:
@@ -403,6 +409,31 @@ def evaluate_assertion(
             residual = [h.pid for h in provider._managed_handles if h.poll() is None]
             ok = len(residual) == 0
             return _mk(ok, residual, f"residual_owned_pids={residual}")
+
+        if atype == "scrollback_lines_observed":
+            step = _step_by_id(step_results, params.get("step_id"))
+            obs = (step.observation if step else None) or provider.observe()
+            observed_lines = obs.get("observed_lines") or []
+            found_ids = set(obs.get("line_ids_found") or [])
+            all_text = "\n".join(str(x) for x in observed_lines) + "\n" + str(obs.get("combined_ocr_text") or "")
+            expected_list = assertion.expected if isinstance(assertion.expected, list) else (params.get("expected_lines") or [str(assertion.expected or "")])
+            missing = [tok for tok in expected_list if tok and tok not in found_ids and tok not in all_text]
+            require_scroll_change = bool(params.get("require_scroll_change", False))
+            scroll_ok = True
+            if require_scroll_change and not obs.get("scroll_up_changed_view", False):
+                scroll_ok = False
+            ok = len(missing) == 0 and scroll_ok
+            msg = (
+                f"All {len(expected_list)} expected scrollback line identifiers observed"
+                if ok
+                else f"Scrollback observation incomplete: missing={missing}, scroll_up_changed_view={obs.get('scroll_up_changed_view')}"
+            )
+            return _mk(
+                ok,
+                {"found_count": len(expected_list) - len(missing), "missing": missing, "scroll_up_changed_view": obs.get("scroll_up_changed_view")},
+                msg,
+                ev={"observation_boundary": obs.get("observation_boundary", "visible_region_scroll_reconstruction")},
+            )
 
         return _mk(False, None, f"Unsupported assertion type '{atype}'", verdict=DogfoodVerdict.BLOCKED)
     except Exception as exc:

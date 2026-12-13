@@ -298,3 +298,31 @@ def export_cmd(
         echo_json(res)
     else:
         typer.echo(f"Exported {run_id} -> {res['zip_path']} ({res['member_count']} files, sha256={res['sha256']})")
+
+
+@dogfood_app.command("timeline")
+def timeline_cmd(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(...),
+    json_output: bool = typer.Option(False, "--json"),
+) -> None:
+    tl = _svc(ctx).get_timeline(run_id)
+    if json_output:
+        echo_json(tl)
+        return
+    typer.echo(f"Timeline for {run_id} ({tl['verdict']}): {len(tl['events'])} events, {len(tl['steps'])} steps")
+    for ev in tl["events"][:25]:
+        typer.echo(f"  [{ev['seq']:03d}] {ev['elapsed_ms']:8.1f}ms {ev['event_type']} step={ev.get('step_id') or '-'}")
+
+
+@dogfood_app.command("audit")
+def audit_cmd(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(...),
+    json_output: bool = typer.Option(False, "--json"),
+) -> None:
+    res = _svc(ctx).audit_run(run_id)
+    if json_output:
+        echo_json(res)
+        return
+    typer.echo(f"Audit for {run_id}: status={res['status']} complete={res['complete']} errors={res['error_count']} warnings={res['warning_count']}")

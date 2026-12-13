@@ -2013,6 +2013,18 @@ class AgentGateway:
         except Exception as exc:
             return self._err("dogfood_compare_runs", GatewayErrorCode.INVALID_INPUT, str(exc))
 
+    def dogfood_get_timeline(self, run_id: str) -> GatewayResponse:
+        try:
+            return self._ok("dogfood_get_timeline", self._dogfood().get_timeline(run_id))
+        except Exception as exc:
+            return self._err("dogfood_get_timeline", GatewayErrorCode.NOT_FOUND, str(exc))
+
+    def dogfood_audit_run(self, run_id: str) -> GatewayResponse:
+        try:
+            return self._ok("dogfood_audit_run", self._dogfood().audit_run(run_id))
+        except Exception as exc:
+            return self._err("dogfood_audit_run", GatewayErrorCode.NOT_FOUND, str(exc))
+
 
     def get_telemetry_status(self) -> GatewayResponse:
         from ..telemetry import telemetry_status

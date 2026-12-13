@@ -105,11 +105,17 @@ def test_false_green_prevention_zero_assertions_and_assertion_failure(tmp_path: 
     db = Database(tmp_path / "df_fg.db")
     svc = DogfoodService(db)
 
-    # Zero assertions -> INCONCLUSIVE (never PASSED)
+    # Zero assertions in qualification mode -> rejected at validation
     s_empty = _cli_scenario("test.zero.assertions", assertions=[])
-    svc.register_scenario(s_empty)
-    svc.approve_scenario("test.zero.assertions", approved_by="tester")
-    r_inc = svc.run_scenario("test.zero.assertions")
+    with pytest.raises(ValueError, match="meaningful independent assertion"):
+        svc.register_scenario(s_empty)
+
+    # Zero assertions in explicit observation_only mode -> INCONCLUSIVE (never PASSED)
+    s_obs = _cli_scenario("test.zero.assertions.obs", assertions=[])
+    s_obs["execution"]["session_mode"] = "observation_only"
+    svc.register_scenario(s_obs)
+    svc.approve_scenario("test.zero.assertions.obs", approved_by="tester")
+    r_inc = svc.run_scenario("test.zero.assertions.obs")
     assert r_inc.verdict == DogfoodVerdict.INCONCLUSIVE
 
     # Action succeeds (exit 0) but assertion fails -> FAILED

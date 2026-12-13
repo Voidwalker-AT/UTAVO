@@ -19,6 +19,8 @@ SUPPORTED_INTERACTION_PROVIDERS = frozenset({"cli", "desktop", "http"})
 SUPPORTED_RUNTIME_PROVIDERS = frozenset({"auto", "native", "ulvo"})
 SUPPORTED_DESKTOP_BACKENDS = frozenset({"auto", "uia", "webview2_cdp", "hybrid"})
 SUPPORTED_NETWORK_MODES = frozenset({"disabled", "loopback_only", "explicitly_approved"})
+SUPPORTED_RECORDING_LEVELS = frozenset({"standard", "detailed", "diagnostic"})
+SUPPORTED_SESSION_MODES = frozenset({"qualification", "observation_only"})
 
 SUPPORTED_ACTIONS = frozenset({
     "run_command", "launch_process", "wait_for_exit", "terminate_process",
@@ -29,7 +31,8 @@ SUPPORTED_ACTIONS = frozenset({
     "navigate_view", "wait_for_state", "detect_error_dialogs",
     "capture_screenshot", "observe_text", "clipboard_read", "clipboard_write",
     "resize_window", "minimize_window", "restore_window",
-    "close_application", "http_request", "write_disposable_file", "sleep", "observe_state",
+    "close_application", "wait_for_control_value", "observe_scrollback", "http_request", "write_disposable_file", "sleep", "observe_state",
+    "wait_for_control_value", "observe_scrollback",
 })
 
 DESKTOP_ONLY_ACTIONS = frozenset({
@@ -63,6 +66,7 @@ SUPPORTED_ASSERTIONS = frozenset({
     "persisted_state_equals", "http_status_equals", "target_version_equals",
     "resource_count_equals", "resource_identity_matches", "cli_command_equals",
     "no_unexpected_child_process", "no_unauthorized_fs_changes", "no_residual_owned_session",
+    "scrollback_lines_observed",
 })
 
 SELECTOR_ALLOWED_KEYS = frozenset({
@@ -135,6 +139,7 @@ class DogfoodExecutionConfig(BaseModel):
     step_timeout_seconds: float = 30.0
     required_capabilities: List[str] = Field(default_factory=list)
     cdp_port: Optional[int] = None
+    session_mode: Literal["qualification", "observation_only"] = "qualification"
 
 
 class DogfoodScope(BaseModel):
@@ -203,11 +208,18 @@ class DogfoodAssertion(BaseModel):
 
 class DogfoodEvidencePolicy(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    recording_level: Literal["standard", "detailed", "diagnostic"] = "standard"
     capture_screenshots: bool = True
+    require_screenshots: bool = False
+    capture_before_after_screenshots: bool = True
+    capture_failure_screenshot: bool = True
     capture_stdout_stderr: bool = True
     capture_control_tree: bool = False
-    max_screenshots: int = 25
+    capture_process_observations: bool = True
+    deduplicate_screenshots: bool = True
+    max_screenshots: int = 60
     max_log_bytes: int = 262_144
+    max_evidence_bytes: int = 100_000_000
     redact_secrets: bool = True
 
 
@@ -341,6 +353,10 @@ class ScreenshotProvenance(BaseModel):
     success: bool = True
     degraded: bool = False
     error: Optional[str] = None
+    action_id: Optional[str] = None
+    capture_stage: str = "explicit"
+    validity_status: str = "valid"
+    deduplicated_from: Optional[str] = None
     file_path: str
     size_bytes: int
     sha256: str
@@ -395,6 +411,10 @@ class DogfoodRun(BaseModel):
     errors: List[str] = Field(default_factory=list)
     limitations: List[str] = Field(default_factory=list)
     cancelled: bool = False
+    session_mode: str = "qualification"
+    recording_level: str = "standard"
+    interrupted: bool = False
+    evidence_audit: Optional[Dict[str, Any]] = None
 
 
 class ScenarioValidationIssue(BaseModel):
@@ -552,6 +572,16 @@ def validate_scenario_dict(raw: Dict[str, Any]) -> Tuple[Optional[DogfoodScenari
             method = str(step.params.get("method", "GET")).upper()
             if method not in {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}:
                 issues.append(ScenarioValidationIssue(code="invalid_http_method", path=f"$.steps[{idx}].params.method", message=f"Unsupported HTTP method '{method}'"))
+
+    if scenario.execution.session_mode not in SUPPORTED_SESSION_MODES:
+        issues.append(ScenarioValidationIssue(code="invalid_session_mode", path="$.execution.session_mode", message=f"Unsupported session_mode '{scenario.execution.session_mode}'"))
+    if scenario.evidence.recording_level not in SUPPORTED_RECORDING_LEVELS:
+        issues.append(ScenarioValidationIssue(code="invalid_recording_level", path="$.evidence.recording_level", message=f"Unsupported recording_level '{scenario.evidence.recording_level}'"))
+    if scenario.execution.session_mode == "qualification":
+        if not scenario.assertions:
+            issues.append(ScenarioValidationIssue(code="no_assertions_defined", path="$.assertions", message="Qualification scenarios must define at least one meaningful independent assertion; use execution.session_mode='observation_only' for non-qualifying recordings."))
+        elif not any(a.meaningful for a in scenario.assertions):
+            issues.append(ScenarioValidationIssue(code="no_meaningful_assertions", path="$.assertions", message="Qualification scenarios must define at least one assertion with meaningful=true."))
 
     seen_assertion_ids = set()
     for idx, assertion in enumerate(scenario.assertions):

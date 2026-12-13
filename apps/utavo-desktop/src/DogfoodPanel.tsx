@@ -25,6 +25,10 @@ export const DogfoodPanel: React.FC<Props> = ({ busy, onCancel }) => {
   const [selectedRunId, setSelectedRunId] = useState<string>("");
   const [runDetail, setRunDetail] = useState<any>(null);
   const [evidenceDetail, setEvidenceDetail] = useState<any>(null);
+  const [timelineDetail, setTimelineDetail] = useState<any>(null);
+  const [auditDetail, setAuditDetail] = useState<any>(null);
+  const [formRecordingLevel, setFormRecordingLevel] = useState<string>("detailed");
+  const [formRequireScreenshots, setFormRequireScreenshots] = useState<boolean>(true);
   const [compareRunB, setCompareRunB] = useState<string>("");
   const [compareResult, setCompareResult] = useState<any>(null);
 
@@ -165,6 +169,10 @@ export const DogfoodPanel: React.FC<Props> = ({ busy, onCancel }) => {
     if (detail) setRunDetail(detail);
     const ev = await runDf(["dogfood", "evidence", rid, "--json"]);
     if (ev) setEvidenceDetail(ev);
+    const tl = await runDf(["dogfood", "timeline", rid, "--json"]);
+    if (tl) setTimelineDetail(tl);
+    const au = await runDf(["dogfood", "audit", rid, "--json"]);
+    if (au) setAuditDetail(au);
   };
 
   const compareRuns = async () => {
@@ -307,6 +315,15 @@ export const DogfoodPanel: React.FC<Props> = ({ busy, onCancel }) => {
                 <option value="READ_ONLY">READ_ONLY</option>
                 <option value="DISPOSABLE_STATE_MUTATION">DISPOSABLE_STATE_MUTATION</option>
               </select>
+            <select value={formRecordingLevel} onChange={(e) => setFormRecordingLevel(e.target.value)} title="Recording Level">
+              <option value="standard">Recording: STANDARD</option>
+              <option value="detailed">Recording: DETAILED</option>
+              <option value="diagnostic">Recording: DIAGNOSTIC</option>
+            </select>
+            <label style={{ fontSize: 11, display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <input type="checkbox" checked={formRequireScreenshots} onChange={(e) => setFormRequireScreenshots(e.target.checked)} />
+              Require Screenshots
+            </label>
             </label>
             <label>Executable Path<input value={formExe} onChange={(e) => setFormExe(e.target.value)} placeholder="C:\\path\\to\\app.exe" style={{ width: "100%" }} /></label>
             <label>Arguments<input value={formArgs} onChange={(e) => setFormArgs(e.target.value)} placeholder="--cwd ... --settings-path ..." style={{ width: "100%" }} /></label>
@@ -487,6 +504,89 @@ export const DogfoodPanel: React.FC<Props> = ({ busy, onCancel }) => {
                   ))}
                 </ul>
               </div>
+            )}
+          </div>
+        )}
+
+        {auditDetail && (
+          <div style={{ marginTop: 8, padding: 8, border: "1px solid rgba(128,128,128,0.3)", borderRadius: 6 }}>
+            <strong>Evidence Completeness Audit:</strong>{" "}
+            <span style={{ fontWeight: 700, color: auditDetail.complete ? "#22c55e" : "#ef4444" }}>
+              {auditDetail.status}
+            </span>{" "}
+            (events={auditDetail.event_count}, steps={auditDetail.step_dir_count}, screenshots={auditDetail.screenshot_count}, errors={auditDetail.error_count})
+            {auditDetail.checks && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4, fontSize: 11 }}>
+                {Object.entries(auditDetail.checks).map(([k, v]: any) => (
+                  <span key={k} style={{ padding: "2px 6px", borderRadius: 4, background: "rgba(128,128,128,0.15)" }}>
+                    {k}: <strong>{String(v)}</strong>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {timelineDetail && (
+          <div style={{ marginTop: 8 }}>
+            <details open>
+              <summary style={{ cursor: "pointer", fontSize: 12, fontWeight: 600 }}>
+                Flight Recorder Timeline ({timelineDetail.events?.length || 0} events, {timelineDetail.steps?.length || 0} steps)
+              </summary>
+              <div style={{ maxHeight: 200, overflow: "auto", fontSize: 11, marginTop: 4, fontFamily: "monospace" }}>
+                {(timelineDetail.events || []).map((ev: any) => (
+                  <div key={ev.event_id} style={{ borderBottom: "1px solid rgba(128,128,128,0.1)", padding: "2px 0" }}>
+                    [#{ev.seq}] {(ev.elapsed_ms / 1000).toFixed(3)}s <strong>{ev.event_type}</strong>
+                    {ev.step_id ? ` step=${ev.step_id}` : ""}
+                    {ev.evidence_ref ? ` -> ${ev.evidence_ref}` : ""}
+                    {ev.error_classification ? ` [${ev.error_classification}]` : ""}
+                  </div>
+                ))}
+              </div>
+            </details>
+
+            {Array.isArray(timelineDetail.steps) && timelineDetail.steps.length > 0 && (
+              <details style={{ marginTop: 6 }}>
+                <summary style={{ cursor: "pointer", fontSize: 12, fontWeight: 600 }}>
+                  Step-by-Step Actions, Commands, Terminal Output &amp; State Diffs
+                </summary>
+                <div style={{ maxHeight: 240, overflow: "auto", fontSize: 11, marginTop: 4 }}>
+                  {timelineDetail.steps.map((st: any) => (
+                    <div key={st.dir_name} style={{ marginBottom: 6, padding: 6, border: "1px solid rgba(128,128,128,0.2)", borderRadius: 4 }}>
+                      <strong>{st.dir_name}</strong> ({st.action?.verdict || "?"}) ? files: {(st.files || []).join(", ")}
+                      {st.command && (
+                        <div>Command: <code>{JSON.stringify(st.command.requested_command)}</code></div>
+                      )}
+                      {st.state_diff && (
+                        <div>State Diff: <strong>{st.state_diff.classification}</strong> ({st.state_diff.changed_count || 0} changed fields)</div>
+                      )}
+                      {st.terminal_output && (
+                        <div>Terminal Output [{st.terminal_output.classification}]: <code>{String(st.terminal_output.normalized_text || st.terminal_output.stdout || "").slice(0, 180)}</code></div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
+
+            {Array.isArray(timelineDetail.process_observations) && timelineDetail.process_observations.length > 0 && (
+              <details style={{ marginTop: 6 }}>
+                <summary style={{ cursor: "pointer", fontSize: 12 }}>
+                  Process Observations ({timelineDetail.process_observations.length} snapshots)
+                </summary>
+                <pre style={{ marginTop: 4, maxHeight: 150, overflow: "auto", fontSize: 11 }}>
+                  {JSON.stringify(timelineDetail.process_observations, null, 2)}
+                </pre>
+              </details>
+            )}
+
+            {timelineDetail.report_md && (
+              <details style={{ marginTop: 6 }}>
+                <summary style={{ cursor: "pointer", fontSize: 12 }}>Human-Readable Run Report (report.md)</summary>
+                <pre style={{ marginTop: 4, maxHeight: 200, overflow: "auto", fontSize: 11, whiteSpace: "pre-wrap" }}>
+                  {timelineDetail.report_md}
+                </pre>
+              </details>
             )}
           </div>
         )}

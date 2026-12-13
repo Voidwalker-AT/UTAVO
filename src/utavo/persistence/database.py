@@ -378,10 +378,13 @@ def get_default_db_path() -> Path:
 
 
 def get_db_path_from_env() -> Optional[Path]:
-    """Get database path from UTAVO_DB_PATH or legacy PROOFSTACK_DB_PATH."""
+    """Get database path from UTAVO_DB_PATH, UTAVO_HOME, or legacy PROOFSTACK_DB_PATH."""
     db_path_str = os.environ.get("UTAVO_DB_PATH") or os.environ.get("PROOFSTACK_DB_PATH")
     if db_path_str:
         return Path(db_path_str)
+    utavo_home = os.environ.get("UTAVO_HOME")
+    if utavo_home:
+        return Path(utavo_home) / "utavo.db"
     return None
 
 
@@ -390,7 +393,16 @@ class Database:
 
     def __init__(self, db_path: Optional[Path] = None):
         if db_path is None:
-            db_path = get_db_path_from_env() or get_default_db_path()
+            env_path = get_db_path_from_env()
+            if env_path is not None:
+                db_path = env_path
+            else:
+                if os.environ.get("UTAVO_DISALLOW_DEFAULT_DB", "").strip().lower() in {"1", "true", "yes"}:
+                    raise RuntimeError(
+                        "Default production database resolution is blocked by UTAVO_DISALLOW_DEFAULT_DB; "
+                        "pass db_path explicitly or set UTAVO_DB_PATH / UTAVO_HOME."
+                    )
+                db_path = get_default_db_path()
 
         self.db_path = Path(db_path) if not isinstance(db_path, Path) else db_path
         self._connection: Optional[sqlite3.Connection] = None

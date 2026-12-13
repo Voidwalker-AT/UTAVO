@@ -253,12 +253,84 @@ class DogfoodService:
         run = self.get_run(run_id)
         if not run:
             raise ValueError(f"Dogfood run not found: {run_id}")
+        ev_dir = Path(run.evidence_dir) if run.evidence_dir else None
+        audit = None
+        if ev_dir and ev_dir.is_dir():
+            from .auditor import audit_run_evidence
+            audit = audit_run_evidence(ev_dir)
         return {
             "run_id": run.run_id, "verdict": run.verdict.value, "evidence_dir": run.evidence_dir,
+            "session_mode": run.session_mode, "recording_level": run.recording_level,
             "artifacts": [a.model_dump(mode="json") for a in run.evidence_artifacts],
             "screenshots": [s.model_dump(mode="json") for s in run.screenshots],
             "cleanup_receipt": run.cleanup_receipt.model_dump(mode="json"),
+            "evidence_audit": audit,
         }
+
+    def get_timeline(self, run_id: str) -> Dict[str, Any]:
+        run = self.get_run(run_id)
+        if not run or not run.evidence_dir:
+            raise ValueError(f"Dogfood run not found: {run_id}")
+        ev_dir = Path(run.evidence_dir)
+        events = []
+        tl_path = ev_dir / "timeline.jsonl"
+        if tl_path.is_file():
+            for line in tl_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    events.append(json.loads(line))
+        steps = []
+        steps_root = ev_dir / "steps"
+        if steps_root.is_dir():
+            for sdir in sorted(p for p in steps_root.iterdir() if p.is_dir()):
+                entry: Dict[str, Any] = {"dir_name": sdir.name, "files": sorted(f.name for f in sdir.iterdir() if f.is_file())}
+                for k, fname in (
+                    ("action", "action.json"),
+                    ("command", "command.json"),
+                    ("terminal_output", "terminal_output.json"),
+                    ("state_diff", "state_diff.json"),
+                    ("sentinel_verification", "sentinel_verification.json"),
+                ):
+                    fp = sdir / fname
+                    if fp.is_file():
+                        try:
+                            entry[k] = json.loads(fp.read_text(encoding="utf-8"))
+                        except Exception:
+                            pass
+                steps.append(entry)
+        proc_obs = []
+        po_path = ev_dir / "process_observations.json"
+        if po_path.is_file():
+            try:
+                proc_obs = json.loads(po_path.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        gov = {}
+        gov_path = ev_dir / "evidence_governance.json"
+        if gov_path.is_file():
+            try:
+                gov = json.loads(gov_path.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        report_md = (ev_dir / "report.md").read_text(encoding="utf-8") if (ev_dir / "report.md").is_file() else ""
+        return {
+            "run_id": run.run_id,
+            "scenario_id": run.scenario_id,
+            "verdict": run.verdict.value,
+            "recording_level": run.recording_level,
+            "session_mode": run.session_mode,
+            "events": events,
+            "steps": steps,
+            "process_observations": proc_obs,
+            "evidence_governance": gov,
+            "report_md": report_md,
+        }
+
+    def audit_run(self, run_id: str) -> Dict[str, Any]:
+        run = self.get_run(run_id)
+        if not run or not run.evidence_dir:
+            raise ValueError(f"Dogfood run not found: {run_id}")
+        from .auditor import audit_run_evidence
+        return audit_run_evidence(Path(run.evidence_dir))
 
     def compare_runs(self, run_a_id: str, run_b_id: str) -> DogfoodRunComparison:
         ra, rb = self.get_run(run_a_id), self.get_run(run_b_id)

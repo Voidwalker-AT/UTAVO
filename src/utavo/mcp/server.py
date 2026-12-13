@@ -778,6 +778,18 @@ def _tool_definitions() -> List[Dict[str, Any]]:
             "inputSchema": {"type": "object", "properties": {"run_id_a": {"type": "string"}, "run_id_b": {"type": "string"}}, "required": ["run_id_a", "run_id_b"], "additionalProperties": False},
             "annotations": {"readOnlyHint": True, "destructiveHint": False},
         },
+        {
+            "name": "dogfood_get_timeline",
+            "description": "Retrieve Flight Recorder event stream, step actions, terminal output, state diffs, and process observations for a dogfood run.",
+            "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"], "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "dogfood_audit_run",
+            "description": "Independently audit persisted Flight Recorder evidence completeness and verdict consistency for a dogfood run.",
+            "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"], "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
     ]
 
 
@@ -1146,6 +1158,10 @@ class UtavoMcpServer:
             return gw.dogfood_get_evidence(str(a["run_id"]))
         if name == "dogfood_compare_runs":
             return gw.dogfood_compare_runs(str(a["run_id_a"]), str(a["run_id_b"]))
+        if name == "dogfood_get_timeline":
+            return gw.dogfood_get_timeline(str(a["run_id"]))
+        if name == "dogfood_audit_run":
+            return gw.dogfood_audit_run(str(a["run_id"]))
         return gw._err(name, GatewayErrorCode.UNSUPPORTED_OPERATION, f"Unhandled tool: {name!r}")
 
     def _wrap_tool_result(self, resp: GatewayResponse) -> Dict[str, Any]:

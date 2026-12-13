@@ -521,4 +521,16 @@ OPERATION_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "summary": "Compare two persisted dogfood runs for verdict, step, and assertion deltas.",
         "inputs": {"run_id_a": "str", "run_id_b": "str"},
     },
+    "dogfood_get_timeline": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Retrieve Flight Recorder event timeline, step actions, terminal output, state diffs, and process observations.",
+        "inputs": {"run_id": "str"},
+    },
+    "dogfood_audit_run": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Run the independent evidence completeness auditor on a persisted dogfood run.",
+        "inputs": {"run_id": "str"},
+    },
 }
