@@ -1,0 +1,300 @@
+﻿"""CLI commands for UTAVO Dogfood Engine (`utavo dogfood ...`)."""
+
+from __future__ import annotations
+
+import base64
+from pathlib import Path
+from typing import Optional
+
+import typer
+
+from ...dogfood.models import DogfoodVerdict, get_dogfood_scenario_json_schema
+from ...dogfood.service import DogfoodService
+from ..main import echo_json
+
+dogfood_app = typer.Typer(help="Operational software dogfooding, scenario governance, and real application qualification", no_args_is_help=True)
+scenario_app = typer.Typer(help="Validate, register, list, inspect, and approve dogfood scenarios", no_args_is_help=True)
+dogfood_app.add_typer(scenario_app, name="scenario")
+
+
+def _svc(ctx: typer.Context) -> DogfoodService:
+    return DogfoodService(ctx.obj["db"])
+
+
+@dogfood_app.command("capabilities")
+def capabilities_cmd(
+    ctx: typer.Context,
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
+    include_schema: bool = typer.Option(False, "--schema", help="Include full JSON Schema v1"),
+) -> None:
+    data = _svc(ctx).capabilities()
+    if include_schema:
+        data["schema"] = get_dogfood_scenario_json_schema()
+    if json_output:
+        echo_json(data)
+        return
+    typer.echo(f"UTAVO Dogfood Engine (schema v{data['schema_version']})")
+    typer.echo(f"Actions ({len(data['supported_actions'])}): {', '.join(data['supported_actions'])}")
+    typer.echo(f"Assertions ({len(data['supported_assertions'])}): {', '.join(data['supported_assertions'])}")
+    for p in data["providers"]:
+        typer.echo(f"  Provider {p['provider']}: available={p['available']} backends={p['backends']}")
+
+
+@dogfood_app.command("providers")
+def providers_cmd(
+    ctx: typer.Context,
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
+) -> None:
+    provs = _svc(ctx).list_providers()
+    if json_output:
+        echo_json({"providers": provs})
+        return
+    for p in provs:
+        typer.echo(f"{p['provider']}: available={p['available']} backends={', '.join(p['backends'])}")
+        for lim in p.get("limitations", []):
+            typer.echo(f"  - {lim}")
+
+
+@scenario_app.command("validate")
+def scenario_validate_cmd(
+    ctx: typer.Context,
+    scenario_file: Path = typer.Argument(..., exists=True, readable=True),
+    json_output: bool = typer.Option(False, "--json"),
+) -> None:
+    res = _svc(ctx).validate_scenario_file(scenario_file)
+    if json_output:
+        echo_json(res)
+    else:
+        typer.echo(f"Valid: {res.valid} | Scenario: {res.scenario_id} | Hash: {res.scenario_hash}")
+        for issue in res.issues:
+            typer.echo(f"  [{issue.code}] {issue.path}: {issue.message}")
+    if not res.valid:
+        raise typer.Exit(code=1)
+
+
+@scenario_app.command("register")
+def scenario_register_cmd(
+    ctx: typer.Context,
+    scenario_file: Path = typer.Argument(..., exists=True, readable=True),
+    json_output: bool = typer.Option(False, "--json"),
+) -> None:
+    try:
+        rec = _svc(ctx).register_scenario_file(scenario_file)
+    except Exception as exc:
+        if json_output:
+            echo_json({"ok": False, "error": str(exc)})
+        else:
+            typer.echo(f"Registration failed: {exc}", err=True)
+        raise typer.Exit(code=1)
+    if json_output:
+        echo_json(rec)
+    else:
+        typer.echo(f"Registered scenario '{rec['id']}' ({rec['name']}) hash={rec['scenario_hash'][:12]}")
+
+
+@scenario_app.command("list")
+def scenario_list_cmd(
+    ctx: typer.Context,
+    project_id: Optional[str] = typer.Option(None, "--project-id"),
+    target_product: Optional[str] = typer.Option(None, "--product"),
+    json_output: bool = typer.Option(False, "--json"),
+) -> None:
+    items = _svc(ctx).list_scenarios(project_id=project_id, target_product=target_product)
+    if json_output:
+        echo_json({"scenarios": items, "count": len(items)})
+        return
+    if not items:
+        typer.echo("No dogfood scenarios registered.")
+        return
+    for s in items:
+        apr = s.get("approval")
+        apr_txt = "APPROVED" if (apr and apr.get("valid") and apr.get("scenario_hash") == s["scenario_hash"]) else "UNAPPROVED"
+        typer.echo(f"{s['id']} | {s['target_product']} | {s['interaction_provider']}/{s['runtime_provider']} | {apr_txt} | {s['name']}")
+
+
+@scenario_app.command("show")
+def scenario_show_cmd(
+    ctx: typer.Context,
+    scenario_id: str = typer.Argument(...),
+    json_output: bool = typer.Option(False, "--json"),
+) -> None:
+    rec = _svc(ctx).get_scenario(scenario_id)
+    if not rec:
+        if json_output:
+            echo_json({"ok": False, "error": f"Scenario not found: {scenario_id}"})
+        else:
+            typer.echo(f"Scenario not found: {scenario_id}", err=True)
+        raise typer.Exit(code=1)
+    if json_output:
+        echo_json(rec)
+        return
+    typer.echo(f"Scenario: {rec['id']} ({rec['name']})")
+    typer.echo(f"Target: {rec['target_product']} ({rec['target_kind']})")
+    typer.echo(f"Provider: {rec['interaction_provider']} (runtime={rec['runtime_provider']})")
+    typer.echo(f"Authority: {rec['authority_level']} | Hash: {rec['scenario_hash']}")
+    apr = rec.get("approval")
+    typer.echo(f"Approval: {apr['approval_id']} valid={apr['valid']} by={apr['approved_by']}" if apr else "Approval: NONE")
+
+
+@scenario_app.command("approve")
+def scenario_approve_cmd(
+    ctx: typer.Context,
+    scenario_id: str = typer.Argument(...),
+    approved_by: str = typer.Option("local-operator", "--approved-by"),
+    notes: str = typer.Option("", "--notes"),
+    json_output: bool = typer.Option(False, "--json"),
+) -> None:
+    try:
+        apr = _svc(ctx).approve_scenario(scenario_id, approved_by=approved_by, notes=notes)
+    except Exception as exc:
+        if json_output:
+            echo_json({"ok": False, "error": str(exc)})
+        else:
+            typer.echo(f"Approval failed: {exc}", err=True)
+        raise typer.Exit(code=1)
+    if json_output:
+        echo_json(apr)
+    else:
+        typer.echo(f"Approved '{scenario_id}' -> {apr.approval_id} (binding={apr.approval_binding[:12]})")
+
+
+@dogfood_app.command("run")
+def run_cmd(
+    ctx: typer.Context,
+    scenario_id: str = typer.Argument(...),
+    disposable_dir: Optional[Path] = typer.Option(None, "--disposable-dir"),
+    json_output: bool = typer.Option(False, "--json"),
+) -> None:
+    try:
+        run = _svc(ctx).run_scenario(scenario_id, disposable_base=disposable_dir)
+    except Exception as exc:
+        if json_output:
+            echo_json({"ok": False, "error": str(exc)})
+        else:
+            typer.echo(f"Run error: {exc}", err=True)
+        raise typer.Exit(code=1)
+    if json_output:
+        echo_json(run)
+    else:
+        passed_a = sum(1 for a in run.assertion_results if a.verdict == DogfoodVerdict.PASSED)
+        failed_a = sum(1 for a in run.assertion_results if a.verdict == DogfoodVerdict.FAILED)
+        blocked_s = sum(1 for s in run.step_results if s.verdict == DogfoodVerdict.BLOCKED)
+        typer.echo(f"Run: {run.run_id} | Scenario: {run.scenario_name} ({run.scenario_id})")
+        typer.echo(f"Target: {run.target_product} {run.target_version or ''} | Provider: {run.provider_identity.interaction_provider}/{run.provider_identity.runtime_provider}")
+        typer.echo(f"Steps: {len(run.step_results)} (blocked={blocked_s}) | Assertions: {passed_a} passed, {failed_a} failed")
+        typer.echo(f"Evidence: {run.evidence_dir}")
+        typer.echo(f"Cleanup: {'OK' if run.cleanup_receipt.succeeded else 'FAILED'} | Final Verdict: {run.verdict.value}")
+        for err in run.errors:
+            typer.echo(f"  Error: {err}")
+    if run.verdict != DogfoodVerdict.PASSED:
+        raise typer.Exit(code=1)
+
+
+@dogfood_app.command("run-list")
+def run_list_cmd(
+    ctx: typer.Context,
+    scenario_id: Optional[str] = typer.Option(None, "--scenario-id"),
+    project_id: Optional[str] = typer.Option(None, "--project-id"),
+    limit: int = typer.Option(50, "--limit"),
+    json_output: bool = typer.Option(False, "--json"),
+) -> None:
+    runs = _svc(ctx).list_runs(scenario_id=scenario_id, project_id=project_id, limit=limit)
+    if json_output:
+        echo_json({"runs": runs, "count": len(runs)})
+        return
+    if not runs:
+        typer.echo("No dogfood runs found.")
+        return
+    for r in runs:
+        typer.echo(f"{r['run_id']} | {r['scenario_id']} | {r['verdict']} | {r['duration_ms']:.1f}ms | {r['started_at']}")
+
+
+@dogfood_app.command("run-show")
+def run_show_cmd(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(...),
+    json_output: bool = typer.Option(False, "--json"),
+) -> None:
+    run = _svc(ctx).get_run(run_id)
+    if not run:
+        if json_output:
+            echo_json({"ok": False, "error": f"Run not found: {run_id}"})
+        else:
+            typer.echo(f"Run not found: {run_id}", err=True)
+        raise typer.Exit(code=1)
+    if json_output:
+        echo_json(run)
+        return
+    typer.echo(f"Run {run.run_id} | {run.scenario_id} | Verdict: {run.verdict.value} | Duration: {run.duration_ms:.1f}ms")
+    for s in run.step_results:
+        typer.echo(f"  Step {s.step_id} ({s.action}): {s.verdict.value} ({s.duration_ms:.1f}ms)")
+    for a in run.assertion_results:
+        typer.echo(f"  Assertion {a.assertion_id} ({a.type}): {a.verdict.value} — {a.message}")
+
+
+@dogfood_app.command("cancel")
+def cancel_cmd(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(...),
+    json_output: bool = typer.Option(False, "--json"),
+) -> None:
+    res = _svc(ctx).cancel_run(run_id)
+    if json_output:
+        echo_json(res)
+    else:
+        typer.echo(f"Cancel requested for {run_id}: signalled={res['cancel_signalled']}")
+
+
+@dogfood_app.command("evidence")
+def evidence_cmd(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(...),
+    screenshot_base64: Optional[str] = typer.Option(None, "--screenshot-base64", help="Return base64 PNG for a specific screenshot step_id"),
+    json_output: bool = typer.Option(False, "--json"),
+) -> None:
+    try:
+        ev = _svc(ctx).get_evidence(run_id)
+    except Exception as exc:
+        if json_output:
+            echo_json({"ok": False, "error": str(exc)})
+        else:
+            typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1)
+    if screenshot_base64:
+        for s in ev["screenshots"]:
+            if s["step_id"] == screenshot_base64 and Path(s["file_path"]).is_file():
+                ev["screenshot_data_url"] = "data:image/png;base64," + base64.b64encode(Path(s["file_path"]).read_bytes()).decode("ascii")
+                break
+    if json_output:
+        echo_json(ev)
+        return
+    typer.echo(f"Evidence for {run_id} ({ev['verdict']}): {ev['evidence_dir']}")
+    typer.echo(f"Artifacts: {len(ev['artifacts'])} | Screenshots: {len(ev['screenshots'])}")
+
+
+@dogfood_app.command("compare")
+def compare_cmd(
+    ctx: typer.Context,
+    run_a: str = typer.Argument(...),
+    run_b: str = typer.Argument(...),
+    json_output: bool = typer.Option(False, "--json"),
+) -> None:
+    cmp = _svc(ctx).compare_runs(run_a, run_b)
+    if json_output:
+        echo_json(cmp)
+        return
+    typer.echo(f"Compare {run_a} vs {run_b}: {cmp.summary} (delta={cmp.duration_delta_ms}ms)")
+
+
+@dogfood_app.command("export")
+def export_cmd(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(...),
+    output: Optional[Path] = typer.Option(None, "--output", "-o"),
+    json_output: bool = typer.Option(False, "--json"),
+) -> None:
+    res = _svc(ctx).export_run(run_id, output_zip=output)
+    if json_output:
+        echo_json(res)
+    else:
+        typer.echo(f"Exported {run_id} -> {res['zip_path']} ({res['member_count']} files, sha256={res['sha256']})")

@@ -1,9 +1,11 @@
-﻿import React, { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { DogfoodPanel } from "./DogfoodPanel";
 
 type TabId =
   | "overview"
   | "workbench"
+  | "dogfood"
   | "intelligence"
   | "planning"
   | "security"
@@ -310,6 +312,7 @@ export default function App() {
           [
             ["overview", "Overview & Health"],
             ["workbench", "Modular Workbench"],
+            ["dogfood", "Dogfood Workbench"],
             ["intelligence", "Project Intelligence"],
             ["planning", "Qualification Planning"],
             ["security", "Security & Resilience"],
@@ -377,6 +380,8 @@ export default function App() {
             )}
           </section>
         )}
+
+        {tab === "dogfood" && <DogfoodPanel busy={busy} onCancel={handleCancel} />}
 
         {tab === "workbench" && (
           <section className="eng-panel">

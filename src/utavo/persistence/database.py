@@ -255,6 +255,61 @@ CREATE TABLE IF NOT EXISTS workbench_runs (
     created_at TEXT NOT NULL,
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS dogfood_scenarios (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    project_id TEXT,
+    module_id TEXT,
+    target_product TEXT NOT NULL,
+    target_kind TEXT NOT NULL,
+    interaction_provider TEXT NOT NULL,
+    runtime_provider TEXT NOT NULL DEFAULT 'native',
+    authority_level TEXT NOT NULL DEFAULT 'READ_ONLY',
+    scenario_hash TEXT NOT NULL,
+    schema_version INTEGER NOT NULL DEFAULT 1,
+    source_origin TEXT NOT NULL DEFAULT 'manual',
+    scenario_json TEXT NOT NULL,
+    stored_path TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS dogfood_approvals (
+    approval_id TEXT PRIMARY KEY,
+    scenario_id TEXT NOT NULL,
+    scenario_hash TEXT NOT NULL,
+    target_fingerprint TEXT NOT NULL,
+    provider_fingerprint TEXT NOT NULL,
+    authority_level TEXT NOT NULL,
+    approved_by TEXT NOT NULL,
+    approved_at TEXT NOT NULL,
+    approval_binding TEXT NOT NULL,
+    valid INTEGER NOT NULL DEFAULT 1,
+    notes TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (scenario_id) REFERENCES dogfood_scenarios(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS dogfood_runs (
+    run_id TEXT PRIMARY KEY,
+    scenario_id TEXT NOT NULL,
+    scenario_name TEXT NOT NULL,
+    scenario_hash TEXT NOT NULL,
+    project_id TEXT,
+    module_id TEXT,
+    target_product TEXT NOT NULL,
+    target_version TEXT,
+    interaction_provider TEXT NOT NULL,
+    runtime_provider TEXT NOT NULL DEFAULT 'native',
+    verdict TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    duration_ms REAL NOT NULL DEFAULT 0.0,
+    evidence_dir TEXT,
+    cleanup_succeeded INTEGER NOT NULL DEFAULT 1,
+    cancelled INTEGER NOT NULL DEFAULT 0,
+    run_json TEXT NOT NULL
+);
 """
 
 INDEXES_SQL = """
@@ -275,6 +330,10 @@ CREATE INDEX IF NOT EXISTS idx_retest_runs_started_at ON retest_runs(started_at)
 CREATE INDEX IF NOT EXISTS idx_arch_rev_project_id ON architecture_revisions(project_id);
 CREATE INDEX IF NOT EXISTS idx_custom_tests_project_id ON custom_tests(project_id);
 CREATE INDEX IF NOT EXISTS idx_auto_decisions_project_id ON automation_decisions(project_id);
+CREATE INDEX IF NOT EXISTS idx_dogfood_scenarios_project_id ON dogfood_scenarios(project_id);
+CREATE INDEX IF NOT EXISTS idx_dogfood_approvals_scenario_id ON dogfood_approvals(scenario_id);
+CREATE INDEX IF NOT EXISTS idx_dogfood_runs_scenario_id ON dogfood_runs(scenario_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_dogfood_runs_project_id ON dogfood_runs(project_id, started_at DESC);
 """
 
 

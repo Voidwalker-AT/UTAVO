@@ -1,0 +1,342 @@
+﻿"""Base DogfoodInteractionProvider, CliInteractionProvider, and LocalHttpInteractionProvider."""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import shutil
+import time
+import urllib.error
+import urllib.request
+from abc import ABC, abstractmethod
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from ..execution.process_control import ManagedProcessHandle, run_bounded_command
+from ..models.policy import ExecutionPolicy
+from ..execution.providers import ExecutionMode, select_execution_provider
+from .models import (
+    DESKTOP_ONLY_ACTIONS,
+    DogfoodScenario,
+    DogfoodStep,
+    DogfoodVerdict,
+    HTTP_ONLY_ACTIONS,
+    ProviderCapabilityReport,
+    ProviderIdentity,
+    SUPPORTED_ACTIONS,
+    StepResult,
+    utc_now_iso,
+)
+from .safety import (
+    ProcessIdentityBinding,
+    bind_process_identity,
+    is_safe_subpath,
+    redact_sensitive_text,
+    sanitize_untrusted_observation,
+    sha256_file,
+)
+
+
+def expand_placeholders(value: str, variables: Dict[str, str]) -> str:
+    out = value
+    for k, v in variables.items():
+        out = out.replace("{" + k + "}", v)
+    return out
+
+
+class DogfoodInteractionProvider(ABC):
+    name: str = "base"
+
+    def __init__(self, runtime_provider: str = "native") -> None:
+        self.runtime_provider = runtime_provider
+        self._cancelled = False
+        self._managed_handles: List[ManagedProcessHandle] = []
+        self._binding: Optional[ProcessIdentityBinding] = None
+        self._last_observation: Dict[str, Any] = {}
+
+    @abstractmethod
+    def capabilities(self) -> ProviderCapabilityReport:
+        ...
+
+    def identity(self) -> ProviderIdentity:
+        cap = self.capabilities()
+        return ProviderIdentity(
+            interaction_provider=self.name,
+            interaction_backend=cap.backends[0] if cap.backends else "default",
+            runtime_provider=self.runtime_provider,
+            host_platform=platform.platform(),
+            interactive_desktop_available=bool(cap.details.get("interactive_desktop", False)),
+            uia_available=bool(cap.details.get("uia_available", False)),
+            webview2_cdp_supported=bool(cap.details.get("webview2_cdp_supported", False)),
+        )
+
+    def preflight(self, scenario: DogfoodScenario) -> Tuple[bool, str]:
+        cap = self.capabilities()
+        if not cap.available:
+            return False, f"Provider '{self.name}' is not available on this host"
+        for req in scenario.execution.required_capabilities:
+            if req not in cap.supported_actions and req not in cap.backends:
+                return False, f"Provider '{self.name}' missing required capability '{req}'"
+        return True, "Preflight passed"
+
+    def launch(self, scenario: DogfoodScenario, variables: Dict[str, str], disposable_dir: Path) -> Tuple[bool, str, Dict[str, Any]]:
+        return True, "No launch required", {}
+
+    def attach(self, pid: int, expected_exe: Optional[str] = None, expected_sha256: Optional[str] = None) -> Tuple[bool, str]:
+        binding, err = bind_process_identity(pid, expected_executable=expected_exe, expected_sha256=expected_sha256)
+        if err or binding is None:
+            return False, err or "Failed to bind process identity"
+        self._binding = binding
+        return True, f"Attached to pid={pid}"
+
+    def observe(self) -> Dict[str, Any]:
+        return dict(self._last_observation)
+
+    @abstractmethod
+    def execute_action(
+        self,
+        step: DogfoodStep,
+        scenario: DogfoodScenario,
+        variables: Dict[str, str],
+        disposable_dir: Path,
+        evidence_dir: Path,
+        timeout_s: float,
+    ) -> StepResult:
+        ...
+
+    def capture_evidence(self, output_path: Path, step_id: str) -> Optional[Dict[str, Any]]:
+        return None
+
+    def cancel(self) -> None:
+        self._cancelled = True
+        self.close()
+
+    def close(self) -> Dict[str, Any]:
+        terminated: List[int] = []
+        residual: List[int] = []
+        errors: List[str] = []
+        mechanisms: List[str] = []
+        for h in list(self._managed_handles):
+            mechanisms.append(h.cleanup_mechanism)
+            try:
+                ok, _rc = h.terminate(timeout_s=5.0)
+                if ok:
+                    terminated.append(h.pid)
+                else:
+                    residual.append(h.pid)
+            except Exception as exc:
+                errors.append(str(exc))
+                residual.append(h.pid)
+        self._managed_handles.clear()
+        return {
+            "owned_pids_terminated": terminated,
+            "residual_pids": residual,
+            "cleanup_mechanism": ",".join(sorted(set(mechanisms))) if mechanisms else "none",
+            "errors": errors,
+        }
+
+    def cleanup(self, disposable_dir: Path, remove_disposable: bool = True) -> Dict[str, Any]:
+        res = self.close()
+        removed: List[str] = []
+        residual_paths: List[str] = []
+        if remove_disposable and disposable_dir.exists():
+            try:
+                shutil.rmtree(disposable_dir)
+                removed.append(str(disposable_dir))
+            except Exception as exc:
+                res["errors"].append(f"Failed removing disposable dir: {exc}")
+                residual_paths.append(str(disposable_dir))
+        res["disposable_paths_removed"] = removed
+        res["residual_paths"] = residual_paths
+        res["succeeded"] = len(res["residual_pids"]) == 0 and len(residual_paths) == 0 and len(res["errors"]) == 0
+        return res
+
+
+class CliInteractionProvider(DogfoodInteractionProvider):
+    name = "cli"
+
+    def capabilities(self) -> ProviderCapabilityReport:
+        supported = ["run_command", "launch_process", "wait_for_exit", "terminate_process", "write_disposable_file", "sleep", "observe_state"]
+        return ProviderCapabilityReport(
+            provider="cli",
+            available=True,
+            backends=["native_subprocess", "ulvo_provider_optional"],
+            supported_actions=supported,
+            unsupported_actions=sorted(SUPPORTED_ACTIONS - set(supported)),
+            limitations=["CLI provider does not support desktop GUI controls or screenshots."],
+            details={"interactive_desktop": False, "uia_available": False, "webview2_cdp_supported": False},
+        )
+
+    def execute_action(
+        self,
+        step: DogfoodStep,
+        scenario: DogfoodScenario,
+        variables: Dict[str, str],
+        disposable_dir: Path,
+        evidence_dir: Path,
+        timeout_s: float,
+    ) -> StepResult:
+        t0 = time.monotonic()
+        started = utc_now_iso()
+        if step.action in DESKTOP_ONLY_ACTIONS or step.action in HTTP_ONLY_ACTIONS:
+            return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.BLOCKED, started_at=started, finished_at=utc_now_iso(), error=f"Action '{step.action}' is unsupported by CLI provider")
+        if self._cancelled:
+            return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.CANCELLED, started_at=started, finished_at=utc_now_iso())
+
+        cwd = Path(expand_placeholders(str(step.params.get("cwd") or scenario.target.working_dir or disposable_dir), variables))
+        cwd.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        for k, v in scenario.target.env.items():
+            env[k] = expand_placeholders(str(v), variables)
+        for k, v in (step.params.get("env") or {}).items():
+            env[k] = expand_placeholders(str(v), variables)
+
+        if step.action == "sleep":
+            time.sleep(min(float(step.params.get("seconds", 0.2)), timeout_s))
+            return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.PASSED, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0)
+
+        if step.action == "write_disposable_file":
+            rel = str(step.params.get("relative_path", ""))
+            dest = disposable_dir / rel
+            if not is_safe_subpath(dest, disposable_dir):
+                return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.BLOCKED, started_at=started, finished_at=utc_now_iso(), error="Path traversal blocked")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            content = expand_placeholders(str(step.params.get("content", step.value or "")), variables)
+            dest.write_text(content, encoding="utf-8")
+            return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.PASSED, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0, observation={"written_path": str(dest), "sha256": sha256_file(dest)})
+
+        if step.action == "observe_state":
+            return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.PASSED, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0, observation=self.observe())
+
+        if step.action == "launch_process":
+            cmd = [expand_placeholders(str(x), variables) for x in (step.command or [])]
+            if not cmd:
+                return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.ERROR, started_at=started, finished_at=utc_now_iso(), error="launch_process requires command")
+            handle = ManagedProcessHandle(cmd, cwd=cwd, env=env)
+            self._managed_handles.append(handle)
+            binding, _err = bind_process_identity(handle.pid)
+            self._binding = binding
+            obs = {"pid": handle.pid, "cleanup_mechanism": handle.cleanup_mechanism}
+            self._last_observation.update(obs)
+            return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.PASSED, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0, observation=obs)
+
+        if step.action == "wait_for_exit":
+            if not self._managed_handles:
+                return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.ERROR, started_at=started, finished_at=utc_now_iso(), error="No owned process to wait for")
+            h = self._managed_handles[-1]
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                rc = h.poll()
+                if rc is not None:
+                    expected = step.expected_exit_code
+                    v = DogfoodVerdict.PASSED if (expected is None or rc == expected) else DogfoodVerdict.FAILED
+                    return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=v, exit_code=rc, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0)
+                time.sleep(0.05)
+            return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.TIMEOUT, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0, error=f"Process did not exit within {timeout_s}s")
+
+        if step.action == "terminate_process":
+            res = self.close()
+            v = DogfoodVerdict.PASSED if not res["residual_pids"] else DogfoodVerdict.FAILED
+            return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=v, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0, observation=res)
+
+        if step.action == "run_command":
+            cmd = [expand_placeholders(str(x), variables) for x in (step.command or [])]
+            if not cmd:
+                return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.ERROR, started_at=started, finished_at=utc_now_iso(), error="run_command requires command")
+            if self.runtime_provider == "ulvo":
+                try:
+                    provider_obj, _sel = select_execution_provider(cwd, requested_mode=ExecutionMode.ULVO)
+                    exec_res = provider_obj.execute(cmd, cwd=cwd, env=env, timeout_s=timeout_s)
+                    rc, stdout, stderr, timed_out = exec_res.exit_code, exec_res.stdout or "", exec_res.stderr or "", exec_res.timed_out
+                except Exception as exc:
+                    return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.BLOCKED, started_at=started, finished_at=utc_now_iso(), error=f"ULVO runtime provider unavailable: {exc}")
+            else:
+                pol = ExecutionPolicy(timeout_seconds=timeout_s, max_output_bytes=scenario.evidence.max_log_bytes)
+                res = run_bounded_command(cmd, cwd=cwd, policy=pol, env=env)
+                rc = res.exit_code if hasattr(res, "exit_code") else res["exit_code"]
+                stdout = str((res.stdout if hasattr(res, "stdout") else res["stdout"]) or "")
+                stderr = str((res.stderr if hasattr(res, "stderr") else res["stderr"]) or "")
+                timed_out = bool(res.timed_out if hasattr(res, "timed_out") else res["timed_out"])
+
+            if scenario.evidence.redact_secrets:
+                stdout = redact_sensitive_text(stdout)
+                stderr = redact_sensitive_text(stderr)
+            parsed_json = None
+            if stdout.strip().startswith("{") or stdout.strip().startswith("["):
+                try:
+                    parsed_json = json.loads(stdout.strip())
+                except Exception:
+                    parsed_json = None
+            obs = {"command": cmd, "exit_code": rc, "timed_out": timed_out, "parsed_json": parsed_json, "stdout_observation": sanitize_untrusted_observation(stdout)}
+            self._last_observation = obs
+            if timed_out:
+                verdict, err_msg = DogfoodVerdict.TIMEOUT, f"Command timed out after {timeout_s}s"
+            else:
+                expected = step.expected_exit_code
+                ok = (rc == expected) if expected is not None else (rc == 0)
+                verdict = DogfoodVerdict.PASSED if ok else DogfoodVerdict.FAILED
+                err_msg = None if ok else f"Command exited with code {rc}"
+            return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=verdict, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0, exit_code=rc, stdout=stdout, stderr=stderr, observation=obs, error=err_msg)
+
+        return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.BLOCKED, started_at=started, finished_at=utc_now_iso(), error=f"Unhandled action '{step.action}'")
+
+
+class LocalHttpInteractionProvider(DogfoodInteractionProvider):
+    name = "http"
+
+    def capabilities(self) -> ProviderCapabilityReport:
+        supported = ["http_request", "sleep", "observe_state", "write_disposable_file"]
+        return ProviderCapabilityReport(
+            provider="http",
+            available=True,
+            backends=["urllib_loopback"],
+            supported_actions=supported,
+            unsupported_actions=sorted(SUPPORTED_ACTIONS - set(supported)),
+            limitations=["Restricted to loopback URLs unless scope.network=explicitly_approved."],
+            details={"interactive_desktop": False, "uia_available": False, "webview2_cdp_supported": False},
+        )
+
+    def execute_action(
+        self,
+        step: DogfoodStep,
+        scenario: DogfoodScenario,
+        variables: Dict[str, str],
+        disposable_dir: Path,
+        evidence_dir: Path,
+        timeout_s: float,
+    ) -> StepResult:
+        t0 = time.monotonic()
+        started = utc_now_iso()
+        if step.action != "http_request":
+            if step.action in {"sleep", "observe_state", "write_disposable_file"}:
+                return CliInteractionProvider(runtime_provider=self.runtime_provider).execute_action(step, scenario, variables, disposable_dir, evidence_dir, timeout_s)
+            return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.BLOCKED, started_at=started, finished_at=utc_now_iso(), error=f"Action '{step.action}' unsupported by HTTP provider")
+
+        url = expand_placeholders(str(step.params.get("url") or scenario.target.base_url or ""), variables)
+        method = str(step.params.get("method", "GET")).upper()
+        body_raw = step.params.get("body")
+        data = json.dumps(body_raw).encode("utf-8") if isinstance(body_raw, (dict, list)) else (str(body_raw).encode("utf-8") if body_raw is not None else None)
+        headers = {"Content-Type": "application/json"} if isinstance(body_raw, (dict, list)) else {}
+        headers.update({str(k): str(v) for k, v in (step.params.get("headers") or {}).items()})
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                status = resp.status
+                text = resp.read(scenario.evidence.max_log_bytes).decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            status = exc.code
+            text = exc.read(scenario.evidence.max_log_bytes).decode("utf-8", errors="replace")
+        except Exception as exc:
+            return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.ERROR, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0, error=str(exc))
+
+        parsed = None
+        try:
+            parsed = json.loads(text)
+        except Exception:
+            pass
+        obs = {"url": url, "method": method, "status_code": status, "parsed_json": parsed, "body_observation": sanitize_untrusted_observation(text)}
+        self._last_observation = obs
+        expected_status = step.params.get("expected_status")
+        ok = (status == int(expected_status)) if expected_status is not None else (200 <= status < 400)
+        return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.PASSED if ok else DogfoodVerdict.FAILED, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0, stdout=text, observation=obs)

@@ -154,3 +154,8 @@ UTAVO operates **100% locally by default** with optional diagnostic reporting se
 - [Telemetry Overview](./TELEMETRY.md) & [Data Inventory](./docs/privacy/DATA_INVENTORY.md)
 - [Security Policy](./SECURITY.md)
 - [Third-Party Notices](./THIRD_PARTY_NOTICES.md)
+
+
+## Operational Dogfood Engine (Foundation)
+
+UTAVO supports governed, deterministic software dogfooding across CLI, Windows Desktop (`.NET UIA` + scoped WebView2 CDP), and Local HTTP targets with independent multi-channel verification, disposable-state isolation, and CRC/SHA-256 verified evidence bundles. See `docs/DOGFOOD_ENGINE.md` for architecture, CLI (`utavo dogfood ... --json`), MCP tools (`dogfood_*`), and Desktop `Dogfood Workbench` usage.

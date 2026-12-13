@@ -29,6 +29,10 @@ _EXECUTION_TOOLS = {
     "run_loopback_resilience_lab",
     "approve_custom_test",
     "set_automation_policy",
+    "dogfood_register_scenario",
+    "dogfood_approve_scenario",
+    "dogfood_run_scenario",
+    "dogfood_cancel_run",
 }
 
 
@@ -696,6 +700,84 @@ def _tool_definitions() -> List[Dict[str, Any]]:
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
             "annotations": {"readOnlyHint": True, "destructiveHint": False},
         },
+        {
+            "name": "dogfood_capabilities",
+            "description": "Discover UTAVO Dogfood Engine schema version, supported actions, assertions, and providers (read-only).",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "dogfood_providers",
+            "description": "Inspect available UTAVO dogfood interaction providers (CLI, Windows Desktop, Local HTTP) and their honest capabilities.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "dogfood_validate_scenario",
+            "description": "Validate a versioned dogfood scenario definition without registering or executing it.",
+            "inputSchema": {"type": "object", "properties": {"scenario": {"type": "object"}}, "required": ["scenario"], "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "dogfood_register_scenario",
+            "description": "Register a validated dogfood scenario in UTAVO persistence (requires --allow-execution).",
+            "inputSchema": {"type": "object", "properties": {"scenario": {"type": "object"}}, "required": ["scenario"], "additionalProperties": False},
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "dogfood_list_scenarios",
+            "description": "List registered dogfood scenarios and their approval states.",
+            "inputSchema": {"type": "object", "properties": {"project_id": {"type": "string"}, "target_product": {"type": "string"}}, "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "dogfood_show_scenario",
+            "description": "Inspect a registered dogfood scenario definition and approval binding.",
+            "inputSchema": {"type": "object", "properties": {"scenario_id": {"type": "string"}}, "required": ["scenario_id"], "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "dogfood_approve_scenario",
+            "description": "Approve a registered dogfood scenario bound to its exact hash, target, and provider (requires --allow-execution).",
+            "inputSchema": {"type": "object", "properties": {"scenario_id": {"type": "string"}, "approved_by": {"type": "string"}, "notes": {"type": "string"}}, "required": ["scenario_id", "approved_by"], "additionalProperties": False},
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "dogfood_run_scenario",
+            "description": "Execute an explicitly approved dogfood scenario with bounded timeouts and cleanup (requires --allow-execution).",
+            "inputSchema": {"type": "object", "properties": {"scenario_id": {"type": "string"}, "disposable_base": {"type": "string"}}, "required": ["scenario_id"], "additionalProperties": False},
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "dogfood_cancel_run",
+            "description": "Cancel an active dogfood run and terminate owned processes (requires --allow-execution).",
+            "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"], "additionalProperties": False},
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "dogfood_list_runs",
+            "description": "List historical dogfood runs.",
+            "inputSchema": {"type": "object", "properties": {"scenario_id": {"type": "string"}, "project_id": {"type": "string"}, "limit": {"type": "integer", "default": 50}}, "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "dogfood_show_run",
+            "description": "Retrieve full step results, assertion results, cleanup receipt, and verdict for a dogfood run.",
+            "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"], "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "dogfood_get_evidence",
+            "description": "Retrieve evidence artifact inventory and screenshot provenance for a dogfood run.",
+            "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"], "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "dogfood_compare_runs",
+            "description": "Compare two persisted dogfood runs across steps, assertions, verdicts, and durations.",
+            "inputSchema": {"type": "object", "properties": {"run_id_a": {"type": "string"}, "run_id_b": {"type": "string"}}, "required": ["run_id_a", "run_id_b"], "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
     ]
 
 
@@ -1041,6 +1123,32 @@ class UtavoMcpServer:
                 str(a["project_id"]),
                 python_executable=a.get("python_executable"),
             )
+        if name == "dogfood_capabilities":
+            return gw.dogfood_capabilities()
+        if name == "dogfood_providers":
+            return gw.dogfood_providers()
+        if name == "dogfood_validate_scenario":
+            return gw.dogfood_validate_scenario(dict(a["scenario"]))
+        if name == "dogfood_register_scenario":
+            return gw.dogfood_register_scenario(dict(a["scenario"]))
+        if name == "dogfood_list_scenarios":
+            return gw.dogfood_list_scenarios(project_id=a.get("project_id"), target_product=a.get("target_product"))
+        if name == "dogfood_show_scenario":
+            return gw.dogfood_show_scenario(str(a["scenario_id"]))
+        if name == "dogfood_approve_scenario":
+            return gw.dogfood_approve_scenario(str(a["scenario_id"]), approved_by=str(a["approved_by"]), notes=str(a.get("notes", "")))
+        if name == "dogfood_run_scenario":
+            return gw.dogfood_run_scenario(str(a["scenario_id"]), disposable_base=a.get("disposable_base"))
+        if name == "dogfood_cancel_run":
+            return gw.dogfood_cancel_run(str(a["run_id"]))
+        if name == "dogfood_list_runs":
+            return gw.dogfood_list_runs(scenario_id=a.get("scenario_id"), project_id=a.get("project_id"), limit=int(a.get("limit", 50)))
+        if name == "dogfood_show_run":
+            return gw.dogfood_show_run(str(a["run_id"]))
+        if name == "dogfood_get_evidence":
+            return gw.dogfood_get_evidence(str(a["run_id"]))
+        if name == "dogfood_compare_runs":
+            return gw.dogfood_compare_runs(str(a["run_id_a"]), str(a["run_id_b"]))
         return gw._err(name, GatewayErrorCode.UNSUPPORTED_OPERATION, f"Unhandled tool: {name!r}")
 
     def _wrap_tool_result(self, resp: GatewayResponse) -> Dict[str, Any]:

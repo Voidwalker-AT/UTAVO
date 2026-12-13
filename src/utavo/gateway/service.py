@@ -1941,4 +1941,75 @@ class AgentGateway:
         except Exception as exc:
             return self._err("compare_workbench_runs", GatewayErrorCode.INVALID_INPUT, str(exc))
 
+    def _dogfood(self):
+        from ..dogfood.service import DogfoodService
+        return DogfoodService(self.db)
+
+    def dogfood_capabilities(self) -> GatewayResponse:
+        return self._ok("dogfood_capabilities", self._dogfood().capabilities())
+
+    def dogfood_providers(self) -> GatewayResponse:
+        return self._ok("dogfood_providers", {"providers": self._dogfood().list_providers()})
+
+    def dogfood_validate_scenario(self, scenario: Dict[str, Any]) -> GatewayResponse:
+        res = self._dogfood().validate_scenario_data(scenario)
+        return self._ok("dogfood_validate_scenario", res.model_dump(mode="json"))
+
+    def dogfood_register_scenario(self, scenario: Dict[str, Any]) -> GatewayResponse:
+        try:
+            rec = self._dogfood().register_scenario(scenario)
+            return self._ok("dogfood_register_scenario", rec)
+        except Exception as exc:
+            return self._err("dogfood_register_scenario", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+    def dogfood_list_scenarios(self, project_id: Optional[str] = None, target_product: Optional[str] = None) -> GatewayResponse:
+        items = self._dogfood().list_scenarios(project_id=project_id, target_product=target_product)
+        return self._ok("dogfood_list_scenarios", {"scenarios": items, "count": len(items)})
+
+    def dogfood_show_scenario(self, scenario_id: str) -> GatewayResponse:
+        rec = self._dogfood().get_scenario(scenario_id)
+        if not rec:
+            return self._err("dogfood_show_scenario", GatewayErrorCode.NOT_FOUND, f"Scenario not found: {scenario_id}")
+        return self._ok("dogfood_show_scenario", rec)
+
+    def dogfood_approve_scenario(self, scenario_id: str, *, approved_by: str, notes: str = "") -> GatewayResponse:
+        try:
+            apr = self._dogfood().approve_scenario(scenario_id, approved_by=approved_by, notes=notes)
+            return self._ok("dogfood_approve_scenario", apr.model_dump(mode="json"))
+        except Exception as exc:
+            return self._err("dogfood_approve_scenario", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+    def dogfood_run_scenario(self, scenario_id: str, *, disposable_base: Optional[str] = None) -> GatewayResponse:
+        try:
+            dbase = Path(disposable_base) if disposable_base else None
+            run = self._dogfood().run_scenario(scenario_id, disposable_base=dbase)
+            return self._ok("dogfood_run_scenario", run.model_dump(mode="json"))
+        except Exception as exc:
+            return self._err("dogfood_run_scenario", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+    def dogfood_cancel_run(self, run_id: str) -> GatewayResponse:
+        return self._ok("dogfood_cancel_run", self._dogfood().cancel_run(run_id))
+
+    def dogfood_list_runs(self, scenario_id: Optional[str] = None, project_id: Optional[str] = None, limit: int = 50) -> GatewayResponse:
+        runs = self._dogfood().list_runs(scenario_id=scenario_id, project_id=project_id, limit=limit)
+        return self._ok("dogfood_list_runs", {"runs": runs, "count": len(runs)})
+
+    def dogfood_show_run(self, run_id: str) -> GatewayResponse:
+        run = self._dogfood().get_run(run_id)
+        if not run:
+            return self._err("dogfood_show_run", GatewayErrorCode.NOT_FOUND, f"Run not found: {run_id}")
+        return self._ok("dogfood_show_run", run.model_dump(mode="json"))
+
+    def dogfood_get_evidence(self, run_id: str) -> GatewayResponse:
+        try:
+            return self._ok("dogfood_get_evidence", self._dogfood().get_evidence(run_id))
+        except Exception as exc:
+            return self._err("dogfood_get_evidence", GatewayErrorCode.NOT_FOUND, str(exc))
+
+    def dogfood_compare_runs(self, run_id_a: str, run_id_b: str) -> GatewayResponse:
+        try:
+            cmp = self._dogfood().compare_runs(run_id_a, run_id_b)
+            return self._ok("dogfood_compare_runs", cmp.model_dump(mode="json"))
+        except Exception as exc:
+            return self._err("dogfood_compare_runs", GatewayErrorCode.INVALID_INPUT, str(exc))
 

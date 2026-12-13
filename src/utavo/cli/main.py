@@ -70,13 +70,14 @@ def main(
 
 
 from . import legal_telemetry  # noqa: E402
-from .commands import agent, mcp, project, provider, qualify, security, testing, verify, workbench  # noqa: E402
+from .commands import agent, dogfood, mcp, project, provider, qualify, security, testing, verify, workbench  # noqa: E402
 
 app.add_typer(project.project_app, name="project", help="Manage projects and static discovery")
 app.add_typer(legal_telemetry.legal_app, name="legal", help="View local licence, Terms of Use, and Privacy Policy offline")
 app.add_typer(legal_telemetry.telemetry_app, name="telemetry", help="Manage optional privacy-preserving diagnostic reporting (default: off)")
 app.add_typer(provider.provider_app, name="provider", help="Inspect execution providers (native / optional ULVO), runtimes, and project environments")
 app.add_typer(workbench.workbench_app, name="workbench", help="Editable architecture/module mapping, custom test validation, scoped planning, automation policy, and backlog")
+app.add_typer(dogfood.dogfood_app, name="dogfood", help="Operational software dogfooding, real desktop/CLI interaction, scenario approval, and evidence")
 app.add_typer(testing.def_app, name="def", help="Manage reusable test definitions")
 app.add_typer(testing.suite_app, name="suite", help="Manage project-specific test suites")
 app.add_typer(testing.run_app, name="run", help="Execute approved suites (native or ULVO) and compare runs")
