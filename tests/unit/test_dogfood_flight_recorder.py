@@ -234,7 +234,7 @@ def test_desktop_provider_reports_missing_visual_deps_honestly(monkeypatch: pyte
     monkeypatch.setattr(visual_obs, "Image", None)
     monkeypatch.setattr(visual_obs, "np", None)
     prov = WindowsDesktopProvider()
-    rep = prov.probe_capabilities()
+    rep = prov.capabilities()
     assert "visual_observation" not in rep.backends
     assert rep.details.get("visual_observation_available") is False
     assert any("utavo[dogfood]" in lim for lim in rep.limitations)

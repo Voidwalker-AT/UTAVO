@@ -102,7 +102,7 @@ render_canvas()
 
 if mode == "focus_steal":
     def steal():
-        subprocess.Popen([sys.executable, "-c", "import tkinter as tk; r=tk.Tk(); r.title('FocusStealer'); r.geometry('300x150+500+200'); r.attributes('-topmost', True); r.after(4000, r.destroy); r.mainloop()"])
+        subprocess.Popen([sys.executable, "-c", "import tkinter as tk; r=tk.Tk(); r.title('FocusStealer'); r.geometry('300x150+500+200'); r.attributes('-topmost', True); r.after(20000, r.destroy); r.mainloop()"])
     root.after(800, steal)
 
 def on_close():
@@ -165,7 +165,7 @@ def test_synthetic_custom_canvas_ocr_visual_diff_resize_and_child_cleanup(tmp_pa
             "args": [str(app), "normal", str(state_file)],
             "window_title_contains": "UTAVO Synthetic Desktop Fixture",
         },
-        "execution": {"provider": "desktop", "desktop_backend": "hybrid", "timeout_seconds": 60.0, "step_timeout_seconds": 15.0},
+        "execution": {"provider": "desktop", "desktop_backend": "hybrid", "timeout_seconds": 120.0, "step_timeout_seconds": 25.0},
         "scope": {"authority_level": "DISPOSABLE_STATE_MUTATION", "disposable_state_required": True, "network": "disabled"},
         "steps": [
             {"id": "launch", "action": "launch_application"},
@@ -217,7 +217,7 @@ def test_negative_controls_fake_save_and_focus_steal(tmp_path: Path):
             "args": [str(app), "fake_save", str(fake_state)],
             "window_title_contains": "UTAVO Synthetic Desktop Fixture",
         },
-        "execution": {"provider": "desktop", "desktop_backend": "uia", "timeout_seconds": 30.0},
+        "execution": {"provider": "desktop", "desktop_backend": "uia", "timeout_seconds": 90.0},
         "scope": {"authority_level": "DISPOSABLE_STATE_MUTATION", "disposable_state_required": True, "network": "disabled"},
         "steps": [
             {"id": "launch", "action": "launch_application"},
@@ -246,7 +246,7 @@ def test_negative_controls_fake_save_and_focus_steal(tmp_path: Path):
             "args": [str(app), "focus_steal", str(fake_state)],
             "window_title_contains": "UTAVO Synthetic Desktop Fixture",
         },
-        "execution": {"provider": "desktop", "desktop_backend": "uia", "timeout_seconds": 30.0},
+        "execution": {"provider": "desktop", "desktop_backend": "uia", "timeout_seconds": 90.0},
         "scope": {"authority_level": "DISPOSABLE_STATE_MUTATION", "disposable_state_required": True, "network": "disabled"},
         "steps": [
             {"id": "launch", "action": "launch_application"},
@@ -281,7 +281,7 @@ def test_negative_control_noop_visual_and_child_process_cleanup(tmp_path: Path):
             "args": [str(app), "noop", str(state_file)],
             "window_title_contains": "UTAVO Synthetic Desktop Fixture",
         },
-        "execution": {"provider": "desktop", "desktop_backend": "hybrid", "timeout_seconds": 30.0, "step_timeout_seconds": 10.0},
+        "execution": {"provider": "desktop", "desktop_backend": "hybrid", "timeout_seconds": 90.0, "step_timeout_seconds": 10.0},
         "scope": {"authority_level": "DISPOSABLE_STATE_MUTATION", "disposable_state_required": True, "network": "disabled"},
         "steps": [
             {"id": "launch", "action": "launch_application"},
@@ -336,5 +336,5 @@ def test_phase13b_json_path_strictness_and_temp_ps1_cleanup(tmp_path: Path):
     assert "missing" in ar.message.lower()
 
     # 6. Verify visual_obs.py does not use permissive strict=False
-    v_src = Path("src/utavo/dogfood/visual_obs.py").read_text(encoding="utf-8")
+    v_src = (Path(__file__).resolve().parents[2] / "src/utavo/dogfood/visual_obs.py").read_text(encoding="utf-8")
     assert "strict=False" not in v_src

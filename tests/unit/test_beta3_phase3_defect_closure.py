@@ -49,10 +49,10 @@ def test_capability_discovery_matches_mcp_tool_surface(tmp_path: Path) -> None:
         f"Parity mismatch: gw-mcp={gw_ops - mcp_tools}, mcp-gw={mcp_tools - gw_ops}, "
         f"gw-schemas={gw_ops - schema_ops}, schemas-gw={schema_ops - gw_ops}"
     )
-    assert len(mcp_tools) == 56
+    assert len(mcp_tools) == 58
 
     # Explicit 56-operation baseline contract so silent removal across all interfaces fails
-    expected_all_56 = {
+    expected_all_58 = {
         'approve_custom_test',
         'classify_project',
         'compare_runs',
@@ -65,8 +65,10 @@ def test_capability_discovery_matches_mcp_tool_surface(tmp_path: Path) -> None:
         'dogfood_approve_scenario',
         'dogfood_cancel_run',
         'dogfood_capabilities',
+        'dogfood_audit_run',
         'dogfood_compare_runs',
         'dogfood_get_evidence',
+        'dogfood_get_timeline',
         'dogfood_list_runs',
         'dogfood_list_scenarios',
         'dogfood_providers',
@@ -110,8 +112,8 @@ def test_capability_discovery_matches_mcp_tool_surface(tmp_path: Path) -> None:
         'validate_test_pack',
         'verify_agent_claim',
     }
-    assert len(expected_all_56) == 56
-    assert gw_ops == expected_all_56, f"Baseline mismatch: extra={gw_ops - expected_all_56}, missing={expected_all_56 - gw_ops}"
+    assert len(expected_all_58) == 58
+    assert gw_ops == expected_all_58, f"Baseline mismatch: extra={gw_ops - expected_all_58}, missing={expected_all_58 - gw_ops}"
 
     # Read-only MCP mode must not acquire execution authority for Dogfood mutating/execution ops
     ro_server = UtavoMcpServer(gateway=gw, allow_execution=False)
