@@ -1,7 +1,9 @@
 """Hardening tests for UTAVO Dogfood Engine (Phases 1-5)."""
 from __future__ import annotations
+from pathlib import Path
 
 import pytest
+from utavo.dogfood.safety import sha256_file
 from utavo.dogfood.models import validate_scenario_dict
 
 
@@ -10,7 +12,7 @@ def _base_scen(**overrides):
         "schema_version": 1,
         "id": "hardening.test",
         "name": "Hardening Test",
-        "target": {"kind": "cli_application", "product": "UTAVO", "executable": "python.exe"},
+        "target": {"kind": "cli_application", "product": "UTAVO", "executable": __import__("sys").executable, "executable_sha256": sha256_file(Path(__import__("sys").executable))},
         "execution": {"provider": "cli", "runtime_provider": "native", "timeout_seconds": 15.0, "step_timeout_seconds": 5.0},
         "scope": {"authority_level": "READ_ONLY", "target_source_mutation": False, "disposable_state_required": True, "network": "disabled"},
         "steps": [{"id": "s1", "action": "run_command", "command": ["python.exe", "--version"]}],

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from utavo.persistence.database import Database
+from utavo.dogfood.safety import sha256_file
 from utavo.dogfood.models import DogfoodVerdict, validate_scenario_dict
 from utavo.dogfood.service import DogfoodService
 
@@ -21,7 +22,7 @@ def _base_cli_scenario(scenario_id: str = "FR-TEST-01", **overrides) -> dict:
         "target": {
             "kind": "cli_application",
             "product": "python-demo",
-            "executable": sys.executable,
+            "executable": sys.executable, "executable_sha256": sha256_file(Path(sys.executable)),
         },
         "execution": {
             "provider": "cli",

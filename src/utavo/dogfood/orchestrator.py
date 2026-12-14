@@ -91,7 +91,9 @@ class DogfoodOrchestrator:
             target_product=scenario.target.product,
             target_version=scenario.target.version,
             target_executable=scenario.target.executable,
-            target_executable_sha256=sha256_file(Path(scenario.target.executable)) if scenario.target.executable and Path(scenario.target.executable).is_file() else scenario.target.executable_sha256,
+            target_executable_sha256=sha256_file(Path(scenario.target.executable)) if scenario.target.executable and Path(scenario.target.executable).is_file() else None,
+            expected_executable_sha256=scenario.target.executable_sha256.strip().lower() if scenario.target.executable_sha256 else None,
+            actual_executable_sha256=sha256_file(Path(scenario.target.executable)) if scenario.target.executable and Path(scenario.target.executable).is_file() else None,
             provider_identity=prov_identity,
             approval_id=approval.approval_id if approval else None,
             authority_level=scenario.scope.authority_level,
@@ -299,9 +301,35 @@ class DogfoodOrchestrator:
                     details={"verdict": sr.verdict.value},
                 )
 
+                # Capture launched & launcher process identity from launch_application
+                if step.action == "launch_application" and isinstance(sr.observation, dict):
+                    obs = sr.observation
+                    if obs.get("pid") is not None:
+                        run.launched_pid = int(obs["pid"])
+                    if obs.get("launcher_pid") is not None:
+                        run.launcher_pid = int(obs["launcher_pid"])
+                    if obs.get("launcher_executable"):
+                        run.launcher_executable = str(obs["launcher_executable"])
+                    if obs.get("launcher_executable_sha256"):
+                        run.launcher_executable_sha256 = str(obs["launcher_executable_sha256"])
+                    if obs.get("child_pids"):
+                        run.child_pids = [int(x) for x in obs["child_pids"]]
+                    if obs.get("executable_sha256"):
+                        run.actual_executable_sha256 = str(obs["executable_sha256"]).lower()
+                        run.target_executable_sha256 = run.actual_executable_sha256
+
                 # After-state observation, state_diff.json, and automatic after.png / failure.png
                 after_state: Dict[str, Any] = {}
-                if is_material_gui and step.action != "close_application":
+                if is_material_gui and step.action == "close_application":
+                    diff = recorder.record_close_transition(idx1, step, before_state, sr)
+                    recorder.emit(
+                        "LIFECYCLE_TRANSITION_OBSERVED",
+                        step_id=step.id,
+                        action_id=action_id,
+                        evidence_ref=f"steps/{sdir.name}/state_diff.json",
+                        details={"classification": diff.get("classification"), "transition_type": diff.get("transition_type")},
+                    )
+                elif is_material_gui and step.action != "close_application":
                     try:
                         after_state = provider.capture_state_snapshot(recording_level=scenario.evidence.recording_level)
                         recorder.emit("AFTER_STATE_CAPTURED", step_id=step.id, action_id=action_id, details={"window_title": after_state.get("window_title")})

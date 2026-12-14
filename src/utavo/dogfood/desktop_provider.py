@@ -402,6 +402,10 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
             return {"ok": False, "verdict": DogfoodVerdict.FAILED, "error": bind_err or "Process identity verification failed"}
         self._binding = binding
         self._allowed_pids = [binding.pid]
+        launcher_pid = binding.pid
+        launcher_exe = binding.executable_path
+        launcher_sha = binding.executable_sha256
+        child_pids: List[int] = []
 
         if backend == "webview2_cdp":
             ws_url, target_meta = wait_for_cdp_page_ws(self._cdp_port or 0, timeout=min(timeout_s, 25.0))
@@ -431,16 +435,23 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                     window_title=self._window_title,
                 )
                 if child_binding is not None:
+                    self._allowed_pids = list(dict.fromkeys([launcher_pid, discovered_pid]))
+                    child_pids.append(discovered_pid)
                     self._binding = child_binding
                 else:
                     self._binding.pid = discovered_pid
             self._binding.window_handle = self._window_hwnd
             self._binding.window_title = self._window_title
 
+
         obs = {
             "pid": self._binding.pid,
             "executable_path": self._binding.executable_path,
             "executable_sha256": self._binding.executable_sha256,
+            "launcher_pid": launcher_pid,
+            "launcher_executable": launcher_exe,
+            "launcher_executable_sha256": launcher_sha,
+            "child_pids": child_pids,
             "window_hwnd": self._window_hwnd,
             "window_title": self._window_title,
             "backend": self.active_backend,

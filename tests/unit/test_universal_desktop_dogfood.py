@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw
 
 from utavo.dogfood.models import DogfoodVerdict, validate_scenario_dict
 from utavo.dogfood.orchestrator import DogfoodOrchestrator, request_run_cancellation
+from utavo.dogfood.safety import sha256_file
 from utavo.dogfood.service import DogfoodService
 from utavo.persistence.database import Database
 
@@ -162,6 +163,7 @@ def test_synthetic_custom_canvas_ocr_visual_diff_resize_and_child_cleanup(tmp_pa
             "kind": "desktop_application",
             "product": "SynthApp",
             "executable": sys.executable,
+            "executable_sha256": sha256_file(Path(sys.executable)),
             "args": [str(app), "normal", str(state_file)],
             "window_title_contains": "UTAVO Synthetic Desktop Fixture",
         },
@@ -214,6 +216,7 @@ def test_negative_controls_fake_save_and_focus_steal(tmp_path: Path):
             "kind": "desktop_application",
             "product": "SynthApp",
             "executable": sys.executable,
+            "executable_sha256": sha256_file(Path(sys.executable)),
             "args": [str(app), "fake_save", str(fake_state)],
             "window_title_contains": "UTAVO Synthetic Desktop Fixture",
         },
@@ -243,6 +246,7 @@ def test_negative_controls_fake_save_and_focus_steal(tmp_path: Path):
             "kind": "desktop_application",
             "product": "SynthApp",
             "executable": sys.executable,
+            "executable_sha256": sha256_file(Path(sys.executable)),
             "args": [str(app), "focus_steal", str(fake_state)],
             "window_title_contains": "UTAVO Synthetic Desktop Fixture",
         },
@@ -278,6 +282,7 @@ def test_negative_control_noop_visual_and_child_process_cleanup(tmp_path: Path):
             "kind": "desktop_application",
             "product": "SynthApp",
             "executable": sys.executable,
+            "executable_sha256": sha256_file(Path(sys.executable)),
             "args": [str(app), "noop", str(state_file)],
             "window_title_contains": "UTAVO Synthetic Desktop Fixture",
         },

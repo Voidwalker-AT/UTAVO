@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .models import utc_now_iso
+from .models import SUPPORTED_CAPTURE_SCOPES, is_valid_sha256, utc_now_iso
 from .recorder import MATERIAL_GUI_ACTIONS, validate_png_file
 from .safety import sha256_file
 
@@ -141,8 +141,17 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
                 _add_issue("missing_terminal_output", "error", f"Missing terminal_output.json for {intended} in {sdir.name}", f"steps/{sdir.name}/terminal_output.json")
                 step_ok = False
             if provider_name == "desktop" and recording_level in {"detailed", "diagnostic"} and intended in MATERIAL_GUI_ACTIONS:
-                if not (sdir / "state_diff.json").is_file():
+                sd_file = sdir / "state_diff.json"
+                if not sd_file.is_file():
                     _add_issue("missing_state_diff", "warning", f"Missing state_diff.json for GUI step {sdir.name}", f"steps/{sdir.name}/state_diff.json")
+                else:
+                    sd_data, sd_err = _load_json(sd_file)
+                    if sd_err or not isinstance(sd_data, dict):
+                        _add_issue("invalid_state_diff", "error", f"Invalid state_diff.json in {sdir.name}: {sd_err}", f"steps/{sdir.name}/state_diff.json")
+                        step_ok = False
+                    elif sd_data.get("classification") == "unexpected_target_disappearance" and str(act_data.get("verdict") or "").upper() == "PASSED":
+                        _add_issue("unexpected_target_disappearance", "error", f"Target window disappeared unexpectedly during step {sdir.name}", f"steps/{sdir.name}/state_diff.json")
+                        step_ok = False
         checks["step_records"] = "COMPLETE" if step_ok else "INVALID"
 
     # 4. Screenshot provenance & SHA-256 verification
@@ -181,6 +190,15 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
                 if expected_hash and actual_hash != expected_hash:
                     _add_issue("screenshot_hash_mismatch", "error", f"SHA-256 mismatch for {fpath.name}: expected {expected_hash}, got {actual_hash}", str(fpath))
                     shots_ok = False
+                shot_scope = str(shot.get("capture_scope") or "target_window")
+                if shot_scope not in SUPPORTED_CAPTURE_SCOPES:
+                    _add_issue("invalid_screenshot_scope", "error", f"Unsupported capture_scope '{shot_scope}' for {fpath.name}", str(fpath))
+                    shots_ok = False
+                shot_exe = str(shot.get("process_executable") or "").strip()
+                tgt_exe_for_shot = str(run_meta.get("target_executable") or ((scenario_data or {}).get("target") or {}).get("executable") or "").strip()
+                if shot_exe and tgt_exe_for_shot and Path(shot_exe).name.lower() != Path(tgt_exe_for_shot).name.lower():
+                    _add_issue("screenshot_target_mismatch", "error", f"Screenshot {fpath.name} captured executable '{shot_exe}' != target '{tgt_exe_for_shot}'", str(fpath))
+                    shots_ok = False
                 validity, val_err, _ = validate_png_file(fpath)
                 if validity != "valid":
                     _add_issue(f"screenshot_png_{validity}", "error", f"Invalid PNG {fpath.name}: {val_err}", str(fpath))
@@ -189,10 +207,22 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
     else:
         checks["screenshots"] = "NOT_APPLICABLE" if provider_name != "desktop" else "MISSING"
 
-    require_shots = bool((scenario_data or {}).get("evidence", {}).get("require_screenshots", False))
-    if require_shots and len([s for s in sp_data if s.get("validity_status") == "valid"]) == 0:
-        _add_issue("missing_required_screenshots", "error", "Scenario requires screenshots but zero valid screenshots were recorded", "screenshot_provenance.json")
-        checks["screenshots"] = "MISSING"
+    ev_cfg = (scenario_data or {}).get("evidence") or {}
+    require_shots = bool(ev_cfg.get("require_screenshots", False))
+    req_scope = str(ev_cfg.get("required_screenshot_scope") or "target_window")
+    valid_shots = [s for s in sp_data if s.get("validity_status") == "valid"]
+    if require_shots:
+        if len(valid_shots) == 0:
+            _add_issue("missing_required_screenshots", "error", "Scenario requires screenshots but zero valid screenshots were recorded", "screenshot_provenance.json")
+            checks["screenshots"] = "MISSING"
+        elif req_scope != "any" and not any(str(s.get("capture_scope") or "target_window") == req_scope for s in valid_shots):
+            _add_issue(
+                "missing_required_screenshot_scope",
+                "error",
+                f"Scenario requires screenshot scope '{req_scope}' but only scopes {sorted({str(s.get('capture_scope') or 'target_window') for s in valid_shots})} were captured",
+                "screenshot_provenance.json",
+            )
+            checks["screenshots"] = "INVALID"
 
     # 5. Assertions & final verdict consistency
     assertions_path = evidence_dir / "assertions.json"
@@ -244,25 +274,107 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
             if verdict == "PASSED" and not cr_data.get("succeeded", False):
                 _add_issue("false_green_cleanup_failed", "error", "Run marked PASSED despite cleanup_receipt.succeeded=false", "cleanup_receipt.json")
 
-    # 7b. Target executable identity & timeline verdict consistency
-    meta_sha = ""
-    if isinstance(run_meta.get("target"), dict):
-        meta_sha = str(run_meta["target"].get("executable_sha256") or "")
-    if not meta_sha:
-        meta_sha = str(run_meta.get("executable_sha256") or "")
-    sc_sha = str(((scenario_data or {}).get("target") or {}).get("executable_sha256") or "")
-    if meta_sha and sc_sha and meta_sha.lower() != sc_sha.lower():
-        _add_issue("target_identity_mismatch", "error", f"run_metadata target executable_sha256 ({meta_sha[:12]}) != scenario.json ({sc_sha[:12]})", "run_metadata.json")
+    # 7b. Authoritative target executable identity verification
+    id_block = run_meta.get("executable_identity") if isinstance(run_meta.get("executable_identity"), dict) else {}
+    target_exe = str(
+        id_block.get("expected_executable")
+        or run_meta.get("target_executable")
+        or ((scenario_data or {}).get("target") or {}).get("executable")
+        or ""
+    ).strip()
+
+    # Collect all candidate actual-hash fields (canonical + legacy) and detect conflicts
+    actual_candidates: Dict[str, str] = {}
+    for k, v in (
+        ("executable_identity.actual_sha256", id_block.get("actual_sha256")),
+        ("actual_executable_sha256", run_meta.get("actual_executable_sha256")),
+        ("target_executable_sha256", run_meta.get("target_executable_sha256")),
+        ("target.executable_sha256", (run_meta.get("target") or {}).get("executable_sha256") if isinstance(run_meta.get("target"), dict) else None),
+        ("executable_sha256", run_meta.get("executable_sha256")),
+    ):
+        s = str(v or "").strip()
+        if s:
+            actual_candidates[k] = s
+
+    expected_candidates: Dict[str, str] = {}
+    for k, v in (
+        ("scenario.target.executable_sha256", ((scenario_data or {}).get("target") or {}).get("executable_sha256")),
+        ("executable_identity.expected_sha256", id_block.get("expected_sha256")),
+        ("expected_executable_sha256", run_meta.get("expected_executable_sha256")),
+    ):
+        s = str(v or "").strip()
+        if s:
+            expected_candidates[k] = s
+
+    id_ok = True
+    if len({v.lower() for v in actual_candidates.values()}) > 1:
+        _add_issue("conflicting_executable_identity", "error", f"Conflicting actual executable SHA-256 fields in run_metadata.json: {actual_candidates}", "run_metadata.json")
         checks["target_identity"] = "INVALID"
+        id_ok = False
+    if len({v.lower() for v in expected_candidates.values()}) > 1:
+        _add_issue("conflicting_expected_identity", "error", f"Conflicting expected executable SHA-256 fields: {expected_candidates}", "run_metadata.json")
+        checks["target_identity"] = "INVALID"
+        id_ok = False
+
+    meta_sha = next(iter(actual_candidates.values()), "")
+    sc_sha = next(iter(expected_candidates.values()), "")
+    launcher_sha = str(id_block.get("launcher_sha256") or "").strip()
+
+    if sc_sha and not is_valid_sha256(sc_sha):
+        _add_issue("malformed_expected_executable_sha256", "error", f"Expected executable_sha256 is not a valid 64-char hex digest: {sc_sha!r}", "scenario.json")
+        checks["target_identity"] = "INVALID"
+        id_ok = False
+    if meta_sha and not is_valid_sha256(meta_sha):
+        _add_issue("malformed_actual_executable_sha256", "error", f"Actual executable_sha256 is not a valid 64-char hex digest: {meta_sha!r}", "run_metadata.json")
+        checks["target_identity"] = "INVALID"
+        id_ok = False
+
+    if target_exe:
+        if session_mode == "qualification":
+            if not sc_sha:
+                _add_issue("missing_expected_executable_identity", "error", "Qualification run targeting an executable is missing pinned expected executable_sha256", "scenario.json")
+                checks["target_identity"] = "INCOMPLETE"
+                id_ok = False
+            if not meta_sha:
+                _add_issue("missing_actual_executable_identity", "error", "Qualification run targeting an executable is missing recorded actual executable_sha256", "run_metadata.json")
+                checks["target_identity"] = "INCOMPLETE"
+                id_ok = False
+        elif not sc_sha:
+            checks["target_identity"] = "OBSERVATION_UNPINNED"
+
+    if meta_sha and sc_sha and meta_sha.lower() != sc_sha.lower():
+        # Valid launcher/child relationship: launcher matched pinned hash and child process was explicitly recorded
+        valid_launcher_child = bool(launcher_sha and launcher_sha.lower() == sc_sha.lower() and id_block.get("child_pids"))
+        if not valid_launcher_child:
+            _add_issue("target_identity_mismatch", "error", f"Actual executable_sha256 ({meta_sha[:12]}) != expected ({sc_sha[:12]})", "run_metadata.json")
+            checks["target_identity"] = "INVALID"
+            id_ok = False
+            if verdict == "PASSED":
+                _add_issue("false_green_identity_mismatch", "error", "Run marked PASSED despite executable identity mismatch", "run_metadata.json")
+
     for sdir in step_dirs:
         act_f = sdir / "action.json"
         if act_f.is_file():
             ad, _ = _load_json(act_f)
             if isinstance(ad, dict) and ad.get("intended_action") == "launch_application":
-                obs_sha = str((ad.get("observed_response") or {}).get("executable_sha256") or "")
-                if meta_sha and obs_sha and meta_sha.lower() != obs_sha.lower():
+                obs = ad.get("observed_response") or {}
+                obs_sha = str(obs.get("executable_sha256") or "").strip()
+                obs_launcher_sha = str(obs.get("launcher_executable_sha256") or "").strip()
+                if obs_sha and meta_sha and obs_sha.lower() != meta_sha.lower():
                     _add_issue("target_identity_mismatch", "error", f"run_metadata executable_sha256 ({meta_sha[:12]}) != launch observed ({obs_sha[:12]})", "run_metadata.json")
                     checks["target_identity"] = "INVALID"
+                    id_ok = False
+                if obs_sha and sc_sha and obs_sha.lower() != sc_sha.lower():
+                    valid_lc = bool(obs_launcher_sha and obs_launcher_sha.lower() == sc_sha.lower() and obs.get("child_pids"))
+                    if not valid_lc:
+                        _add_issue("target_identity_mismatch", "error", f"Launch observed executable_sha256 ({obs_sha[:12]}) != expected ({sc_sha[:12]})", f"steps/{sdir.name}/action.json")
+                        checks["target_identity"] = "INVALID"
+                        id_ok = False
+                        if verdict == "PASSED":
+                            _add_issue("false_green_identity_mismatch", "error", "Run marked PASSED despite launch executable identity mismatch", f"steps/{sdir.name}/action.json")
+
+    if id_ok and "target_identity" not in checks:
+        checks["target_identity"] = "COMPLETE" if target_exe else "NOT_APPLICABLE"
     for ev in events:
         if ev.get("event_type") == "RUN_COMPLETED":
             ev_v = str((ev.get("details") or {}).get("verdict") or ev.get("verdict") or "")
@@ -276,8 +388,12 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
         _add_issue("missing_report_md", "warning", "report.md is missing", "report.md")
 
     error_issues = [i for i in issues if i["severity"] == "error"]
+    warning_issues = [i for i in issues if i["severity"] != "error"]
     complete = len(error_issues) == 0
-    status = "COMPLETE" if complete else ("INVALID" if any(v == "INVALID" for v in checks.values()) else "INCOMPLETE")
+    if complete:
+        status = "COMPLETE_WITH_WARNINGS" if warning_issues else "COMPLETE"
+    else:
+        status = "INVALID" if any(v == "INVALID" for v in checks.values()) else "INCOMPLETE"
     return {
         "audited_at_utc": utc_now_iso(),
         "evidence_dir": str(evidence_dir),

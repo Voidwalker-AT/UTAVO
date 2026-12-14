@@ -15,6 +15,7 @@ from .models import (
     DogfoodRun,
     DogfoodScenario,
     DogfoodStep,
+    DogfoodVerdict,
     ProviderIdentity,
     ScreenshotProvenance,
     StepResult,
@@ -398,6 +399,42 @@ class FlightRecorder:
             self._write_json(sdir / "state_after.json", after_state)
         expect_change = step.params.get("expect_state_change")
         diff = compute_state_diff(before_state, after_state, expect_change=expect_change)
+        if before_state.get("window_title") and not after_state.get("window_title") and step.action != "close_application":
+            diff["classification"] = "unexpected_target_disappearance"
+            diff["transition_type"] = "unexpected_window_loss"
+        self._write_json(sdir / "state_diff.json", diff)
+        return diff
+
+    def record_close_transition(
+        self,
+        index_1based: int,
+        step: DogfoodStep,
+        before_state: Dict[str, Any],
+        result: StepResult,
+    ) -> Dict[str, Any]:
+        """Record an explicit terminal lifecycle transition for intentional close_application without fabricating an after-window snapshot."""
+        sdir = self.step_dir_for(index_1based, step.id)
+        if before_state:
+            self._write_json(sdir / "state_before.json", before_state)
+        obs = result.observation if isinstance(result.observation, dict) else {}
+        residual = list(obs.get("residual_pids") or [])
+        terminated = list(obs.get("owned_pids_terminated") or [])
+        clean = (result.verdict == DogfoodVerdict.PASSED) and (len(residual) == 0)
+        diff = {
+            "classification": "expected_terminal_closure" if clean else "closure_incomplete",
+            "transition_type": "target_window_closed",
+            "dispatched_action": step.action,
+            "before_window_title": before_state.get("window_title"),
+            "before_pid": before_state.get("bound_pid"),
+            "window_disappeared": clean,
+            "process_terminated": len(residual) == 0,
+            "terminated_pids": terminated,
+            "residual_pids": residual,
+            "after_state_omitted_reason": "target_window_closed_no_post_window_surface",
+            "changed_count": 1 if clean else 0,
+            "changed": {"lifecycle_state": {"before": "running", "after": "closed" if clean else "residual_running"}},
+            "observation_boundary": "terminal_lifecycle_transition",
+        }
         self._write_json(sdir / "state_diff.json", diff)
         return diff
 
@@ -430,7 +467,7 @@ class FlightRecorder:
         if not meta.get("success", True):
             validity = "failed"
             val_err = str(meta.get("error") or val_err or "Screenshot capture failed")
-        elif meta.get("capture_scope") not in {None, "", "target_window", "target_region"}:
+        elif meta.get("capture_scope") not in {None, "", "target_window", "webview2_content", "target_region"}:
             validity = "wrong_scope"
             val_err = f"Unexpected capture_scope: {meta.get('capture_scope')}"
 
@@ -528,7 +565,21 @@ class FlightRecorder:
             "target_product": run.target_product,
             "target_version": run.target_version,
             "target_executable": run.target_executable,
-            "target_executable_sha256": run.target_executable_sha256,
+            "target_executable_sha256": run.actual_executable_sha256 or run.target_executable_sha256,
+            "expected_executable_sha256": run.expected_executable_sha256,
+            "actual_executable_sha256": run.actual_executable_sha256,
+            "executable_identity": {
+                "expected_executable": run.target_executable,
+                "expected_sha256": run.expected_executable_sha256,
+                "actual_executable": run.target_executable,
+                "actual_sha256": run.actual_executable_sha256,
+                "launcher_executable": run.launcher_executable,
+                "launcher_sha256": run.launcher_executable_sha256,
+                "launcher_pid": run.launcher_pid,
+                "launched_pid": run.launched_pid,
+                "child_pids": run.child_pids,
+                "pinned": bool(run.expected_executable_sha256),
+            },
             "provider_identity": run.provider_identity.model_dump(mode="json"),
             "approval_id": run.approval_id,
             "authority_level": run.authority_level.value,

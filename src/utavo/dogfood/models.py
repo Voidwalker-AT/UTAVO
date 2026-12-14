@@ -21,6 +21,12 @@ SUPPORTED_DESKTOP_BACKENDS = frozenset({"auto", "uia", "webview2_cdp", "hybrid"}
 SUPPORTED_NETWORK_MODES = frozenset({"disabled", "loopback_only", "explicitly_approved"})
 SUPPORTED_RECORDING_LEVELS = frozenset({"standard", "detailed", "diagnostic"})
 SUPPORTED_SESSION_MODES = frozenset({"qualification", "observation_only"})
+SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+SUPPORTED_CAPTURE_SCOPES = frozenset({"target_window", "webview2_content", "target_region"})
+
+
+def is_valid_sha256(value: Optional[str]) -> bool:
+    return isinstance(value, str) and bool(SHA256_HEX_RE.match(value.strip()))
 
 SUPPORTED_ACTIONS = frozenset({
     "run_command", "launch_process", "wait_for_exit", "terminate_process",
@@ -211,6 +217,7 @@ class DogfoodEvidencePolicy(BaseModel):
     recording_level: Literal["standard", "detailed", "diagnostic"] = "standard"
     capture_screenshots: bool = True
     require_screenshots: bool = False
+    required_screenshot_scope: Literal["any", "target_window", "webview2_content", "target_region"] = "target_window"
     capture_before_after_screenshots: bool = True
     capture_failure_screenshot: bool = True
     capture_stdout_stderr: bool = True
@@ -394,6 +401,13 @@ class DogfoodRun(BaseModel):
     target_version: Optional[str] = None
     target_executable: Optional[str] = None
     target_executable_sha256: Optional[str] = None
+    expected_executable_sha256: Optional[str] = None
+    actual_executable_sha256: Optional[str] = None
+    launcher_executable: Optional[str] = None
+    launcher_executable_sha256: Optional[str] = None
+    launcher_pid: Optional[int] = None
+    launched_pid: Optional[int] = None
+    child_pids: List[int] = Field(default_factory=list)
     provider_identity: ProviderIdentity
     approval_id: Optional[str] = None
     authority_level: InteractionAuthorityLevel = InteractionAuthorityLevel.READ_ONLY
@@ -577,7 +591,12 @@ def validate_scenario_dict(raw: Dict[str, Any]) -> Tuple[Optional[DogfoodScenari
         issues.append(ScenarioValidationIssue(code="invalid_session_mode", path="$.execution.session_mode", message=f"Unsupported session_mode '{scenario.execution.session_mode}'"))
     if scenario.evidence.recording_level not in SUPPORTED_RECORDING_LEVELS:
         issues.append(ScenarioValidationIssue(code="invalid_recording_level", path="$.evidence.recording_level", message=f"Unsupported recording_level '{scenario.evidence.recording_level}'"))
+    if scenario.target.executable_sha256 is not None and scenario.target.executable_sha256 != "":
+        if not is_valid_sha256(scenario.target.executable_sha256):
+            issues.append(ScenarioValidationIssue(code="invalid_executable_sha256", path="$.target.executable_sha256", message="target.executable_sha256 must be a valid 64-character hexadecimal SHA-256 digest"))
     if scenario.execution.session_mode == "qualification":
+        if scenario.target.executable and not (scenario.target.executable_sha256 and is_valid_sha256(scenario.target.executable_sha256)):
+            issues.append(ScenarioValidationIssue(code="missing_pinned_executable_sha256", path="$.target.executable_sha256", message="Qualification scenarios targeting an executable must pin a valid 64-character hexadecimal target.executable_sha256; use execution.session_mode='observation_only' for unpinned recordings."))
         if not scenario.assertions:
             issues.append(ScenarioValidationIssue(code="no_assertions_defined", path="$.assertions", message="Qualification scenarios must define at least one meaningful independent assertion; use execution.session_mode='observation_only' for non-qualifying recordings."))
         elif not any(a.meaningful for a in scenario.assertions):

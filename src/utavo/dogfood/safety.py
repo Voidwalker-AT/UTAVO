@@ -124,8 +124,11 @@ def bind_process_identity(
         except OSError:
             if expected_executable.lower() != exe_path.lower():
                 return None, f"Executable mismatch: expected {expected_executable}, observed {exe_path}"
-    if expected_sha256 and actual_sha and expected_sha256.lower() != actual_sha.lower():
-        return None, f"Executable SHA-256 mismatch: expected {expected_sha256}, observed {actual_sha}"
+    if expected_sha256:
+        if not actual_sha:
+            return None, f"Executable SHA-256 could not be calculated for pid={pid} (expected {expected_sha256})"
+        if expected_sha256.lower() != actual_sha.lower():
+            return None, f"Executable SHA-256 mismatch: expected {expected_sha256}, observed {actual_sha}"
     return ProcessIdentityBinding(
         pid=pid, creation_time_100ns=creation_time, executable_path=exe_path,
         executable_sha256=actual_sha, window_handle=window_handle, window_title=window_title,
@@ -202,6 +205,17 @@ def evaluate_scenario_safety(
 
     if scenario.scope.target_source_mutation and scenario.scope.authority_level != InteractionAuthorityLevel.EXPLICIT_USER_AUTHORIZED_MUTATION:
         violations.append("Target source mutation requires EXPLICIT_USER_AUTHORIZED_MUTATION authority")
+
+    if scenario.target.executable and scenario.target.executable_sha256:
+        exe_p = Path(scenario.target.executable)
+        if not exe_p.is_file():
+            violations.append(f"Target executable not found for pre-launch identity verification: {scenario.target.executable}")
+        else:
+            actual_pre_sha = sha256_file(exe_p)
+            if not actual_pre_sha or actual_pre_sha.lower() != scenario.target.executable_sha256.strip().lower():
+                violations.append(
+                    f"Target executable identity mismatch before launch: expected {scenario.target.executable_sha256.strip().lower()}, actual {actual_pre_sha}"
+                )
 
     all_steps: List[DogfoodStep] = list(scenario.setup_steps) + list(scenario.steps)
     required_level = InteractionAuthorityLevel.READ_ONLY
