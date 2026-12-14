@@ -12,12 +12,18 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
 try:
     import numpy as np
-    from PIL import Image
 except ImportError:
     np = None  # type: ignore[assignment]
+
+try:
+    from PIL import Image, ImageStat
+except ImportError:
     Image = None  # type: ignore[assignment]
+    ImageStat = None  # type: ignore[assignment]
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -26,42 +32,211 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def validate_screenshot_file(image_path: Path) -> Dict[str, Any]:
+    """Unified screenshot validator shared by visual_obs, FlightRecorder, and EvidenceAuditor.
+
+    Measures spatial variation *within* each individual color channel (never across RGB
+    channels) so solid non-grayscale colors (e.g. solid red, green, blue, arbitrary RGB)
+    and fully transparent images are consistently classified as blank while low-contrast
+    meaningful images remain valid.
+    """
+    if not image_path.is_file():
+        return {
+            "status": "missing",
+            "valid": False,
+            "is_blank_or_uniform": False,
+            "error": "Screenshot file does not exist",
+            "width": 0,
+            "height": 0,
+            "pixel_std": 0.0,
+            "max_channel_range": 0,
+            "channel_ranges": [],
+            "channel_stds": [],
+        }
+    size = image_path.stat().st_size
+    if size < 32:
+        return {
+            "status": "invalid",
+            "valid": False,
+            "is_blank_or_uniform": False,
+            "error": f"Screenshot file too small ({size} bytes)",
+            "width": 0,
+            "height": 0,
+            "pixel_std": 0.0,
+            "max_channel_range": 0,
+            "channel_ranges": [],
+            "channel_stds": [],
+        }
+    try:
+        header = image_path.read_bytes()[:24]
+    except Exception as exc:
+        return {
+            "status": "invalid",
+            "valid": False,
+            "is_blank_or_uniform": False,
+            "error": f"Failed to read screenshot header: {exc}",
+            "width": 0,
+            "height": 0,
+            "pixel_std": 0.0,
+            "max_channel_range": 0,
+            "channel_ranges": [],
+            "channel_stds": [],
+        }
+    if not header.startswith(PNG_MAGIC):
+        return {
+            "status": "invalid",
+            "valid": False,
+            "is_blank_or_uniform": False,
+            "error": "File does not start with valid PNG signature",
+            "width": 0,
+            "height": 0,
+            "pixel_std": 0.0,
+            "max_channel_range": 0,
+            "channel_ranges": [],
+            "channel_stds": [],
+        }
+    width = int.from_bytes(header[16:20], "big")
+    height = int.from_bytes(header[20:24], "big")
+    if width <= 0 or height <= 0:
+        return {
+            "status": "invalid",
+            "valid": False,
+            "is_blank_or_uniform": False,
+            "error": f"Invalid PNG dimensions {width}x{height}",
+            "width": width,
+            "height": height,
+            "pixel_std": 0.0,
+            "max_channel_range": 0,
+            "channel_ranges": [],
+            "channel_stds": [],
+        }
+
+    if Image is None or ImageStat is None:
+        return {
+            "status": "valid",
+            "valid": True,
+            "is_blank_or_uniform": False,
+            "error": None,
+            "width": width,
+            "height": height,
+            "pixel_std": 0.0,
+            "max_channel_range": 0,
+            "channel_ranges": [],
+            "channel_stds": [],
+            "pillow_available": False,
+        }
+
+    try:
+        with Image.open(image_path) as img:
+            img.load()
+            w, h = img.size
+            if w <= 0 or h <= 0:
+                return {
+                    "status": "invalid",
+                    "valid": False,
+                    "is_blank_or_uniform": False,
+                    "error": f"Invalid decoded image dimensions {w}x{h}",
+                    "width": int(w),
+                    "height": int(h),
+                    "pixel_std": 0.0,
+                    "max_channel_range": 0,
+                    "channel_ranges": [],
+                    "channel_stds": [],
+                }
+            bands = img.getbands()
+            if "A" in bands:
+                alpha_lo, alpha_hi = img.getchannel("A").getextrema()
+                if alpha_hi == 0:
+                    return {
+                        "status": "blank",
+                        "valid": False,
+                        "is_blank_or_uniform": True,
+                        "error": "Screenshot is completely transparent/blank",
+                        "width": int(w),
+                        "height": int(h),
+                        "pixel_std": 0.0,
+                        "max_channel_range": 0,
+                        "channel_ranges": [0, 0, 0],
+                        "channel_stds": [0.0, 0.0, 0.0],
+                    }
+            rgb = img.convert("RGB")
+            extrema = rgb.getextrema()
+            channel_ranges = [int(hi) - int(lo) for lo, hi in extrema]
+            channel_stds = [float(s) for s in ImageStat.Stat(rgb).stddev]
+    except Exception as exc:
+        return {
+            "status": "invalid",
+            "valid": False,
+            "is_blank_or_uniform": False,
+            "error": f"Corrupt or unreadable PNG image: {exc}",
+            "width": width,
+            "height": height,
+            "pixel_std": 0.0,
+            "max_channel_range": 0,
+            "channel_ranges": [],
+            "channel_stds": [],
+        }
+
+    max_channel_range = max(channel_ranges) if channel_ranges else 0
+    max_channel_std = max(channel_stds) if channel_stds else 0.0
+    is_blank = (max_channel_range <= 2) or (max_channel_std < 0.25)
+    return {
+        "status": "blank" if is_blank else "valid",
+        "valid": not is_blank,
+        "is_blank_or_uniform": bool(is_blank),
+        "error": "Screenshot is blank or uniform solid color" if is_blank else None,
+        "width": int(w),
+        "height": int(h),
+        "pixel_std": round(max_channel_std, 4),
+        "max_channel_range": int(max_channel_range),
+        "channel_ranges": channel_ranges,
+        "channel_stds": [round(s, 4) for s in channel_stds],
+    }
+
+
 def analyze_screenshot(
     image_path: Path,
     prev_image_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Validate screenshot readability, non-blank variance, dimensions, and optional diff vs previous."""
+    """Validate screenshot readability, spatial per-channel non-blank variance, dimensions, and optional diff vs previous."""
     if Image is None or np is None:
         return {"ok": False, "valid": False, "error": "Pillow and numpy are required for visual observation"}
     if not image_path.is_file():
         return {"ok": False, "valid": False, "error": f"Screenshot not found: {image_path}"}
-    try:
-        raw_bytes = image_path.read_bytes()
-        img = Image.open(image_path).convert("RGB")
-    except Exception as exc:
-        return {"ok": False, "valid": False, "error": f"Unreadable screenshot: {exc}"}
 
-    w, h = img.size
-    arr = np.asarray(img, dtype=np.int16)
-    std_val = float(np.std(arr))
-    min_val = int(np.min(arr))
-    max_val = int(np.max(arr))
-    is_blank = (max_val - min_val) <= 2 or std_val < 0.5
+    val = validate_screenshot_file(image_path)
+    if val["status"] in {"missing", "invalid"}:
+        return {
+            "ok": False,
+            "valid": False,
+            "status": val["status"],
+            "is_blank_or_uniform": False,
+            "error": val["error"] or "Unreadable screenshot",
+        }
+
+    raw_bytes = image_path.read_bytes()
     digest = sha256_bytes(raw_bytes)
+    img = Image.open(image_path).convert("RGB")
+    arr = np.asarray(img, dtype=np.int16)
+    is_blank = bool(val["is_blank_or_uniform"])
 
     out: Dict[str, Any] = {
         "ok": not is_blank,
         "valid": not is_blank,
+        "status": val["status"],
         "path": str(image_path),
-        "width": int(w),
-        "height": int(h),
+        "width": int(val["width"]),
+        "height": int(val["height"]),
         "sha256": digest,
         "byte_size": len(raw_bytes),
-        "pixel_std": round(std_val, 4),
-        "is_blank_or_uniform": bool(is_blank),
+        "pixel_std": val["pixel_std"],
+        "max_channel_range": val["max_channel_range"],
+        "channel_ranges": val["channel_ranges"],
+        "channel_stds": val["channel_stds"],
+        "is_blank_or_uniform": is_blank,
     }
     if is_blank:
-        out["error"] = "Captured screenshot is blank or uniform solid color"
+        out["error"] = val["error"] or "Captured screenshot is blank or uniform solid color"
 
     if prev_image_path is not None and prev_image_path.is_file():
         try:

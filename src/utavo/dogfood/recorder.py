@@ -70,32 +70,11 @@ def _slugify(value: str) -> str:
 
 
 def validate_png_file(path: Path) -> Tuple[str, Optional[str], Tuple[int, int]]:
-    """Inspect a PNG file for existence, magic bytes, dimensions, and blankness (if PIL available)."""
-    if not path.is_file():
-        return "missing", "Screenshot file does not exist", (0, 0)
-    size = path.stat().st_size
-    if size < 32:
-        return "invalid", f"Screenshot file too small ({size} bytes)", (0, 0)
-    try:
-        header = path.read_bytes()[:24]
-    except Exception as exc:
-        return "invalid", f"Failed to read screenshot header: {exc}", (0, 0)
-    if not header.startswith(PNG_MAGIC):
-        return "invalid", "File does not start with valid PNG signature", (0, 0)
-    width = int.from_bytes(header[16:20], "big")
-    height = int.from_bytes(header[20:24], "big")
-    if width <= 0 or height <= 0:
-        return "invalid", f"Invalid PNG dimensions {width}x{height}", (width, height)
-    # Optional blank check via Pillow if installed
-    try:
-        from PIL import Image  # type: ignore
-        with Image.open(path) as img:
-            extrema = img.convert("RGB").getextrema()
-            if all(lo == hi for lo, hi in extrema):
-                return "blank", "Screenshot is completely uniform/blank", (width, height)
-    except Exception:
-        pass
-    return "valid", None, (width, height)
+    """Inspect a PNG file using the shared spatial per-channel blank/corruption validator."""
+    from .visual_obs import validate_screenshot_file
+
+    res = validate_screenshot_file(path)
+    return str(res["status"]), res.get("error"), (int(res.get("width", 0)), int(res.get("height", 0)))
 
 
 def compute_state_diff(

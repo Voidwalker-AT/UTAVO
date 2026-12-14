@@ -116,7 +116,9 @@ jobs:
           if (Get-Command ulvo -ErrorAction SilentlyContinue) {
             throw "Unexpected ULVO binary found on standalone-verify runner"
           }
-          $whl = (Get-ChildItem dist -Filter "*.whl" | Select-Object -First 1).FullName
+          $whlObj = (Get-ChildItem dist -Filter "*.whl" | Select-Object -First 1)
+          $whl = $whlObj.FullName
+          Write-Host "Standalone-verify exact wheel: $($whlObj.Name) (SHA-256: $((Get-FileHash $whl -Algorithm SHA256).Hash.ToLower()))"
           $root = Join-Path $env:RUNNER_TEMP "utavo_ci_standalone"
           $envA = Join-Path $root "env_a"
           $proj = Join-Path $root "target_proj"
@@ -130,6 +132,11 @@ jobs:
           & "$envA\Scripts\utavo.exe" doctor --json | Out-Null
           & "$envA\Scripts\utavo.exe" provider status --json | Out-Null
           & "$envA\Scripts\utavo.exe" provider runtimes --json | Out-Null
+          $capsRaw = & "$envA\Scripts\utavo.exe" dogfood capabilities --json
+          $capsObj = $capsRaw | ConvertFrom-Json
+          if ($capsObj.details.visual_observation_available -ne $false) {
+            throw "Expected visual_observation_available=false on base wheel install without visual extras: $capsRaw"
+          }
           & "$envA\Scripts\pytest.exe" tests/unit/test_v110_standalone_providers.py tests/unit/test_v113_verdict_correctness.py tests/unit/test_v115_xpass_and_verdict_matrix.py tests/unit/test_operational_workbench_v11.py tests/unit/test_beta3_phase3_defect_closure.py -v --junitxml=standalone-junit.xml
 
           python -m venv $envB
@@ -247,12 +254,24 @@ jobs:
       - name: Install exact verified wheel non-editably & run complete regression + native/ULVO matrix
         shell: pwsh
         run: |
-          $whl = (Get-ChildItem dist -Filter "*.whl" | Select-Object -First 1).FullName
+          $whlObj = (Get-ChildItem dist -Filter "*.whl" | Select-Object -First 1)
+          $whl = $whlObj.FullName
+          Write-Host "ULVO-verify exact wheel: $($whlObj.Name) (SHA-256: $((Get-FileHash $whl -Algorithm SHA256).Hash.ToLower()))"
           python -m venv verify_env
-          & "verify_env\Scripts\python.exe" -m pip install --upgrade --quiet pip pytest
-          & "verify_env\Scripts\python.exe" -m pip install --quiet $whl
+          & "verify_env\Scripts\python.exe" -m pip install --upgrade --quiet pip
+          & "verify_env\Scripts\python.exe" -m pip install --quiet "$whl[test]"
           & "verify_env\Scripts\utavo.exe" --version
           & "verify_env\Scripts\utavo.exe" doctor --json | Out-Null
+          $capsRaw = & "verify_env\Scripts\utavo.exe" dogfood capabilities --json
+          $capsObj = $capsRaw | ConvertFrom-Json
+          if ($capsObj.details.visual_observation_available -ne $true) {
+            throw "Expected visual_observation_available=true with exact wheel [test] extras: $capsRaw"
+          }
+          $ciDbDir = Join-Path $env:RUNNER_TEMP "utavo_ci_ulvo_pytest_home"
+          New-Item -ItemType Directory -Force -Path $ciDbDir | Out-Null
+          $env:UTAVO_HOME = $ciDbDir
+          $env:UTAVO_DB_PATH = Join-Path $ciDbDir "utavo.db"
+          $env:UTAVO_DISALLOW_DEFAULT_DB = "1"
           & "verify_env\Scripts\pytest.exe" -v --junitxml=dist/utavo-junit.xml
 
           $mroot = Join-Path $env:RUNNER_TEMP "utavo_ci_ulvo_matrix"
@@ -270,6 +289,7 @@ jobs:
           Set-Content -Path "$proj\tests\test_xfail.py" -Value "import pytest`n@pytest.mark.xfail(reason='known bug')`ndef test_xf(): assert False"
           Set-Content -Path "$proj\tests\test_xpass_ns.py" -Value "import pytest`n@pytest.mark.xfail(reason='fixed non-strict')`ndef test_xp(): assert True"
           Set-Content -Path "$proj\tests\test_xpass_strict.py" -Value "import pytest`n@pytest.mark.xfail(strict=True, reason='strict xfail')`ndef test_xps(): assert True"
+          $env:UTAVO_HOME = $mroot
           $env:UTAVO_DB_PATH = Join-Path $mroot "ci_ulvo_matrix.db"
           $utavoExe = (Resolve-Path "verify_env/Scripts/utavo.exe").Path
           $pid_id = (& $utavoExe project add $proj --name ci_ulvo_target --json | ConvertFrom-Json).id

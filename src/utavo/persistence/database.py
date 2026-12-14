@@ -377,34 +377,92 @@ def get_default_db_path() -> Path:
     return new_path
 
 
+def is_strict_db_isolation_enabled() -> bool:
+    """Return True when UTAVO_DISALLOW_DEFAULT_DB strict qualification isolation is enabled."""
+    return os.environ.get("UTAVO_DISALLOW_DEFAULT_DB", "").strip().lower() in {"1", "true", "yes"}
+
+
+def _is_production_db_path(candidate: Path) -> bool:
+    """Check whether a candidate path resolves to the production UTAVO or legacy ProofStack DB."""
+    if str(candidate) == ":memory:":
+        return False
+    try:
+        cand_resolved = candidate.expanduser().resolve()
+        prod_paths = {
+            get_new_default_db_path().expanduser().resolve(),
+            get_legacy_db_path().expanduser().resolve(),
+        }
+        return cand_resolved in prod_paths
+    except Exception:
+        return False
+
+
 def get_db_path_from_env() -> Optional[Path]:
     """Get database path from UTAVO_DB_PATH, UTAVO_HOME, or legacy PROOFSTACK_DB_PATH."""
-    db_path_str = os.environ.get("UTAVO_DB_PATH") or os.environ.get("PROOFSTACK_DB_PATH")
+    strict = is_strict_db_isolation_enabled()
+    utavo_db_str = os.environ.get("UTAVO_DB_PATH", "").strip()
+    legacy_db_str = os.environ.get("PROOFSTACK_DB_PATH", "").strip()
+    utavo_home_str = os.environ.get("UTAVO_HOME", "").strip()
+
+    if strict:
+        if utavo_db_str and legacy_db_str:
+            if Path(utavo_db_str).expanduser().resolve() != Path(legacy_db_str).expanduser().resolve():
+                raise RuntimeError(
+                    f"Conflicting database isolation configuration: UTAVO_DB_PATH ({utavo_db_str}) "
+                    f"and PROOFSTACK_DB_PATH ({legacy_db_str}) disagree while UTAVO_DISALLOW_DEFAULT_DB is active."
+                )
+        if utavo_db_str and utavo_home_str:
+            db_res = Path(utavo_db_str).expanduser().resolve()
+            home_res = Path(utavo_home_str).expanduser().resolve()
+            try:
+                db_res.relative_to(home_res)
+                within_home = True
+            except ValueError:
+                within_home = False
+            if not within_home:
+                raise RuntimeError(
+                    f"Conflicting database isolation configuration: UTAVO_DB_PATH ({db_res}) "
+                    f"is outside UTAVO_HOME ({home_res}) while UTAVO_DISALLOW_DEFAULT_DB is active."
+                )
+
+    db_path_str = utavo_db_str or legacy_db_str
     if db_path_str:
         return Path(db_path_str)
-    utavo_home = os.environ.get("UTAVO_HOME")
-    if utavo_home:
-        return Path(utavo_home) / "utavo.db"
+    if utavo_home_str:
+        return Path(utavo_home_str) / "utavo.db"
     return None
+
+
+def resolve_database_path(db_path: Optional[Path] = None) -> Path:
+    """Resolve and validate the target SQLite database path respecting strict isolation mode."""
+    strict = is_strict_db_isolation_enabled()
+    if db_path is None:
+        env_path = get_db_path_from_env()
+        if env_path is not None:
+            resolved = env_path
+        else:
+            if strict:
+                raise RuntimeError(
+                    "Default production database resolution is blocked by UTAVO_DISALLOW_DEFAULT_DB; "
+                    "pass db_path explicitly or set UTAVO_DB_PATH / UTAVO_HOME."
+                )
+            resolved = get_default_db_path()
+    else:
+        resolved = Path(db_path) if not isinstance(db_path, Path) else db_path
+
+    if strict and _is_production_db_path(resolved):
+        raise RuntimeError(
+            f"Refusing to open production database path ({resolved}) while "
+            "UTAVO_DISALLOW_DEFAULT_DB is active; configure an isolated database path."
+        )
+    return resolved
 
 
 class Database:
     """SQLite database connection manager for UTAVO."""
 
     def __init__(self, db_path: Optional[Path] = None):
-        if db_path is None:
-            env_path = get_db_path_from_env()
-            if env_path is not None:
-                db_path = env_path
-            else:
-                if os.environ.get("UTAVO_DISALLOW_DEFAULT_DB", "").strip().lower() in {"1", "true", "yes"}:
-                    raise RuntimeError(
-                        "Default production database resolution is blocked by UTAVO_DISALLOW_DEFAULT_DB; "
-                        "pass db_path explicitly or set UTAVO_DB_PATH / UTAVO_HOME."
-                    )
-                db_path = get_default_db_path()
-
-        self.db_path = Path(db_path) if not isinstance(db_path, Path) else db_path
+        self.db_path = resolve_database_path(db_path)
         self._connection: Optional[sqlite3.Connection] = None
         self._initialized = False
 
