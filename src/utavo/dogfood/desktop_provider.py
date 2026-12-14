@@ -1,0 +1,850 @@
+"""Windows Desktop interaction provider (UIA + Win32 + Scoped WebView2 CDP + Visual Observation + Scoped Input)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from ..execution.process_control import ManagedProcessHandle
+from .cdp_client import LoopbackCdpClient, find_free_loopback_port, wait_for_cdp_page_ws
+from .models import (
+    DogfoodScenario,
+    DogfoodSelector,
+    DogfoodStep,
+    DogfoodVerdict,
+    HTTP_ONLY_ACTIONS,
+    ProviderCapabilityReport,
+    ProviderIdentity,
+    SUPPORTED_ACTIONS,
+    StepResult,
+    utc_now_iso,
+)
+from .provider_base import CliInteractionProvider, DogfoodInteractionProvider, expand_placeholders
+from .safety import bind_process_identity, sanitize_untrusted_observation, sha256_file, verify_process_binding
+from .visual_obs import analyze_screenshot, crop_target_region, match_template, ocr_image
+from .windows_uia import _run_uia_ps, probe_windows_uia, translate_chord_to_sendkeys
+
+
+def _capability_for_action(action: str, backend: str) -> str:
+    if action in {"capture_screenshot"}:
+        return "webview2_cdp.screenshot" if backend == "webview2_cdp" else "visual.screenshot"
+    if action in {"observe_text", "observe_scrollback"}:
+        return "webview2_cdp.dom_text" if backend == "webview2_cdp" else "visual.ocr"
+    if action in {"type_text", "send_keys"}:
+        return "input.keyboard"
+    if action in {"click", "scroll", "select"}:
+        return "webview2_cdp.dom" if backend == "webview2_cdp" else "input.mouse_or_uia"
+    if action in {"focus", "resize_window", "minimize_window", "restore_window", "inspect_window", "discover_windows", "close_application", "launch_application", "attach_application", "restart_application"}:
+        return "window.lifecycle"
+    if action in {"clipboard_read", "clipboard_write"}:
+        return "clipboard.synthetic"
+    if backend == "webview2_cdp":
+        return "webview2_cdp.dom"
+    return "uia.control"
+
+
+class WindowsDesktopProvider(DogfoodInteractionProvider):
+    name = "desktop"
+
+    def __init__(self, runtime_provider: str = "native", backend: str = "auto") -> None:
+        super().__init__(runtime_provider=runtime_provider)
+        self.requested_backend = backend
+        self.active_backend: str = backend
+        self._cdp: Optional[LoopbackCdpClient] = None
+        self._cdp_port: Optional[int] = None
+        self._window_hwnd: Optional[int] = None
+        self._window_title: Optional[str] = None
+        self._uia_probe = probe_windows_uia()
+        self._last_screenshot_path: Optional[Path] = None
+        self._last_launch_params: Optional[Dict[str, Any]] = None
+        self._allowed_pids: List[int] = []
+
+    def capabilities(self) -> ProviderCapabilityReport:
+        uia_ok = bool(self._uia_probe.get("available", False))
+        interactive = bool(self._uia_probe.get("interactive_desktop", False))
+        available = (os.name == "nt") and (uia_ok or interactive)
+        backends: List[str] = []
+        if uia_ok:
+            backends.append("uia")
+        from . import visual_obs as _visual_obs
+        visual_obs_available = (_visual_obs.Image is not None and _visual_obs.np is not None)
+        if os.name == "nt":
+            backends.append("webview2_cdp")
+            if visual_obs_available:
+                backends.append("visual_observation")
+            backends.extend(["scoped_input", "terminal_observation"])
+        supported = sorted(SUPPORTED_ACTIONS - HTTP_ONLY_ACTIONS) if available else []
+        unsupported = sorted(HTTP_ONLY_ACTIONS) if available else sorted(SUPPORTED_ACTIONS)
+        limitations = [
+            "UIA supports native Win32/Tkinter/WPF/WinUI windows exposing UIAutomation patterns.",
+            "Custom-rendered surfaces without AutomationPeer are observed via target-window PrintWindow screenshots and Windows.Media.Ocr (observation-only, not unquestionable ground truth).",
+            "Complete offscreen scrollback extraction is unavailable without target accessibility/logging support; observe_text inspects the visible viewport.",
+            "Scoped WebView2 CDP supports explicitly authorized Tauri/WebView2 apps launched with disposable user data.",
+            "Does not bypass UAC, Session 0 isolation, or unrelated host windows.",
+        ]
+        if not visual_obs_available:
+            limitations.append("Visual screenshot analysis, cropping, visual diff, and template matching require optional dependencies: install utavo[dogfood] (pillow, numpy).")
+        if not available:
+            limitations.append(f"Windows interactive desktop/UIA unavailable: {self._uia_probe.get('reason', 'unknown')}")
+        return ProviderCapabilityReport(
+            provider="desktop",
+            available=available,
+            backends=backends,
+            supported_actions=supported,
+            unsupported_actions=unsupported,
+            limitations=limitations,
+            details={
+                "interactive_desktop": interactive,
+                "uia_available": uia_ok,
+                "webview2_cdp_supported": os.name == "nt",
+                "visual_observation_available": visual_obs_available,
+                "ocr_engine": "windows_media_ocr",
+            },
+        )
+
+    def identity(self) -> ProviderIdentity:
+        ident = super().identity()
+        ident.interaction_backend = self.active_backend
+        return ident
+
+    def capture_state_snapshot(self, *, recording_level: str = "standard") -> Dict[str, Any]:
+        snap: Dict[str, Any] = {
+            "owned_pids": self.get_owned_pids(),
+            "bound_pid": self._binding.pid if self._binding else None,
+            "bound_hwnd": (self._window_hwnd or 0),
+            "observation_boundary": "uia_visible_window_and_controls",
+        }
+        if not self._binding or self._verify_still_bound() is not None:
+            snap["window_active"] = False
+            return snap
+        try:
+            insp = _run_uia_ps({"op": "inspect_window", "pid": self._binding.pid, "hwnd": (self._window_hwnd or 0)}, timeout=6.0)
+            if insp.get("ok"):
+                snap["window_title"] = insp.get("window_title")
+                snap["window_bounds"] = insp.get("bounds")
+                snap["child_pids"] = insp.get("child_pids")
+                snap["window_active"] = True
+        except Exception:
+            pass
+        if recording_level == "diagnostic":
+            try:
+                enum = _run_uia_ps(
+                    {"op": "enumerate_controls", "pid": self._binding.pid, "hwnd": (self._window_hwnd or 0), "max_controls": 40},
+                    timeout=8.0,
+                )
+                if enum.get("ok"):
+                    ctrls = enum.get("controls") or []
+                    snap["control_count"] = len(ctrls)
+                    named = {}
+                    for c in ctrls:
+                        aid = c.get("automation_id") or ""
+                        cname = c.get("name") or ""
+                        val = c.get("value")
+                        if aid:
+                            named[aid] = {"name": cname[:120], "type": c.get("control_type"), "value": str(val)[:160] if val is not None else None, "enabled": c.get("is_enabled")}
+                    snap["key_controls"] = named
+            except Exception:
+                pass
+            try:
+                dlg = _run_uia_ps({"op": "detect_error_dialogs", "pid": self._binding.pid, "hwnd": (self._window_hwnd or 0)}, timeout=5.0)
+                if dlg.get("ok"):
+                    snap["visible_dialogs"] = dlg.get("dialogs") or []
+            except Exception:
+                pass
+        return snap
+
+    def _verify_still_bound(self) -> Optional[str]:
+        if self._binding is None:
+            return None
+        ok, err = verify_process_binding(self._binding)
+        return None if ok else (err or "Process binding lost")
+
+    def _cdp_find_and_act(self, op: str, selector: Optional[DogfoodSelector], value: Optional[str] = None) -> Dict[str, Any]:
+        assert self._cdp is not None
+        sel_json = json.dumps(selector.model_dump(mode="json") if selector else {})
+        val_json = json.dumps(value)
+        js = f"""
+(() => {{
+  const sel = {sel_json};
+  const val = {val_json};
+  const op = {json.dumps(op)};
+  function matchEl(el) {{
+    if (!el || el.offsetParent === null) return false;
+    if (sel.css && !el.matches(sel.css)) return false;
+    if (sel.role) {{
+      const r = (el.getAttribute('role') || el.tagName.toLowerCase()).toLowerCase();
+      const want = sel.role.toLowerCase();
+      const ok = (r === want) || (want === 'button' && el.tagName === 'BUTTON') || (want === 'textbox' && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) || (want === 'combobox' && el.tagName === 'SELECT');
+      if (!ok) return false;
+    }}
+    if (sel.automation_id) {{
+      const aid = el.getAttribute('data-testid') || el.id || el.getAttribute('aria-label') || '';
+      if (aid !== sel.automation_id) return false;
+    }}
+    const txt = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').trim();
+    if (sel.name && txt !== sel.name && el.getAttribute('aria-label') !== sel.name) return false;
+    if (sel.text && !txt.includes(sel.text)) return false;
+    return true;
+  }}
+  if (op === 'enumerate_controls') {{
+    const els = Array.from(document.querySelectorAll('button, input, select, textarea, a, [role]')).slice(0, 200);
+    const controls = els.map(e => ({{
+      tag: e.tagName.toLowerCase(),
+      role: e.getAttribute('role') || e.tagName.toLowerCase(),
+      name: (e.innerText || e.getAttribute('aria-label') || e.id || '').trim().slice(0, 120),
+      value: e.value !== undefined ? String(e.value) : null,
+      disabled: !!e.disabled
+    }}));
+    return {{ ok: true, title: document.title, controls, visible_text: (document.body ? document.body.innerText : '').slice(0, 16000) }};
+  }}
+  if (op === 'detect_error_dialogs') {{
+    const txt = document.body ? document.body.innerText : '';
+    const alerts = Array.from(document.querySelectorAll('[role="alert"], .error, .alert-danger')).map(e => (e.innerText || '').trim()).filter(Boolean);
+    return {{ ok: true, error_dialogs: alerts, has_error_text: /\\b(unhandled error|fatal|crash)\\b/i.test(txt) }};
+  }}
+  const all = Array.from(document.querySelectorAll('button, input, select, textarea, a, [role], *'));
+  const matches = all.filter(matchEl);
+  const idx = sel.index || 0;
+  if (matches.length === 0 || idx >= matches.length) {{
+    return {{ ok: false, error: 'DOM element not found matching selector' }};
+  }}
+  const el = matches[idx];
+  if (op === 'read_control_state') {{
+    return {{ ok: true, control: {{ tag: el.tagName.toLowerCase(), text: (el.innerText || '').trim(), value: el.value !== undefined ? String(el.value) : null, disabled: !!el.disabled }} }};
+  }}
+  if (op === 'activate_control' || op === 'click') {{
+    el.scrollIntoView({{ block: 'center' }});
+    el.click();
+    return {{ ok: true, method: 'cdp_dom_click', control: {{ tag: el.tagName.toLowerCase(), text: (el.innerText || '').trim() }} }};
+  }}
+  if (op === 'enter_text' || op === 'type_text') {{
+    el.focus();
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(el, val ?? '');
+    else el.value = val ?? '';
+    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+    return {{ ok: true, method: 'cdp_dom_value', value: String(el.value) }};
+  }}
+  if (op === 'select_option') {{
+    el.value = val ?? '';
+    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+    return {{ ok: true, method: 'cdp_dom_select', value: String(el.value) }};
+  }}
+  return {{ ok: false, error: 'Unsupported CDP op: ' + op }};
+}})()
+"""
+        res = self._cdp.evaluate(js, timeout=15.0)
+        return res if isinstance(res, dict) else {"ok": False, "error": f"Unexpected CDP result: {res!r}"}
+
+    def capture_evidence(
+        self,
+        output_path: Path,
+        step_id: str,
+        timeout_s: float = 15.0,
+        region: Optional[Dict[str, Any]] = None,
+        prev_screenshot_path: Optional[Path] = None,
+    ) -> Optional[Dict[str, Any]]:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        prev_p = prev_screenshot_path or self._last_screenshot_path
+
+        if self.active_backend == "webview2_cdp" and self._cdp is not None and region is None:
+            try:
+                png_bytes = self._cdp.capture_screenshot_png(timeout=max(0.5, min(15.0, timeout_s)))
+            except Exception as exc:
+                return {"success": False, "degraded": False, "capture_method": "webview2_cdp_page_screenshot", "capture_scope": "webview2_content", "error": str(exc)}
+            if not png_bytes.startswith(b"\x89PNG\r\n\x1a\n") or len(png_bytes) < 64:
+                return {"success": False, "degraded": False, "capture_method": "webview2_cdp_page_screenshot", "capture_scope": "webview2_content", "error": "Invalid or empty PNG from WebView2 CDP"}
+            output_path.write_bytes(png_bytes)
+            analysis = analyze_screenshot(output_path, prev_image_path=prev_p)
+            if not analysis.get("valid", False):
+                return {"success": False, "degraded": False, "capture_method": "webview2_cdp_page_screenshot", "capture_scope": "webview2_content", "error": analysis.get("error", "Blank screenshot")}
+            self._last_screenshot_path = output_path
+            self._last_observation.setdefault("screenshots", {})[step_id] = str(output_path)
+            self._last_observation["last_screenshot"] = analysis
+            return {
+                "success": True,
+                "degraded": False,
+                "capture_method": "webview2_cdp_page_screenshot",
+                "capture_scope": "webview2_content",
+                "pid": self._binding.pid if self._binding else None,
+                "hwnd": self._window_hwnd,
+                "executable": self._binding.executable_path if self._binding else None,
+                "window_id": str(self._window_hwnd) if self._window_hwnd else f"cdp:{self._cdp_port}",
+                "window_title": self._window_title,
+                "file_path": str(output_path),
+                "size_bytes": len(png_bytes),
+                "width": analysis.get("width", 0),
+                "height": analysis.get("height", 0),
+                "sha256": analysis.get("sha256", ""),
+                "diff": analysis.get("diff"),
+            }
+
+        if self._binding is not None:
+            raw_path = output_path if region is None else output_path.with_name(f"{output_path.stem}_full.png")
+            r = _run_uia_ps(
+                {
+                    "op": "capture_screenshot",
+                    "pid": self._binding.pid,
+                    "allowed_pids": self._allowed_pids,
+                    "hwnd": self._window_hwnd or 0,
+                    "window_title_contains": self._window_title or "",
+                    "output_path": str(raw_path),
+                },
+                timeout=max(0.5, min(15.0, timeout_s)),
+            )
+            if r.get("ok") and raw_path.is_file():
+                hdr = raw_path.read_bytes()[:8]
+                if not hdr.startswith(b"\x89PNG\r\n\x1a\n"):
+                    return {"success": False, "degraded": False, "capture_method": str(r.get("capture_method", "win32_print_window")), "capture_scope": "target_window", "error": "Invalid PNG header"}
+                scope = str(r.get("capture_scope", "target_window"))
+                region_meta = None
+                if region is not None:
+                    crop_res = crop_target_region(raw_path, region, output_path)
+                    try:
+                        raw_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    if not crop_res.get("ok"):
+                        return {"success": False, "degraded": False, "capture_method": "win32_print_window_region_crop", "capture_scope": "target_region", "error": crop_res.get("error", "Region crop failed")}
+                    scope = "target_region"
+                    region_meta = crop_res.get("region_pixels")
+
+                analysis = analyze_screenshot(output_path, prev_image_path=prev_p)
+                if not analysis.get("valid", False):
+                    return {"success": False, "degraded": False, "capture_method": str(r.get("capture_method", "win32_print_window")), "capture_scope": scope, "error": analysis.get("error", "Blank screenshot")}
+                self._last_screenshot_path = output_path
+                self._last_observation.setdefault("screenshots", {})[step_id] = str(output_path)
+                self._last_observation["last_screenshot"] = analysis
+                return {
+                    "success": True,
+                    "degraded": bool(r.get("degraded", False)),
+                    "capture_method": "win32_print_window_region_crop" if region is not None else str(r.get("capture_method", "win32_print_window")),
+                    "capture_scope": scope,
+                    "pid": self._binding.pid,
+                    "hwnd": r.get("hwnd"),
+                    "width": int(analysis.get("width", 0)),
+                    "height": int(analysis.get("height", 0)),
+                    "region": region_meta,
+                    "window_bounds": r.get("bounds"),
+                    "executable": self._binding.executable_path,
+                    "window_id": str(r.get("hwnd", "")),
+                    "window_title": str(r.get("title", "")),
+                    "file_path": str(output_path),
+                    "size_bytes": output_path.stat().st_size,
+                    "sha256": analysis.get("sha256", ""),
+                    "diff": analysis.get("diff"),
+                }
+            return {
+                "success": False,
+                "degraded": bool(r.get("degraded", False)),
+                "capture_method": str(r.get("capture_method", "win32_print_window")),
+                "capture_scope": "target_window",
+                "hwnd": r.get("hwnd"),
+                "width": int(r.get("width", 0) or 0),
+                "height": int(r.get("height", 0) or 0),
+                "error": str(r.get("error", "Screenshot capture failed")),
+            }
+        return None
+
+    def close(self) -> Dict[str, Any]:
+        if self._cdp is not None:
+            self._cdp.close()
+            self._cdp = None
+        if self._binding is not None and self.active_backend in {"uia", "hybrid"}:
+            try:
+                _run_uia_ps({"op": "close_window", "pid": self._binding.pid, "hwnd": self._window_hwnd or 0, "window_title_contains": self._window_title or ""}, timeout=5.0)
+                time.sleep(0.3)
+            except Exception:
+                pass
+        res = super().close()
+        self._window_hwnd = None
+        self._allowed_pids = []
+        if self.active_backend == "webview2_cdp":
+            time.sleep(0.5)
+        return res
+
+    def _launch_internal(
+        self,
+        exe_path: Path,
+        args: List[str],
+        cwd: Path,
+        env: Dict[str, str],
+        backend: str,
+        scenario: DogfoodScenario,
+        disposable_dir: Path,
+        title_hint: str,
+        timeout_s: float,
+    ) -> Dict[str, Any]:
+        self.active_backend = backend
+        if backend == "webview2_cdp":
+            port = scenario.execution.cdp_port or find_free_loopback_port()
+            self._cdp_port = port
+            wv_data = disposable_dir / "webview2_userdata"
+            wv_data.mkdir(parents=True, exist_ok=True)
+            env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"--remote-debugging-port={port}"
+            env["WEBVIEW2_USER_DATA_FOLDER"] = str(wv_data)
+
+        handle = ManagedProcessHandle([str(exe_path), *args], cwd=cwd, env=env)
+        self._managed_handles.append(handle)
+        binding, bind_err = bind_process_identity(
+            handle.pid,
+            expected_executable=str(exe_path),
+            expected_sha256=scenario.target.executable_sha256,
+        )
+        if bind_err or binding is None:
+            self.close()
+            return {"ok": False, "verdict": DogfoodVerdict.FAILED, "error": bind_err or "Process identity verification failed"}
+        self._binding = binding
+        self._allowed_pids = [binding.pid]
+        launcher_pid = binding.pid
+        launcher_exe = binding.executable_path
+        launcher_sha = binding.executable_sha256
+        child_pids: List[int] = []
+
+        if backend == "webview2_cdp":
+            ws_url, target_meta = wait_for_cdp_page_ws(self._cdp_port or 0, timeout=min(timeout_s, 25.0))
+            if not ws_url:
+                return {"ok": False, "verdict": DogfoodVerdict.BLOCKED, "error": "WebView2 CDP endpoint did not become ready"}
+            self._cdp = LoopbackCdpClient(ws_url, timeout=min(timeout_s, 20.0))
+            self._window_title = str((target_meta or {}).get("title", ""))
+        else:
+            deadline = time.monotonic() + min(timeout_s, 15.0)
+            found_win = None
+            while time.monotonic() < deadline:
+                wres = _run_uia_ps({"op": "discover_windows", "pid": handle.pid, "window_title_contains": title_hint}, timeout=8.0)
+                wins = wres.get("windows") or []
+                if wins:
+                    found_win = wins[0]
+                    break
+                time.sleep(0.2)
+            if not found_win:
+                return {"ok": False, "verdict": DogfoodVerdict.FAILED, "error": f"No UIA window discovered for pid={handle.pid}"}
+            self._window_hwnd = int(found_win.get("hwnd", 0))
+            self._window_title = str(found_win.get("title", ""))
+            discovered_pid = int(found_win.get("pid", 0) or 0)
+            if discovered_pid > 0 and discovered_pid != self._binding.pid:
+                child_binding, _ = bind_process_identity(
+                    discovered_pid,
+                    window_handle=self._window_hwnd,
+                    window_title=self._window_title,
+                )
+                if child_binding is not None:
+                    self._allowed_pids = list(dict.fromkeys([launcher_pid, discovered_pid]))
+                    child_pids.append(discovered_pid)
+                    self._binding = child_binding
+                else:
+                    self._binding.pid = discovered_pid
+            self._binding.window_handle = self._window_hwnd
+            self._binding.window_title = self._window_title
+
+
+        obs = {
+            "pid": self._binding.pid,
+            "executable_path": self._binding.executable_path,
+            "executable_sha256": self._binding.executable_sha256,
+            "launcher_pid": launcher_pid,
+            "launcher_executable": launcher_exe,
+            "launcher_executable_sha256": launcher_sha,
+            "child_pids": child_pids,
+            "window_hwnd": self._window_hwnd,
+            "window_title": self._window_title,
+            "backend": self.active_backend,
+        }
+        self._last_observation.update(obs)
+        return {"ok": True, "observation": obs}
+
+    def execute_action(
+        self,
+        step: DogfoodStep,
+        scenario: DogfoodScenario,
+        variables: Dict[str, str],
+        disposable_dir: Path,
+        evidence_dir: Path,
+        timeout_s: float,
+    ) -> StepResult:
+        t0 = time.monotonic()
+        started = utc_now_iso()
+        cap = _capability_for_action(step.action, self.active_backend)
+
+        def _mk(verdict: DogfoodVerdict, obs: Optional[Dict[str, Any]] = None, err: Optional[str] = None, shot_id: Optional[str] = None) -> StepResult:
+            return StepResult(
+                step_id=step.id,
+                action=step.action,
+                phase=step.phase,
+                verdict=verdict,
+                provider=self.name,
+                capability=cap,
+                backend=self.active_backend,
+                started_at=started,
+                finished_at=utc_now_iso(),
+                duration_ms=(time.monotonic() - t0) * 1000.0,
+                observation=obs or {},
+                error=err,
+                screenshot_id=shot_id,
+            )
+
+        if self._cancelled:
+            return _mk(DogfoodVerdict.CANCELLED)
+
+        if step.action in {"run_command", "write_disposable_file"}:
+            return CliInteractionProvider(runtime_provider=self.runtime_provider).execute_action(
+                step, scenario, variables, disposable_dir, evidence_dir, timeout_s
+            )
+        if step.action == "sleep":
+            time.sleep(min(float(step.params.get("seconds", 0.2)), timeout_s))
+            return _mk(DogfoodVerdict.PASSED)
+        if not self.capabilities().available:
+            return _mk(DogfoodVerdict.BLOCKED, err="Windows desktop interaction is unavailable in this session")
+
+        if step.action == "launch_application":
+            exe = expand_placeholders(str(step.params.get("executable") or scenario.target.executable or ""), variables)
+            if not exe:
+                return _mk(DogfoodVerdict.ERROR, err="launch_application requires target.executable")
+            exe_path = Path(exe)
+            if not exe_path.is_file():
+                resolved = shutil.which(exe)
+                if resolved:
+                    exe_path = Path(resolved)
+                else:
+                    return _mk(DogfoodVerdict.BLOCKED, err=f"Executable not found: {exe}")
+            args = [expand_placeholders(str(a), variables) for a in (step.params.get("args") or scenario.target.args)]
+            cwd = Path(expand_placeholders(str(step.params.get("cwd") or scenario.target.working_dir or disposable_dir), variables))
+            cwd.mkdir(parents=True, exist_ok=True)
+            env = dict(os.environ)
+            for k, v in scenario.target.env.items():
+                env[k] = expand_placeholders(str(v), variables)
+            for k, v in (step.params.get("env") or {}).items():
+                env[k] = expand_placeholders(str(v), variables)
+
+            backend = scenario.execution.desktop_backend
+            if backend in {"auto", "hybrid"}:
+                backend = "webview2_cdp" if ("webview2" in str(step.params.get("backend", "")).lower() or exe_path.name.lower() in {"ulvo-desktop.exe", "utavo-desktop.exe"}) else "uia"
+            title_hint = step.params.get("window_title_contains") or scenario.target.window_title_contains or ""
+            self._last_launch_params = {"exe_path": exe_path, "args": args, "cwd": cwd, "env": env, "backend": backend, "title_hint": title_hint}
+            lres = self._launch_internal(exe_path, args, cwd, env, backend, scenario, disposable_dir, title_hint, timeout_s)
+            if not lres.get("ok"):
+                return _mk(lres.get("verdict", DogfoodVerdict.FAILED), err=lres.get("error"))
+            return _mk(DogfoodVerdict.PASSED, obs=lres.get("observation"))
+
+        if step.action == "restart_application":
+            if not self._last_launch_params:
+                return _mk(DogfoodVerdict.ERROR, err="restart_application requires a prior launch_application step")
+            close_res = self.close()
+            if close_res.get("residual_pids"):
+                return _mk(DogfoodVerdict.FAILED, obs=close_res, err=f"Residual PIDs remained after close: {close_res['residual_pids']}")
+            time.sleep(float(step.params.get("delay_seconds", 0.3)))
+            lp = self._last_launch_params
+            lres = self._launch_internal(lp["exe_path"], lp["args"], lp["cwd"], lp["env"], lp["backend"], scenario, disposable_dir, lp["title_hint"], timeout_s)
+            if not lres.get("ok"):
+                return _mk(lres.get("verdict", DogfoodVerdict.FAILED), err=lres.get("error"))
+            return _mk(DogfoodVerdict.PASSED, obs={"restarted": True, **lres.get("observation", {})})
+
+        if step.action == "attach_application":
+            pid = int(step.params.get("pid", 0))
+            ok, msg = self.attach(pid, expected_exe=scenario.target.executable, expected_sha256=scenario.target.executable_sha256)
+            if not ok:
+                return _mk(DogfoodVerdict.FAILED, err=msg)
+            self.active_backend = "uia"
+            self._allowed_pids = [pid]
+            wres = _run_uia_ps({"op": "discover_windows", "pid": pid, "window_title_contains": scenario.target.window_title_contains or ""}, timeout=8.0)
+            wins = wres.get("windows") or []
+            if not wins:
+                return _mk(DogfoodVerdict.FAILED, err=f"No matching window for attached pid={pid}")
+            self._window_hwnd = int(wins[0].get("hwnd", 0))
+            self._window_title = str(wins[0].get("title", ""))
+            return _mk(DogfoodVerdict.PASSED, obs={"pid": pid, "window_hwnd": self._window_hwnd, "window_title": self._window_title})
+
+        drift_err = self._verify_still_bound()
+        if drift_err:
+            return _mk(DogfoodVerdict.FAILED, err=drift_err)
+
+        if step.action == "close_application":
+            res = self.close()
+            v = DogfoodVerdict.PASSED if not res["residual_pids"] else DogfoodVerdict.FAILED
+            return _mk(v, obs=res, err=None if v == DogfoodVerdict.PASSED else f"Residual PIDs: {res['residual_pids']}")
+
+        if step.action == "capture_screenshot":
+            shot_path = evidence_dir / "screenshots" / f"{step.id}.png"
+            region = step.params.get("region") or (step.selector.region if step.selector else None)
+            prev_step = step.params.get("compare_to_step")
+            prev_p = (evidence_dir / "screenshots" / f"{prev_step}.png") if prev_step else None
+            meta = self.capture_evidence(shot_path, step.id, timeout_s=timeout_s, region=region, prev_screenshot_path=prev_p)
+            if not meta or not meta.get("success", False):
+                return _mk(DogfoodVerdict.FAILED, obs=meta or {}, err=str((meta or {}).get("error") or "Screenshot capture failed"))
+            tpl = step.params.get("template_path")
+            if tpl:
+                meta["template_match"] = match_template(shot_path, Path(expand_placeholders(str(tpl), variables)), threshold=float(step.params.get("template_threshold", 0.85)))
+            return _mk(DogfoodVerdict.PASSED, obs=meta, shot_id=step.id)
+
+        if step.action == "wait_for_control_value":
+            err_b = self._verify_still_bound()
+            if err_b:
+                return _mk(DogfoodVerdict.FAILED, err=err_b)
+            contains = expand_placeholders(str(step.params.get("contains", "")), variables)
+            not_contains = expand_placeholders(str(step.params.get("not_contains", "")), variables)
+            poll_interval = float(step.params.get("poll_interval", 0.4))
+            deadline = time.monotonic() + timeout_s
+            last_text = ""
+            last_r: Dict[str, Any] = {}
+            while time.monotonic() < deadline and not self._cancelled:
+                sel_dict = step.selector.model_dump(mode="json", exclude_none=True) if step.selector else {}
+                last_r = _run_uia_ps(
+                    {"op": "read_control_state", "pid": self._binding.pid, "hwnd": (self._window_hwnd or 0), "selector": sel_dict},
+                    timeout=min(6.0, max(1.0, deadline - time.monotonic())),
+                )
+                ctrl = last_r.get("control") or {}
+                last_text = f"{ctrl.get('name', '')} {ctrl.get('value', '')}".strip()
+                ok_c = (not contains) or (contains.lower() in last_text.lower())
+                ok_nc = (not not_contains) or (not_contains.lower() not in last_text.lower())
+                if last_r.get("ok") and ok_c and ok_nc:
+                    self._last_observation["control_text"] = last_text
+                    return _mk(DogfoodVerdict.PASSED, obs={"control": ctrl, "matched_text": last_text, "contains": contains, "observation_boundary": "uia_control_polling"})
+                time.sleep(min(poll_interval, max(0.05, deadline - time.monotonic())))
+            return _mk(DogfoodVerdict.TIMEOUT, obs={"last_text": last_text, "contains": contains, "last_response": last_r}, err=f"Timed out waiting for control value containing {contains!r}; last={last_text!r}")
+
+        if step.action == "observe_scrollback":
+            err_b = self._verify_still_bound()
+            if err_b:
+                return _mk(DogfoodVerdict.FAILED, err=err_b)
+
+            scroll_steps = int(step.params.get("scroll_steps", 4))
+            scroll_amount = int(step.params.get("scroll_amount", 6))
+            region = step.params.get("region")
+            line_prefix = str(step.params.get("line_prefix", ""))
+            shots_dir = evidence_dir / "screenshots"
+            shots_dir.mkdir(parents=True, exist_ok=True)
+            frames: List[Dict[str, Any]] = []
+            seen_lines: List[str] = []
+            seen_set: set[str] = set()
+            found_ids: List[str] = []
+
+            def _capture_and_ocr(tag: str) -> Dict[str, Any]:
+                out_png = shots_dir / f"{step.id}_{tag}.png"
+                meta = self.capture_evidence(out_png, f"{step.id}_{tag}") or {}
+                ocr_target = out_png
+                if region and out_png.is_file():
+                    crop_png = shots_dir / f"{step.id}_{tag}_crop.png"
+                    cr = crop_target_region(out_png, region, crop_png)
+                    if cr.get("ok"):
+                        ocr_target = crop_png
+                ocr_res = ocr_image(ocr_target) if ocr_target.is_file() else {"ok": False, "text": "", "error": "missing_png"}
+                raw_text = str(ocr_res.get("observed_text") or ocr_res.get("raw_text") or ocr_res.get("text") or "")
+                norm_text = " ".join(raw_text.split())
+                for ln in raw_text.splitlines():
+                    clean_ln = ln.strip()
+                    if clean_ln and clean_ln not in seen_set:
+                        seen_set.add(clean_ln)
+                        seen_lines.append(clean_ln)
+                if line_prefix:
+                    import re as _re
+                    for m in _re.findall(_re.escape(line_prefix) + r"[A-Za-z0-9_-]+", raw_text):
+                        if m not in found_ids:
+                            found_ids.append(m)
+                return {
+                    "tag": tag,
+                    "file_path": str(out_png),
+                    "sha256": meta.get("sha256"),
+                    "ocr_ok": bool(ocr_res.get("ok")),
+                    "raw_ocr_text": raw_text,
+                    "normalized_text": norm_text,
+                }
+
+            init_frame = _capture_and_ocr("initial")
+            frames.append(init_frame)
+            for i in range(1, scroll_steps + 1):
+                _run_uia_ps(
+                    {"op": "scroll", "pid": self._binding.pid, "hwnd": (self._window_hwnd or 0), "direction": "up", "amount": scroll_amount, "mode": "wheel"},
+                    timeout=6.0,
+                )
+                time.sleep(0.25)
+                frames.append(_capture_and_ocr(f"up_{i:02d}"))
+            for i in range(1, scroll_steps + 1):
+                _run_uia_ps(
+                    {"op": "scroll", "pid": self._binding.pid, "hwnd": (self._window_hwnd or 0), "direction": "down", "amount": scroll_amount, "mode": "wheel"},
+                    timeout=6.0,
+                )
+                time.sleep(0.2)
+            final_frame = _capture_and_ocr("returned_latest")
+            frames.append(final_frame)
+
+            up_hashes = {f.get("sha256") for f in frames[1:-1] if f.get("sha256")}
+            scroll_up_changed = bool(up_hashes and any(h != init_frame.get("sha256") for h in up_hashes))
+            combined_ocr = "\n".join(f.get("raw_ocr_text", "") for f in frames)
+            obs_payload = {
+                "scrollback_frames": frames,
+                "observed_lines": seen_lines,
+                "line_ids_found": found_ids,
+                "scroll_up_changed_view": scroll_up_changed,
+                "scroll_down_restored_latest": final_frame.get("sha256") == init_frame.get("sha256") or bool(final_frame.get("raw_ocr_text")),
+                "combined_ocr_text": combined_ocr,
+                "raw_ocr_text": combined_ocr,
+                "normalized_text": " ".join(combined_ocr.split()),
+                "terminal_classification": "OUTPUT_OBSERVED" if seen_lines else "OUTPUT_INCONCLUSIVE",
+                "observation_boundary": "visible_region_scroll_reconstruction",
+            }
+            self._last_observation.update(obs_payload)
+            return _mk(DogfoodVerdict.PASSED, obs=obs_payload)
+
+        if step.action == "observe_text":
+            if self.active_backend == "webview2_cdp" and self._cdp is not None:
+                r = self._cdp_find_and_act("enumerate_controls", step.selector)
+                txt = str(r.get("visible_text", ""))
+                self._last_observation["visible_text"] = sanitize_untrusted_observation(txt)
+                return _mk(DogfoodVerdict.PASSED if r.get("ok") else DogfoodVerdict.FAILED, obs={"extraction_mode": "exact_dom", "observed_text": txt, "ok": r.get("ok")}, err=r.get("error"))
+            region = step.params.get("region") or (step.selector.region if step.selector else None)
+            if region is None and step.selector is not None and not step.selector.is_empty():
+                fres = _run_uia_ps({"op": "find_control", "pid": self._binding.pid if self._binding else 0, "hwnd": self._window_hwnd or 0, "selector": step.selector.model_dump(mode="json")}, timeout=min(10.0, timeout_s))
+                ctrls = fres.get("controls") or []
+                if ctrls and ctrls[0].get("rel_bounds"):
+                    region = ctrls[0]["rel_bounds"]
+            shot_path = evidence_dir / "screenshots" / f"{step.id}_ocr.png"
+            meta = self.capture_evidence(shot_path, f"{step.id}_ocr", timeout_s=timeout_s, region=region)
+            if not meta or not meta.get("success", False):
+                return _mk(DogfoodVerdict.FAILED, obs=meta or {}, err=str((meta or {}).get("error") or "Screenshot for observe_text failed"))
+            ocr_res = ocr_image(shot_path, language=str(step.params.get("language", "en-US")), upscale=float(step.params.get("upscale", 2.0)), timeout=min(15.0, timeout_s))
+            if not ocr_res.get("ok"):
+                return _mk(DogfoodVerdict.FAILED, obs={"screenshot": meta, "ocr": ocr_res}, err=str(ocr_res.get("error") or "OCR failed"))
+            obs_txt = str(ocr_res.get("observed_text", ""))
+            self._last_observation["ocr_text"] = sanitize_untrusted_observation(obs_txt)
+            self._last_observation["last_ocr"] = ocr_res
+            return _mk(
+                DogfoodVerdict.PASSED,
+                obs={
+                    "extraction_mode": "ocr_visible_viewport",
+                    "observation_only": True,
+                    "observed_text": obs_txt,
+                    "word_count": ocr_res.get("word_count", 0),
+                    "line_count": ocr_res.get("line_count", 0),
+                    "lines": ocr_res.get("lines", []),
+                    "limitations": ocr_res.get("limitations", []),
+                    "screenshot": meta,
+                },
+                shot_id=f"{step.id}_ocr",
+            )
+
+        if step.action == "wait_for_state":
+            want_text = expand_placeholders(str(step.params.get("visible_text_contains", step.value or "")), variables)
+            forbid_text = expand_placeholders(str(step.params.get("visible_text_not_contains", "")), variables)
+            want_ocr = expand_placeholders(str(step.params.get("ocr_text_contains", "")), variables)
+            forbid_ocr = expand_placeholders(str(step.params.get("ocr_text_not_contains", "")), variables)
+            deadline = time.monotonic() + timeout_s
+            last_text = ""
+            last_ocr = ""
+            while True:
+                if self._cancelled:
+                    return _mk(DogfoodVerdict.CANCELLED, err="Cancelled during wait_for_state")
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                if want_ocr or forbid_ocr:
+                    shot_p = evidence_dir / "screenshots" / f"{step.id}_wait.png"
+                    meta = self.capture_evidence(shot_p, f"{step.id}_wait", timeout_s=min(10.0, max(0.5, rem)), region=step.params.get("region"))
+                    if meta and meta.get("success"):
+                        ores = ocr_image(shot_p, timeout=min(10.0, max(0.5, rem)))
+                        last_ocr = str(ores.get("observed_text", ""))
+                        norm_ocr = last_ocr.lower().replace("_", " ")
+                        ok_w = (not want_ocr) or (want_ocr.lower().replace("_", " ") in norm_ocr) or (want_ocr in last_ocr)
+                        ok_f = (not forbid_ocr) or ((forbid_ocr.lower().replace("_", " ") not in norm_ocr) and (forbid_ocr not in last_ocr))
+                        if ores.get("ok") and ok_w and ok_f:
+                            self._last_observation["ocr_text"] = sanitize_untrusted_observation(last_ocr)
+                            return _mk(DogfoodVerdict.PASSED, obs={"matched": True, "extraction_mode": "ocr_visible_viewport", "observed_text": last_ocr}, shot_id=f"{step.id}_wait")
+                else:
+                    if self.active_backend == "webview2_cdp" and self._cdp is not None:
+                        r = self._cdp_find_and_act("enumerate_controls", None)
+                    else:
+                        r = _run_uia_ps({"op": "enumerate_controls", "pid": self._binding.pid if self._binding else 0, "hwnd": self._window_hwnd or 0, "window_title_contains": self._window_title or ""}, timeout=min(10.0, max(0.2, rem)))
+                    last_text = str(r.get("visible_text", ""))
+                    ok_want = (not want_text) or (want_text in last_text)
+                    ok_forbid = (not forbid_text) or (forbid_text not in last_text)
+                    if r.get("ok") and ok_want and ok_forbid:
+                        self._last_observation["visible_text"] = sanitize_untrusted_observation(last_text)
+                        self._last_observation["controls"] = r.get("controls", [])
+                        return _mk(DogfoodVerdict.PASSED, obs={"matched": True, "visible_text": sanitize_untrusted_observation(last_text)})
+                rem_after = deadline - time.monotonic()
+                if rem_after <= 0:
+                    break
+                time.sleep(min(0.25, rem_after))
+            return _mk(DogfoodVerdict.TIMEOUT, obs={"visible_text": sanitize_untrusted_observation(last_text), "ocr_text": sanitize_untrusted_observation(last_ocr)}, err=f"Timed out waiting for state")
+
+        eff_op = "activate_control" if step.action == "navigate_view" else step.action
+        val = expand_placeholders(str(step.value), variables) if step.value is not None else None
+        if self.active_backend == "webview2_cdp" and self._cdp is not None and eff_op in {"enumerate_controls", "detect_error_dialogs", "read_control_state", "activate_control", "click", "enter_text", "type_text", "select_option"}:
+            r = self._cdp_find_and_act(eff_op, step.selector, val)
+        else:
+            payload: Dict[str, Any] = {
+                "op": eff_op,
+                "pid": self._binding.pid if self._binding else 0,
+                "allowed_pids": self._allowed_pids,
+                "hwnd": self._window_hwnd or 0,
+                "window_title_contains": (step.selector.window_title if step.selector and step.selector.window_title else (self._window_title or "")),
+                "selector": step.selector.model_dump(mode="json") if step.selector else {},
+                "value": val,
+                "bring_to_front": bool(step.params.get("bring_to_front", False)),
+                "restore_if_minimized": bool(step.params.get("restore_if_minimized", False)),
+            }
+            if eff_op == "send_keys":
+                keys_raw = val if val is not None else str(step.params.get("keys", ""))
+                try:
+                    payload["sendkeys_expr"] = translate_chord_to_sendkeys(keys_raw)
+                except ValueError as exc:
+                    return _mk(DogfoodVerdict.ERROR, err=str(exc))
+                payload["repeat"] = int(step.params.get("repeat", 1))
+            elif eff_op == "type_text":
+                payload["clear_first"] = bool(step.params.get("clear_first", False))
+                payload["submit"] = bool(step.params.get("submit", False))
+            elif eff_op == "click":
+                payload["force_mouse"] = bool(step.params.get("force_mouse", False))
+                if "rel_x" in step.params and "rel_y" in step.params:
+                    payload["rel_x"] = int(step.params["rel_x"])
+                    payload["rel_y"] = int(step.params["rel_y"])
+                elif step.selector and step.selector.rel_x is not None and step.selector.rel_y is not None:
+                    payload["rel_x"] = int(step.selector.rel_x)
+                    payload["rel_y"] = int(step.selector.rel_y)
+            elif eff_op == "scroll":
+                payload["direction"] = str(step.params.get("direction", "down"))
+                payload["amount"] = int(step.params.get("amount", 3))
+                payload["mode"] = str(step.params.get("mode", "wheel"))
+            elif eff_op == "select":
+                payload["start_x"] = int(step.params.get("start_x", 20))
+                payload["start_y"] = int(step.params.get("start_y", 20))
+                payload["end_x"] = int(step.params.get("end_x", 200))
+                payload["end_y"] = int(step.params.get("end_y", 20))
+            elif eff_op == "resize_window":
+                payload["width"] = int(step.params.get("width", 1000))
+                payload["height"] = int(step.params.get("height", 700))
+
+            r = _run_uia_ps(payload, timeout=timeout_s)
+
+        if r.get("visible_text") is not None:
+            self._last_observation["visible_text"] = sanitize_untrusted_observation(str(r.get("visible_text", "")))
+        if r.get("controls") is not None:
+            self._last_observation["controls"] = r.get("controls")
+        if r.get("windows") is not None:
+            self._last_observation["windows"] = r.get("windows")
+        if r.get("control") is not None:
+            self._last_observation["last_control"] = r.get("control")
+        if eff_op == "clipboard_read" and r.get("ok"):
+            self._last_observation["clipboard_text"] = str(r.get("text", ""))
+        if eff_op in {"inspect_window", "resize_window", "restore_window", "minimize_window"} and r.get("ok"):
+            if r.get("bounds"):
+                self._last_observation["window_bounds"] = r.get("bounds")
+            if r.get("before_bounds"):
+                self._last_observation["before_window_bounds"] = r.get("before_bounds")
+            if r.get("child_pids") is not None:
+                self._last_observation["child_pids"] = r.get("child_pids")
+
+        if r.get("focus_blocked"):
+            verdict = DogfoodVerdict.BLOCKED
+        elif r.get("timeout"):
+            verdict = DogfoodVerdict.TIMEOUT
+        elif r.get("ok"):
+            verdict = DogfoodVerdict.PASSED
+        else:
+            verdict = DogfoodVerdict.FAILED
+        return _mk(verdict, obs=r, err=None if r.get("ok") else str(r.get("error", "Desktop action failed")))

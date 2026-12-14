@@ -255,6 +255,61 @@ CREATE TABLE IF NOT EXISTS workbench_runs (
     created_at TEXT NOT NULL,
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS dogfood_scenarios (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    project_id TEXT,
+    module_id TEXT,
+    target_product TEXT NOT NULL,
+    target_kind TEXT NOT NULL,
+    interaction_provider TEXT NOT NULL,
+    runtime_provider TEXT NOT NULL DEFAULT 'native',
+    authority_level TEXT NOT NULL DEFAULT 'READ_ONLY',
+    scenario_hash TEXT NOT NULL,
+    schema_version INTEGER NOT NULL DEFAULT 1,
+    source_origin TEXT NOT NULL DEFAULT 'manual',
+    scenario_json TEXT NOT NULL,
+    stored_path TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS dogfood_approvals (
+    approval_id TEXT PRIMARY KEY,
+    scenario_id TEXT NOT NULL,
+    scenario_hash TEXT NOT NULL,
+    target_fingerprint TEXT NOT NULL,
+    provider_fingerprint TEXT NOT NULL,
+    authority_level TEXT NOT NULL,
+    approved_by TEXT NOT NULL,
+    approved_at TEXT NOT NULL,
+    approval_binding TEXT NOT NULL,
+    valid INTEGER NOT NULL DEFAULT 1,
+    notes TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (scenario_id) REFERENCES dogfood_scenarios(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS dogfood_runs (
+    run_id TEXT PRIMARY KEY,
+    scenario_id TEXT NOT NULL,
+    scenario_name TEXT NOT NULL,
+    scenario_hash TEXT NOT NULL,
+    project_id TEXT,
+    module_id TEXT,
+    target_product TEXT NOT NULL,
+    target_version TEXT,
+    interaction_provider TEXT NOT NULL,
+    runtime_provider TEXT NOT NULL DEFAULT 'native',
+    verdict TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    duration_ms REAL NOT NULL DEFAULT 0.0,
+    evidence_dir TEXT,
+    cleanup_succeeded INTEGER NOT NULL DEFAULT 1,
+    cancelled INTEGER NOT NULL DEFAULT 0,
+    run_json TEXT NOT NULL
+);
 """
 
 INDEXES_SQL = """
@@ -275,6 +330,10 @@ CREATE INDEX IF NOT EXISTS idx_retest_runs_started_at ON retest_runs(started_at)
 CREATE INDEX IF NOT EXISTS idx_arch_rev_project_id ON architecture_revisions(project_id);
 CREATE INDEX IF NOT EXISTS idx_custom_tests_project_id ON custom_tests(project_id);
 CREATE INDEX IF NOT EXISTS idx_auto_decisions_project_id ON automation_decisions(project_id);
+CREATE INDEX IF NOT EXISTS idx_dogfood_scenarios_project_id ON dogfood_scenarios(project_id);
+CREATE INDEX IF NOT EXISTS idx_dogfood_approvals_scenario_id ON dogfood_approvals(scenario_id);
+CREATE INDEX IF NOT EXISTS idx_dogfood_runs_scenario_id ON dogfood_runs(scenario_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_dogfood_runs_project_id ON dogfood_runs(project_id, started_at DESC);
 """
 
 
@@ -318,22 +377,92 @@ def get_default_db_path() -> Path:
     return new_path
 
 
+def is_strict_db_isolation_enabled() -> bool:
+    """Return True when UTAVO_DISALLOW_DEFAULT_DB strict qualification isolation is enabled."""
+    return os.environ.get("UTAVO_DISALLOW_DEFAULT_DB", "").strip().lower() in {"1", "true", "yes"}
+
+
+def _is_production_db_path(candidate: Path) -> bool:
+    """Check whether a candidate path resolves to the production UTAVO or legacy ProofStack DB."""
+    if str(candidate) == ":memory:":
+        return False
+    try:
+        cand_resolved = candidate.expanduser().resolve()
+        prod_paths = {
+            get_new_default_db_path().expanduser().resolve(),
+            get_legacy_db_path().expanduser().resolve(),
+        }
+        return cand_resolved in prod_paths
+    except Exception:
+        return False
+
+
 def get_db_path_from_env() -> Optional[Path]:
-    """Get database path from UTAVO_DB_PATH or legacy PROOFSTACK_DB_PATH."""
-    db_path_str = os.environ.get("UTAVO_DB_PATH") or os.environ.get("PROOFSTACK_DB_PATH")
+    """Get database path from UTAVO_DB_PATH, UTAVO_HOME, or legacy PROOFSTACK_DB_PATH."""
+    strict = is_strict_db_isolation_enabled()
+    utavo_db_str = os.environ.get("UTAVO_DB_PATH", "").strip()
+    legacy_db_str = os.environ.get("PROOFSTACK_DB_PATH", "").strip()
+    utavo_home_str = os.environ.get("UTAVO_HOME", "").strip()
+
+    if strict:
+        if utavo_db_str and legacy_db_str:
+            if Path(utavo_db_str).expanduser().resolve() != Path(legacy_db_str).expanduser().resolve():
+                raise RuntimeError(
+                    f"Conflicting database isolation configuration: UTAVO_DB_PATH ({utavo_db_str}) "
+                    f"and PROOFSTACK_DB_PATH ({legacy_db_str}) disagree while UTAVO_DISALLOW_DEFAULT_DB is active."
+                )
+        if utavo_db_str and utavo_home_str:
+            db_res = Path(utavo_db_str).expanduser().resolve()
+            home_res = Path(utavo_home_str).expanduser().resolve()
+            try:
+                db_res.relative_to(home_res)
+                within_home = True
+            except ValueError:
+                within_home = False
+            if not within_home:
+                raise RuntimeError(
+                    f"Conflicting database isolation configuration: UTAVO_DB_PATH ({db_res}) "
+                    f"is outside UTAVO_HOME ({home_res}) while UTAVO_DISALLOW_DEFAULT_DB is active."
+                )
+
+    db_path_str = utavo_db_str or legacy_db_str
     if db_path_str:
         return Path(db_path_str)
+    if utavo_home_str:
+        return Path(utavo_home_str) / "utavo.db"
     return None
+
+
+def resolve_database_path(db_path: Optional[Path] = None) -> Path:
+    """Resolve and validate the target SQLite database path respecting strict isolation mode."""
+    strict = is_strict_db_isolation_enabled()
+    if db_path is None:
+        env_path = get_db_path_from_env()
+        if env_path is not None:
+            resolved = env_path
+        else:
+            if strict:
+                raise RuntimeError(
+                    "Default production database resolution is blocked by UTAVO_DISALLOW_DEFAULT_DB; "
+                    "pass db_path explicitly or set UTAVO_DB_PATH / UTAVO_HOME."
+                )
+            resolved = get_default_db_path()
+    else:
+        resolved = Path(db_path) if not isinstance(db_path, Path) else db_path
+
+    if strict and _is_production_db_path(resolved):
+        raise RuntimeError(
+            f"Refusing to open production database path ({resolved}) while "
+            "UTAVO_DISALLOW_DEFAULT_DB is active; configure an isolated database path."
+        )
+    return resolved
 
 
 class Database:
     """SQLite database connection manager for UTAVO."""
 
     def __init__(self, db_path: Optional[Path] = None):
-        if db_path is None:
-            db_path = get_db_path_from_env() or get_default_db_path()
-
-        self.db_path = Path(db_path) if not isinstance(db_path, Path) else db_path
+        self.db_path = resolve_database_path(db_path)
         self._connection: Optional[sqlite3.Connection] = None
         self._initialized = False
 

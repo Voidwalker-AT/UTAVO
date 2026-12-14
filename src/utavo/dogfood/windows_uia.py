@@ -1,0 +1,756 @@
+"""Windows UI Automation (.NET UIAutomationClient), Win32 target-window safety, input, and screenshot bridge."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import subprocess
+import tempfile
+from typing import Any, Dict, List, Optional
+
+CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+
+def translate_chord_to_sendkeys(chord: str) -> str:
+    """Translate human-readable key chord (e.g. 'Ctrl+Shift+C', 'Shift+PageUp', 'Enter') to WinForms SendKeys syntax."""
+    raw = chord.strip()
+    if not raw:
+        raise ValueError("Empty key chord")
+    if raw.startswith("{") and raw.endswith("}") and "+" not in raw:
+        return raw
+
+    parts = [p.strip() for p in raw.split("+") if p.strip()]
+    if not parts:
+        raise ValueError(f"Invalid key chord: {chord!r}")
+
+    mods = ""
+    key_token = parts[-1]
+    for mod in parts[:-1]:
+        ml = mod.lower()
+        if ml in ("ctrl", "control"):
+            mods += "^"
+        elif ml == "shift":
+            mods += "+"
+        elif ml == "alt":
+            mods += "%"
+        else:
+            raise ValueError(f"Unsupported modifier {mod!r} in chord {chord!r}")
+
+    special = {
+        "enter": "{ENTER}", "return": "{ENTER}",
+        "tab": "{TAB}",
+        "esc": "{ESC}", "escape": "{ESC}",
+        "space": " ",
+        "backspace": "{BACKSPACE}", "bs": "{BS}",
+        "delete": "{DELETE}", "del": "{DEL}",
+        "insert": "{INSERT}", "ins": "{INS}",
+        "home": "{HOME}", "end": "{END}",
+        "pageup": "{PGUP}", "pgup": "{PGUP}",
+        "pagedown": "{PGDN}", "pgdn": "{PGDN}",
+        "up": "{UP}", "down": "{DOWN}", "left": "{LEFT}", "right": "{RIGHT}",
+        "plus": "{+}", "add": "{ADD}", "minus": "-", "subtract": "{SUBTRACT}",
+        "=": "=", "oem_plus": "=", "oem_minus": "-", "oem_comma": ",", "oem_2": "/",
+    }
+    kl = key_token.lower()
+    if kl in special:
+        body = special[kl]
+    elif re.fullmatch(r"f([1-9]|1[0-2])", kl):
+        body = "{" + kl.upper() + "}"
+    elif len(key_token) == 1:
+        ch = key_token.lower() if mods else key_token
+        body = ("{" + ch + "}") if ch in "+^%~(){}[]" else ch
+    else:
+        raise ValueError(f"Unsupported key token {key_token!r} in chord {chord!r}")
+    return f"{mods}{body}"
+
+
+def probe_windows_uia() -> Dict[str, Any]:
+    """Check whether Windows UI Automation (.NET UIAutomationClient) and interactive desktop are available."""
+    if os.name != "nt":
+        return {"available": False, "interactive_desktop": False, "reason": "Non-Windows platform"}
+    ps = r"""
+$ErrorActionPreference = 'Stop'
+try {
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
+    Add-Type -AssemblyName System.Drawing
+    $root = [System.Windows.Automation.AutomationElement]::RootElement
+    $ok = ($null -ne $root)
+    @{ available = $ok; interactive_desktop = [Environment]::UserInteractive; root_name = $root.Current.Name } | ConvertTo-Json -Compress
+} catch {
+    @{ available = $false; interactive_desktop = [Environment]::UserInteractive; reason = $_.Exception.Message } | ConvertTo-Json -Compress
+}
+"""
+    try:
+        r = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
+            capture_output=True, text=True, timeout=10, creationflags=CREATE_NO_WINDOW,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        return {"available": False, "interactive_desktop": False, "reason": r.stderr.strip() or "UIA probe failed"}
+    except Exception as exc:
+        return {"available": False, "interactive_desktop": False, "reason": str(exc)}
+
+
+def _run_uia_ps(payload: Dict[str, Any], timeout: float = 15.0) -> Dict[str, Any]:
+    encoded = base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
+    ps = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class UtavoWin32 {
+    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder lpString, int nMaxCount);
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+}
+"@
+try { [UtavoWin32]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null } catch {}
+
+$req = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("__PAYLOAD__")) | ConvertFrom-Json
+$AE = [System.Windows.Automation.AutomationElement]
+$PC = [System.Windows.Automation.PropertyCondition]
+$TW = [System.Windows.Automation.TreeScope]
+$root = $AE::RootElement
+
+$allowedPids = New-Object 'System.Collections.Generic.HashSet[int]'
+$targetPid = [int]$req.pid
+if ($targetPid -gt 0) { [void]$allowedPids.Add($targetPid) }
+if ($req.allowed_pids) {
+    foreach ($ap in $req.allowed_pids) { [void]$allowedPids.Add([int]$ap) }
+}
+
+function Get-ChildPids($parentPid) {
+    if ($parentPid -le 0) { return @() }
+    try {
+        return @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$parentPid" -ErrorAction SilentlyContinue | ForEach-Object { [int]$_.ProcessId })
+    } catch { return @() }
+}
+
+function Get-WindowRectDict($hwndVal) {
+    $r = New-Object UtavoWin32+RECT
+    if ($hwndVal -le 0) { return $null }
+    if (-not [UtavoWin32]::GetWindowRect([IntPtr]$hwndVal, [ref]$r)) { return $null }
+    return @{ left = [int]$r.Left; top = [int]$r.Top; right = [int]$r.Right; bottom = [int]$r.Bottom; width = [int]($r.Right - $r.Left); height = [int]($r.Bottom - $r.Top) }
+}
+
+function Get-TargetWindows($tPid, $titleContains) {
+    $wins = @()
+    $cond = if ($tPid -gt 0) { New-Object $PC($AE::ProcessIdProperty, [int]$tPid) } else { [System.Windows.Automation.Condition]::TrueCondition }
+    $found = $root.FindAll($TW::Children, $cond)
+    foreach ($el in $found) {
+        try {
+            $name = [string]$el.Current.Name
+            if ($titleContains -and ($name -notlike "*$titleContains*")) { continue }
+            $wins += $el
+        } catch {}
+    }
+    if ($wins.Count -eq 0 -and $tPid -gt 0) {
+        try {
+            $children = Get-CimInstance Win32_Process -Filter "ParentProcessId = $tPid" -ErrorAction SilentlyContinue
+            foreach ($cp in $children) {
+                $cCond = New-Object $PC($AE::ProcessIdProperty, [int]$cp.ProcessId)
+                $cFound = $root.FindAll($TW::Children, $cCond)
+                foreach ($el in $cFound) {
+                    try {
+                        $name = [string]$el.Current.Name
+                        if ($titleContains -and ($name -notlike "*$titleContains*")) { continue }
+                        $wins += $el
+                    } catch {}
+                }
+            }
+        } catch {}
+    }
+    return $wins
+}
+
+function Resolve-ControlType($c) {
+    $ct = ($c.ControlType.ProgrammaticName -replace '^ControlType\.', '')
+    if ($ct -eq 'Pane' -and $c.ClassName) {
+        $cn = ([string]$c.ClassName).ToUpperInvariant()
+        if ($cn -match 'BUTTON') { return 'Button' }
+        if ($cn -match 'EDIT') { return 'Edit' }
+        if ($cn -match 'COMBOBOX') { return 'ComboBox' }
+        if ($cn -match 'STATIC') { return 'Text' }
+    }
+    return $ct
+}
+
+function Match-Control($el, $sel) {
+    $c = $el.Current
+    $ct = Resolve-ControlType $c
+    if ($sel.role) {
+        $r = $sel.role.ToLower()
+        $map = @{ 'button'='Button'; 'textbox'='Edit'; 'input'='Edit'; 'edit'='Edit'; 'combobox'='ComboBox'; 'dropdown'='ComboBox'; 'checkbox'='CheckBox'; 'label'='Text'; 'text'='Text'; 'tab'='TabItem'; 'listitem'='ListItem'; 'menuitem'='MenuItem'; 'window'='Window'; 'pane'='Pane'; 'custom'='Custom' }
+        $want = if ($map.ContainsKey($r)) { $map[$r] } else { $sel.role }
+        if ($ct.ToLower() -ne $want.ToLower()) { return $false }
+    }
+    if ($sel.control_type -and ($ct.ToLower() -ne $sel.control_type.ToLower())) { return $false }
+    if ($sel.class_name -and ([string]$c.ClassName -ne [string]$sel.class_name)) { return $false }
+    if ($sel.automation_id -and ([string]$c.AutomationId -ne [string]$sel.automation_id)) { return $false }
+    if ($sel.name -and ([string]$c.Name -ne [string]$sel.name)) { return $false }
+    if ($sel.text -and ([string]$c.Name -notlike "*$($sel.text)*")) { return $false }
+    return $true
+}
+
+function Find-MatchingControls($win, $sel) {
+    $all = $win.FindAll($TW::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    $out = @()
+    foreach ($el in $all) {
+        try { if (Match-Control $el $sel) { $out += $el } } catch {}
+    }
+    return $out
+}
+
+function Describe-Element($el, $winRect) {
+    $c = $el.Current
+    $val = $null
+    try {
+        $vp = $null
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) { $val = $vp.Current.Value }
+    } catch {}
+    $selVal = $null
+    try {
+        $sp = $null
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern, [ref]$sp)) {
+            $items = $sp.Current.GetSelection()
+            if ($items.Length -gt 0) { $selVal = $items[0].Current.Name }
+        }
+    } catch {}
+    $resolvedCt = Resolve-ControlType $c
+    if ($null -eq $val -and $resolvedCt -eq 'Edit' -and [int64]$c.NativeWindowHandle -gt 0) {
+        try {
+            $sb = New-Object System.Text.StringBuilder 4096
+            [UtavoWin32]::GetWindowText([IntPtr]([int64]$c.NativeWindowHandle), $sb, $sb.Capacity) | Out-Null
+            $val = $sb.ToString()
+        } catch {}
+    }
+    $bounds = $null
+    $relBounds = $null
+    try {
+        $br = $c.BoundingRectangle
+        if (-not [double]::IsInfinity($br.Width) -and -not [double]::IsInfinity($br.Height) -and $br.Width -gt 0 -and $br.Height -gt 0) {
+            $bl = [int][Math]::Round($br.Left); $bt = [int][Math]::Round($br.Top)
+            $bw = [int][Math]::Round($br.Width); $bh = [int][Math]::Round($br.Height)
+            $bounds = @{ left = $bl; top = $bt; right = ($bl + $bw); bottom = ($bt + $bh); width = $bw; height = $bh }
+            if ($null -ne $winRect) { $relBounds = @{ x = ($bl - $winRect.left); y = ($bt - $winRect.top); width = $bw; height = $bh } }
+        }
+    } catch {}
+    return @{
+        name = [string]$c.Name; automation_id = [string]$c.AutomationId; control_type = $resolvedCt
+        class_name = [string]$c.ClassName; is_enabled = [bool]$c.IsEnabled; is_offscreen = [bool]$c.IsOffscreen
+        has_keyboard_focus = [bool]$c.HasKeyboardFocus; value = $val; selected = $selVal
+        hwnd = [int64]$c.NativeWindowHandle; bounds = $bounds; rel_bounds = $relBounds
+    }
+}
+
+function Test-TargetWindow($hwndVal, $expectedPid) {
+    if ($hwndVal -le 0) { return @{ ok = $false; error = "Invalid window handle ($hwndVal)" } }
+    $ptr = [IntPtr]$hwndVal
+    if (-not [UtavoWin32]::IsWindow($ptr)) { return @{ ok = $false; error = "Stale or closed window handle ($hwndVal)" } }
+    [uint32]$wPid = 0
+    [UtavoWin32]::GetWindowThreadProcessId($ptr, [ref]$wPid) | Out-Null
+    if ($expectedPid -gt 0 -and (-not $allowedPids.Contains([int]$wPid))) {
+        return @{ ok = $false; error = "Window handle ($hwndVal) belongs to pid=$wPid, expected pid=$expectedPid" }
+    }
+    return @{ ok = $true; owner_pid = [int]$wPid }
+}
+
+function Assert-TargetForeground($hwndVal, $expectedPid, $allowActivate) {
+    $chk = Test-TargetWindow $hwndVal $expectedPid
+    if (-not $chk.ok) { return @{ ok = $false; focus_blocked = $true; error = $chk.error } }
+    $ptr = [IntPtr]$hwndVal
+    if ([UtavoWin32]::IsIconic($ptr)) { return @{ ok = $false; focus_blocked = $true; error = 'Target window is minimized; refusing input' } }
+    if (-not [UtavoWin32]::IsWindowVisible($ptr)) { return @{ ok = $false; focus_blocked = $true; error = 'Target window is not visible; refusing input' } }
+    if ($allowActivate) {
+        [UtavoWin32]::SetForegroundWindow($ptr) | Out-Null
+        Start-Sleep -Milliseconds 60
+        $fgChk = [UtavoWin32]::GetForegroundWindow()
+        [uint32]$fgChkPid = 0
+        if ($fgChk -ne [IntPtr]::Zero) { [UtavoWin32]::GetWindowThreadProcessId($fgChk, [ref]$fgChkPid) | Out-Null }
+        if ($expectedPid -gt 0 -and (-not $allowedPids.Contains([int]$fgChkPid))) {
+            [uint32]$fgTid = if ($fgChk -ne [IntPtr]::Zero) { [UtavoWin32]::GetWindowThreadProcessId($fgChk, [ref]$fgChkPid) } else { [uint32]0 }
+            [uint32]$tgtPidTmp = 0
+            $tgtTid = [UtavoWin32]::GetWindowThreadProcessId($ptr, [ref]$tgtPidTmp)
+            $curTid = [UtavoWin32]::GetCurrentThreadId()
+            [UtavoWin32]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
+            [UtavoWin32]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+            $attFg = $false
+            $attTgt = $false
+            try {
+                if ($fgTid -ne 0 -and $fgTid -ne $curTid) { $attFg = [UtavoWin32]::AttachThreadInput($curTid, $fgTid, $true) }
+                if ($tgtTid -ne 0 -and $tgtTid -ne $curTid -and $tgtTid -ne $fgTid) { $attTgt = [UtavoWin32]::AttachThreadInput($curTid, $tgtTid, $true) }
+                [UtavoWin32]::ShowWindow($ptr, 5) | Out-Null
+                [UtavoWin32]::BringWindowToTop($ptr) | Out-Null
+                [UtavoWin32]::SetForegroundWindow($ptr) | Out-Null
+            } finally {
+                if ($attTgt) { [UtavoWin32]::AttachThreadInput($curTid, $tgtTid, $false) | Out-Null }
+                if ($attFg) { [UtavoWin32]::AttachThreadInput($curTid, $fgTid, $false) | Out-Null }
+            }
+            Start-Sleep -Milliseconds 80
+        }
+    }
+    $fg = [UtavoWin32]::GetForegroundWindow()
+    [uint32]$fgPid = 0
+    if ($fg -ne [IntPtr]::Zero) { [UtavoWin32]::GetWindowThreadProcessId($fg, [ref]$fgPid) | Out-Null }
+    if ($expectedPid -gt 0 -and (-not $allowedPids.Contains([int]$fgPid))) {
+        return @{ ok = $false; focus_blocked = $true; foreground_pid = [int]$fgPid; error = "Focus safety violation: foreground belongs to pid=$fgPid, expected pid=$expectedPid" }
+    }
+    return @{ ok = $true; foreground_pid = [int]$fgPid }
+}
+
+$op = $req.op
+$titleContains = $req.window_title_contains
+$wins = @(Get-TargetWindows $targetPid $titleContains)
+
+if ($op -eq 'clipboard_read') {
+    $txt = ""
+    if ([System.Windows.Forms.Clipboard]::ContainsText()) { $txt = [System.Windows.Forms.Clipboard]::GetText() }
+    if ($txt.Length -gt 8192) { $txt = $txt.Substring(0, 8192) }
+    @{ ok = $true; text = $txt; length = $txt.Length } | ConvertTo-Json -Compress
+    exit 0
+}
+
+if ($op -eq 'clipboard_write') {
+    $txt = [string]$req.value
+    [System.Windows.Forms.Clipboard]::SetText($txt)
+    @{ ok = $true; length = $txt.Length } | ConvertTo-Json -Compress
+    exit 0
+}
+
+if ($op -eq 'discover_windows') {
+    $fg = [UtavoWin32]::GetForegroundWindow()
+    $res = @()
+    foreach ($w in $wins) {
+        $hw = [int64]$w.Current.NativeWindowHandle
+        $res += @{
+            pid = [int]$w.Current.ProcessId; hwnd = $hw; title = [string]$w.Current.Name
+            control_type = ($w.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '')
+            bounds = (Get-WindowRectDict $hw)
+            is_minimized = [bool]([UtavoWin32]::IsIconic([IntPtr]$hw))
+            is_foreground = ($hw -eq [int64]$fg)
+        }
+    }
+    @{ ok = $true; windows = $res } | ConvertTo-Json -Depth 6 -Compress
+    exit 0
+}
+
+$win = $null
+if ($req.hwnd -and [int64]$req.hwnd -gt 0) {
+    $chk = Test-TargetWindow ([int64]$req.hwnd) $targetPid
+    if (-not $chk.ok) { @{ ok = $false; stale_window = $true; error = $chk.error } | ConvertTo-Json -Compress; exit 0 }
+    try { $win = $AE::FromHandle([IntPtr]([int64]$req.hwnd)) } catch {}
+}
+if ($null -eq $win) {
+    if ($wins.Count -eq 0) { @{ ok = $false; error = "No matching window found for pid=$targetPid" } | ConvertTo-Json -Compress; exit 0 }
+    $win = $wins[0]
+}
+$winHwnd = [int64]$win.Current.NativeWindowHandle
+$winTitle = [string]$win.Current.Name
+$winRect = Get-WindowRectDict $winHwnd
+
+if ($op -eq 'inspect_window') {
+    $fg = [UtavoWin32]::GetForegroundWindow()
+    $dpi = 96
+    try { $dpi = [int][UtavoWin32]::GetDpiForWindow([IntPtr]$winHwnd) } catch {}
+    $all = $win.FindAll($TW::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    $modals = @()
+    foreach ($w in $wins) {
+        if ([int64]$w.Current.NativeWindowHandle -ne $winHwnd) {
+            $modals += @{ hwnd = [int64]$w.Current.NativeWindowHandle; title = [string]$w.Current.Name }
+        }
+    }
+    @{
+        ok = $true; hwnd = $winHwnd; pid = [int]$win.Current.ProcessId; title = $winTitle
+        bounds = $winRect; dpi = $dpi
+        is_minimized = [bool]([UtavoWin32]::IsIconic([IntPtr]$winHwnd))
+        is_visible = [bool]([UtavoWin32]::IsWindowVisible([IntPtr]$winHwnd))
+        is_foreground = ($winHwnd -eq [int64]$fg)
+        controls_count = [int]$all.Count
+        secondary_windows = $modals
+        child_pids = @(Get-ChildPids $targetPid)
+    } | ConvertTo-Json -Depth 6 -Compress
+    exit 0
+}
+
+if ($op -eq 'focus') {
+    if ([bool]$req.restore_if_minimized -and [UtavoWin32]::IsIconic([IntPtr]$winHwnd)) {
+        [UtavoWin32]::ShowWindow([IntPtr]$winHwnd, 9) | Out-Null
+        Start-Sleep -Milliseconds 100
+    }
+    $fgRes = Assert-TargetForeground $winHwnd $targetPid $true
+    if (-not $fgRes.ok) { $fgRes | ConvertTo-Json -Compress; exit 0 }
+    if ($req.selector) {
+        $matches = @(Find-MatchingControls $win $req.selector)
+        if ($matches.Count -gt 0) {
+            $idx = if ($null -ne $req.selector.index) { [int]$req.selector.index } else { 0 }
+            $el = $matches[[Math]::Min($idx, $matches.Count - 1)]
+            try { $el.SetFocus() } catch {}
+            Start-Sleep -Milliseconds 50
+        }
+    }
+    @{ ok = $true; hwnd = $winHwnd; title = $winTitle; bounds = (Get-WindowRectDict $winHwnd); foreground_pid = $fgRes.foreground_pid } | ConvertTo-Json -Depth 5 -Compress
+    exit 0
+}
+
+if ($op -eq 'minimize_window') {
+    [UtavoWin32]::ShowWindow([IntPtr]$winHwnd, 6) | Out-Null
+    Start-Sleep -Milliseconds 120
+    @{ ok = $true; hwnd = $winHwnd; is_minimized = [bool]([UtavoWin32]::IsIconic([IntPtr]$winHwnd)) } | ConvertTo-Json -Compress
+    exit 0
+}
+
+if ($op -eq 'restore_window') {
+    [UtavoWin32]::ShowWindow([IntPtr]$winHwnd, 9) | Out-Null
+    Start-Sleep -Milliseconds 120
+    [UtavoWin32]::SetForegroundWindow([IntPtr]$winHwnd) | Out-Null
+    Start-Sleep -Milliseconds 80
+    @{ ok = $true; hwnd = $winHwnd; is_minimized = [bool]([UtavoWin32]::IsIconic([IntPtr]$winHwnd)); bounds = (Get-WindowRectDict $winHwnd) } | ConvertTo-Json -Depth 5 -Compress
+    exit 0
+}
+
+if ($op -eq 'resize_window') {
+    $newW = [int]$req.width; $newH = [int]$req.height
+    $r = Get-WindowRectDict $winHwnd
+    if ($null -eq $r) { @{ ok = $false; error = "Cannot read window rect" } | ConvertTo-Json -Compress; exit 0 }
+    $okPos = [UtavoWin32]::SetWindowPos([IntPtr]$winHwnd, [IntPtr]::Zero, $r.left, $r.top, $newW, $newH, 0x0004)
+    Start-Sleep -Milliseconds 120
+    @{ ok = [bool]$okPos; hwnd = $winHwnd; before_bounds = $r; bounds = (Get-WindowRectDict $winHwnd) } | ConvertTo-Json -Depth 5 -Compress
+    exit 0
+}
+
+if ($op -eq 'enumerate_controls') {
+    $all = $win.FindAll($TW::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    $controls = @(); $texts = @()
+    foreach ($el in $all) {
+        try {
+            $d = Describe-Element $el $winRect
+            $controls += $d
+            if ($d.name) { $texts += $d.name }
+            if ($d.value) { $texts += [string]$d.value }
+        } catch {}
+        if ($controls.Count -ge 250) { break }
+    }
+    @{ ok = $true; hwnd = $winHwnd; title = $winTitle; bounds = $winRect; controls = $controls; visible_text = ($texts -join "`n") } | ConvertTo-Json -Depth 6 -Compress
+    exit 0
+}
+
+if ($op -eq 'find_control') {
+    $matches = @(Find-MatchingControls $win $req.selector)
+    $described = @()
+    foreach ($m in $matches) {
+        $described += (Describe-Element $m $winRect)
+        if ($described.Count -ge 25) { break }
+    }
+    @{ ok = ($described.Count -gt 0); hwnd = $winHwnd; count = $described.Count; controls = $described } | ConvertTo-Json -Depth 6 -Compress
+    exit 0
+}
+
+if ($op -eq 'detect_error_dialogs') {
+    $dialogs = @()
+    foreach ($w in $wins) {
+        $t = [string]$w.Current.Name
+        if ($t -match 'Error|Exception|Fatal|Warning|Crash') {
+            $dialogs += @{ hwnd = [int64]$w.Current.NativeWindowHandle; title = $t }
+        }
+    }
+    @{ ok = $true; error_dialogs = $dialogs } | ConvertTo-Json -Depth 4 -Compress
+    exit 0
+}
+
+if ($op -eq 'capture_screenshot') {
+    $outPath = [string]$req.output_path
+    $chk = Test-TargetWindow $winHwnd $targetPid
+    if (-not $chk.ok) { @{ ok = $false; hwnd = $winHwnd; capture_method = 'win32_print_window'; capture_scope = 'target_window'; error = $chk.error } | ConvertTo-Json -Compress; exit 0 }
+    if ([UtavoWin32]::IsIconic([IntPtr]$winHwnd)) { @{ ok = $false; hwnd = $winHwnd; capture_method = 'win32_print_window'; capture_scope = 'target_window'; error = 'Target window is minimized; cannot capture target-window screenshot' } | ConvertTo-Json -Compress; exit 0 }
+    if (-not [UtavoWin32]::IsWindowVisible([IntPtr]$winHwnd)) { @{ ok = $false; hwnd = $winHwnd; capture_method = 'win32_print_window'; capture_scope = 'target_window'; error = 'Target window is not visible' } | ConvertTo-Json -Compress; exit 0 }
+    $r = Get-WindowRectDict $winHwnd
+    if ($null -eq $r -or $r.width -le 1 -or $r.height -le 1) { @{ ok = $false; hwnd = $winHwnd; capture_method = 'win32_print_window'; capture_scope = 'target_window'; error = 'Invalid window dimensions' } | ConvertTo-Json -Compress; exit 0 }
+    $w = $r.width; $h = $r.height
+    $bmp = New-Object System.Drawing.Bitmap($w, $h)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $hdc = $g.GetHdc()
+    $pwOk = [UtavoWin32]::PrintWindow([IntPtr]$winHwnd, $hdc, 2)
+    $g.ReleaseHdc($hdc); $g.Dispose()
+    if (-not $pwOk) {
+        $bmp.Dispose()
+        @{ ok = $false; hwnd = $winHwnd; capture_method = 'win32_print_window'; capture_scope = 'target_window'; width = $w; height = $h; degraded = $true; error = 'PrintWindow failed; refused silent screen-crop substitution' } | ConvertTo-Json -Compress
+        exit 0
+    }
+    $firstPx = $bmp.GetPixel(0, 0).ToArgb(); $nonUniform = $false
+    $stepX = [Math]::Max(1, [int]($w / 12)); $stepY = [Math]::Max(1, [int]($h / 12))
+    for ($px = 0; $px -lt $w -and -not $nonUniform; $px += $stepX) {
+        for ($py = 0; $py -lt $h; $py += $stepY) { if ($bmp.GetPixel($px, $py).ToArgb() -ne $firstPx) { $nonUniform = $true; break } }
+    }
+    if (-not $nonUniform) {
+        $bmp.Dispose()
+        @{ ok = $false; hwnd = $winHwnd; capture_method = 'win32_print_window'; capture_scope = 'target_window'; width = $w; height = $h; error = 'Captured screenshot is blank or uniform solid color' } | ConvertTo-Json -Compress
+        exit 0
+    }
+    $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+    @{ ok = $true; hwnd = $winHwnd; title = $winTitle; capture_method = 'win32_print_window'; capture_scope = 'target_window'; width = $w; height = $h; bounds = $r; path = $outPath } | ConvertTo-Json -Depth 5 -Compress
+    exit 0
+}
+
+if ($op -eq 'close_window') {
+    $wp = $null
+    if ($win.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern, [ref]$wp)) {
+        $wp.Close()
+        @{ ok = $true; hwnd = $winHwnd; closed = $true } | ConvertTo-Json -Compress
+    } else { @{ ok = $false; error = 'WindowPattern not supported' } | ConvertTo-Json -Compress }
+    exit 0
+}
+
+if ($op -eq 'type_text') {
+    $fgRes = Assert-TargetForeground $winHwnd $targetPid ([bool]$req.bring_to_front)
+    if (-not $fgRes.ok) { $fgRes | ConvertTo-Json -Compress; exit 0 }
+    if ($req.selector) {
+        $matches = @(Find-MatchingControls $win $req.selector)
+        if ($matches.Count -gt 0) { try { $matches[0].SetFocus() } catch {}; Start-Sleep -Milliseconds 40 }
+    }
+    $fgRes2 = Assert-TargetForeground $winHwnd $targetPid $false
+    if (-not $fgRes2.ok) { $fgRes2 | ConvertTo-Json -Compress; exit 0 }
+    if ($req.clear_first) { [System.Windows.Forms.SendKeys]::SendWait('^a'); Start-Sleep -Milliseconds 30 }
+    $txt = [string]$req.value
+    $escaped = $txt -replace '([+^%~(){}\[\]])', '{$1}'
+    [System.Windows.Forms.SendKeys]::SendWait($escaped)
+    if ($req.submit) { Start-Sleep -Milliseconds 40; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}') }
+    @{ ok = $true; method = 'FocusSendKeys'; hwnd = $winHwnd; typed_length = $txt.Length; submitted = [bool]$req.submit } | ConvertTo-Json -Compress
+    exit 0
+}
+
+if ($op -eq 'send_keys') {
+    $fgRes = Assert-TargetForeground $winHwnd $targetPid ([bool]$req.bring_to_front)
+    if (-not $fgRes.ok) { $fgRes | ConvertTo-Json -Compress; exit 0 }
+    if ($req.selector) {
+        $matches = @(Find-MatchingControls $win $req.selector)
+        if ($matches.Count -gt 0) { try { $matches[0].SetFocus() } catch {}; Start-Sleep -Milliseconds 40 }
+    }
+    $fgRes2 = Assert-TargetForeground $winHwnd $targetPid $false
+    if (-not $fgRes2.ok) { $fgRes2 | ConvertTo-Json -Compress; exit 0 }
+    $sk = [string]$req.sendkeys_expr
+    $rep = if ($req.repeat -and [int]$req.repeat -gt 1) { [int]$req.repeat } else { 1 }
+    for ($i = 0; $i -lt $rep; $i++) {
+        [System.Windows.Forms.SendKeys]::SendWait($sk)
+        if ($rep -gt 1) { Start-Sleep -Milliseconds 40 }
+    }
+    @{ ok = $true; method = 'FocusSendKeys'; hwnd = $winHwnd; sendkeys = $sk; repeat = $rep } | ConvertTo-Json -Compress
+    exit 0
+}
+
+if ($op -eq 'scroll') {
+    $dir = if ($req.direction) { ([string]$req.direction).ToLower() } else { 'down' }
+    $amount = if ($req.amount) { [int]$req.amount } else { 3 }
+    $mode = if ($req.mode) { ([string]$req.mode).ToLower() } else { 'wheel' }
+    $fgRes = Assert-TargetForeground $winHwnd $targetPid ([bool]$req.bring_to_front)
+    if (-not $fgRes.ok) { $fgRes | ConvertTo-Json -Compress; exit 0 }
+    if ($mode -eq 'keys') {
+        $sk = if ($dir -eq 'up') { '+{PGUP}' } else { '+{PGDN}' }
+        for ($i = 0; $i -lt $amount; $i++) { [System.Windows.Forms.SendKeys]::SendWait($sk); Start-Sleep -Milliseconds 40 }
+        @{ ok = $true; method = 'FocusScrollKeys'; direction = $dir; amount = $amount } | ConvertTo-Json -Compress
+        exit 0
+    }
+    $cx = $winRect.left + [int]($winRect.width / 2); $cy = $winRect.top + [int]($winRect.height / 2)
+    if ($req.selector) {
+        $matches = @(Find-MatchingControls $win $req.selector)
+        if ($matches.Count -gt 0) {
+            $d = Describe-Element $matches[0] $winRect
+            if ($null -ne $d.bounds) { $cx = $d.bounds.left + [int]($d.bounds.width / 2); $cy = $d.bounds.top + [int]($d.bounds.height / 2) }
+        }
+    }
+    if ($cx -le $winRect.left -or $cx -ge $winRect.right -or $cy -le $winRect.top -or $cy -ge $winRect.bottom) {
+        @{ ok = $false; error = "Scroll target ($cx, $cy) outside target window bounds" } | ConvertTo-Json -Compress; exit 0
+    }
+    [UtavoWin32]::SetCursorPos($cx, $cy) | Out-Null; Start-Sleep -Milliseconds 30
+    $delta = if ($dir -eq 'up') { 120 * $amount } else { -120 * $amount }
+    [UtavoWin32]::mouse_event(0x0800, 0, 0, $delta, [UIntPtr]::Zero)
+    @{ ok = $true; method = 'MouseWheel'; direction = $dir; amount = $amount; screen_point = @{ x = $cx; y = $cy } } | ConvertTo-Json -Depth 4 -Compress
+    exit 0
+}
+
+if ($op -eq 'select') {
+    $fgRes = Assert-TargetForeground $winHwnd $targetPid ([bool]$req.bring_to_front)
+    if (-not $fgRes.ok) { $fgRes | ConvertTo-Json -Compress; exit 0 }
+    $sx = $winRect.left + [int]$req.start_x; $sy = $winRect.top + [int]$req.start_y
+    $ex = $winRect.left + [int]$req.end_x; $ey = $winRect.top + [int]$req.end_y
+    if ($sx -lt $winRect.left -or $sx -gt $winRect.right -or $sy -lt $winRect.top -or $sy -gt $winRect.bottom -or
+        $ex -lt $winRect.left -or $ex -gt $winRect.right -or $ey -lt $winRect.top -or $ey -gt $winRect.bottom) {
+        @{ ok = $false; error = "Selection coordinates outside target window bounds" } | ConvertTo-Json -Compress; exit 0
+    }
+    [UtavoWin32]::SetCursorPos($sx, $sy) | Out-Null; Start-Sleep -Milliseconds 30
+    [UtavoWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
+    [UtavoWin32]::SetCursorPos($ex, $ey) | Out-Null; Start-Sleep -Milliseconds 60
+    [UtavoWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    @{ ok = $true; method = 'MouseDragSelect'; start = @{ x = $sx; y = $sy }; end = @{ x = $ex; y = $ey } } | ConvertTo-Json -Depth 4 -Compress
+    exit 0
+}
+
+if ($op -eq 'click' -and $null -ne $req.rel_x -and $null -ne $req.rel_y) {
+    $fgRes = Assert-TargetForeground $winHwnd $targetPid ([bool]$req.bring_to_front)
+    if (-not $fgRes.ok) { $fgRes | ConvertTo-Json -Compress; exit 0 }
+    $cx = $winRect.left + [int]$req.rel_x; $cy = $winRect.top + [int]$req.rel_y
+    if ($cx -lt $winRect.left -or $cx -gt $winRect.right -or $cy -lt $winRect.top -or $cy -gt $winRect.bottom) {
+        @{ ok = $false; error = "Click coordinate ($cx, $cy) outside target window bounds" } | ConvertTo-Json -Compress; exit 0
+    }
+    [UtavoWin32]::SetCursorPos($cx, $cy) | Out-Null; Start-Sleep -Milliseconds 30
+    [UtavoWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+    [UtavoWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    @{ ok = $true; method = 'MouseClickCoords'; screen_point = @{ x = $cx; y = $cy } } | ConvertTo-Json -Depth 4 -Compress
+    exit 0
+}
+
+$matches = @(Find-MatchingControls $win $req.selector)
+if ($matches.Count -eq 0) { @{ ok = $false; error = "Control not found matching selector"; hwnd = $winHwnd; title = $winTitle } | ConvertTo-Json -Compress; exit 0 }
+$idx = if ($null -ne $req.selector.index) { [int]$req.selector.index } else { 0 }
+if ($idx -ge $matches.Count) { @{ ok = $false; error = "Selector index $idx out of range (found $($matches.Count))" } | ConvertTo-Json -Compress; exit 0 }
+$el = $matches[$idx]
+
+if ($op -eq 'read_control_state') {
+    @{ ok = $true; hwnd = $winHwnd; title = $winTitle; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress
+    exit 0
+}
+
+if ($op -eq 'click' -or $op -eq 'activate_control') {
+    if (-not $req.force_mouse) {
+        $ip = $null
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$ip)) {
+            $ip.Invoke(); @{ ok = $true; method = 'InvokePattern'; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+        }
+        $sp = $null
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$sp)) {
+            $sp.Select(); @{ ok = $true; method = 'SelectionItemPattern'; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+        }
+        $tp = $null
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp)) {
+            $tp.Toggle(); @{ ok = $true; method = 'TogglePattern'; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+        }
+        $elHwnd = [int64]$el.Current.NativeWindowHandle
+        if ($elHwnd -gt 0 -and (Resolve-ControlType $el.Current) -eq 'Button') {
+            [UtavoWin32]::SendMessage([IntPtr]$elHwnd, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+            @{ ok = $true; method = 'Win32_BM_CLICK'; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+        }
+    }
+    $d = Describe-Element $el $winRect
+    if ($null -ne $d.bounds) {
+        $fgRes = Assert-TargetForeground $winHwnd $targetPid ([bool]$req.bring_to_front)
+        if (-not $fgRes.ok) { $fgRes | ConvertTo-Json -Compress; exit 0 }
+        $cx = $d.bounds.left + [int]($d.bounds.width / 2); $cy = $d.bounds.top + [int]($d.bounds.height / 2)
+        if ($cx -ge $winRect.left -and $cx -le $winRect.right -and $cy -ge $winRect.top -and $cy -le $winRect.bottom) {
+            [UtavoWin32]::SetCursorPos($cx, $cy) | Out-Null; Start-Sleep -Milliseconds 30
+            [UtavoWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+            [UtavoWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+            @{ ok = $true; method = 'MouseClickBounds'; screen_point = @{ x = $cx; y = $cy }; control = $d } | ConvertTo-Json -Depth 6 -Compress; exit 0
+        }
+    }
+    $fgRes = Assert-TargetForeground $winHwnd $targetPid $false
+    if (-not $fgRes.ok) { $fgRes | ConvertTo-Json -Compress; exit 0 }
+    try { $el.SetFocus() } catch {}
+    Start-Sleep -Milliseconds 60
+    $fgRes2 = Assert-TargetForeground $winHwnd $targetPid $false
+    if (-not $fgRes2.ok -or (-not $el.Current.HasKeyboardFocus)) {
+        @{ ok = $false; focus_blocked = $true; error = "Focus safety violation before SendKeys: hasFocus=$($el.Current.HasKeyboardFocus)" } | ConvertTo-Json -Compress; exit 0
+    }
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    @{ ok = $true; method = 'FocusSendKeys'; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+}
+
+if ($op -eq 'enter_text') {
+    $txt = [string]$req.value
+    $vp = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+        $vp.SetValue($txt); @{ ok = $true; method = 'ValuePattern'; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+    }
+    $elHwnd = [int64]$el.Current.NativeWindowHandle
+    if ($elHwnd -gt 0) {
+        [UtavoWin32]::SendMessage([IntPtr]$elHwnd, 0x000C, [IntPtr]::Zero, $txt) | Out-Null
+        @{ ok = $true; method = 'Win32_WM_SETTEXT'; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+    }
+    $fgRes = Assert-TargetForeground $winHwnd $targetPid $false
+    if (-not $fgRes.ok) { $fgRes | ConvertTo-Json -Compress; exit 0 }
+    try { $el.SetFocus() } catch {}
+    Start-Sleep -Milliseconds 60
+    $fgRes2 = Assert-TargetForeground $winHwnd $targetPid $false
+    if (-not $fgRes2.ok -or (-not $el.Current.HasKeyboardFocus)) {
+        @{ ok = $false; focus_blocked = $true; error = "Focus safety violation before SendKeys: hasFocus=$($el.Current.HasKeyboardFocus)" } | ConvertTo-Json -Compress; exit 0
+    }
+    if ($null -eq $req.clear_first -or [bool]$req.clear_first) { [System.Windows.Forms.SendKeys]::SendWait('^a'); Start-Sleep -Milliseconds 40 }
+    $escaped = $txt -replace '([+^%~(){}\[\]])', '{$1}'
+    [System.Windows.Forms.SendKeys]::SendWait($escaped)
+    @{ ok = $true; method = 'FocusSendKeys'; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+}
+
+if ($op -eq 'select_option') {
+    $wantVal = [string]$req.value
+    $vp = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+        try { $vp.SetValue($wantVal); @{ ok = $true; method = 'ValuePattern'; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0 } catch {}
+    }
+    $ecp = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$ecp)) {
+        $ecp.Expand(); Start-Sleep -Milliseconds 150
+        $items = $el.FindAll($TW::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        foreach ($it in $items) {
+            if ([string]$it.Current.Name -eq $wantVal) {
+                $sip = $null
+                if ($it.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$sip)) {
+                    $sip.Select(); try { $ecp.Collapse() } catch {}
+                    @{ ok = $true; method = 'ExpandAndSelect'; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+                }
+            }
+        }
+        try { $ecp.Collapse() } catch {}
+    }
+    @{ ok = $false; error = "Option '$wantVal' could not be selected" } | ConvertTo-Json -Compress; exit 0
+}
+
+@{ ok = $false; error = "Unknown UIA op '$op'" } | ConvertTo-Json -Compress
+""".replace("__PAYLOAD__", encoded)
+    tmp_ps1 = None
+    try:
+        with tempfile.NamedTemporaryFile("w", suffix=".ps1", encoding="utf-8-sig", delete=False) as tf:
+            tf.write(ps)
+            tmp_ps1 = tf.name
+        r = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", tmp_ps1],
+            capture_output=True, text=True, timeout=timeout, creationflags=CREATE_NO_WINDOW,
+        )
+        raw = r.stdout.strip()
+        if raw:
+            return json.loads(raw.splitlines()[-1])
+        return {"ok": False, "error": r.stderr.strip() or f"UIA helper exited {r.returncode}"}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"UIA operation '{payload.get('op')}' timed out after {timeout}s", "timeout": True}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    finally:
+        if tmp_ps1:
+            try:
+                os.unlink(tmp_ps1)
+            except OSError:
+                pass

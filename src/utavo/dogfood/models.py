@@ -1,0 +1,632 @@
+"""UTAVO Dogfood Engine — foundational domain models, schema, and validation."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import datetime, timezone
+from enum import Enum
+from pathlib import Path
+from typing import Any, Dict, List, Literal, Optional, Tuple
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+DOGFOOD_SCHEMA_VERSION = 1
+
+SUPPORTED_TARGET_KINDS = frozenset({"cli_application", "desktop_application", "http_service", "hybrid_application"})
+SUPPORTED_INTERACTION_PROVIDERS = frozenset({"cli", "desktop", "http"})
+SUPPORTED_RUNTIME_PROVIDERS = frozenset({"auto", "native", "ulvo"})
+SUPPORTED_DESKTOP_BACKENDS = frozenset({"auto", "uia", "webview2_cdp", "hybrid"})
+SUPPORTED_NETWORK_MODES = frozenset({"disabled", "loopback_only", "explicitly_approved"})
+SUPPORTED_RECORDING_LEVELS = frozenset({"standard", "detailed", "diagnostic"})
+SUPPORTED_SESSION_MODES = frozenset({"qualification", "observation_only"})
+SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+SUPPORTED_CAPTURE_SCOPES = frozenset({"target_window", "webview2_content", "target_region"})
+
+
+def is_valid_sha256(value: Optional[str]) -> bool:
+    return isinstance(value, str) and bool(SHA256_HEX_RE.match(value.strip()))
+
+SUPPORTED_ACTIONS = frozenset({
+    "run_command", "launch_process", "wait_for_exit", "terminate_process",
+    "launch_application", "attach_application", "restart_application",
+    "discover_windows", "inspect_window", "enumerate_controls", "find_control",
+    "read_control_state", "activate_control", "click", "focus",
+    "enter_text", "type_text", "send_keys", "scroll", "select", "select_option",
+    "navigate_view", "wait_for_state", "detect_error_dialogs",
+    "capture_screenshot", "observe_text", "clipboard_read", "clipboard_write",
+    "resize_window", "minimize_window", "restore_window",
+    "close_application", "wait_for_control_value", "observe_scrollback", "http_request", "write_disposable_file", "sleep", "observe_state",
+    "wait_for_control_value", "observe_scrollback",
+})
+
+DESKTOP_ONLY_ACTIONS = frozenset({
+    "launch_application", "attach_application", "restart_application",
+    "discover_windows", "inspect_window", "enumerate_controls", "find_control",
+    "read_control_state", "activate_control", "click", "focus",
+    "enter_text", "type_text", "send_keys", "scroll", "select", "select_option",
+    "navigate_view", "wait_for_state", "detect_error_dialogs",
+    "capture_screenshot", "observe_text", "clipboard_read", "clipboard_write",
+    "resize_window", "minimize_window", "restore_window",
+    "close_application",
+})
+
+HTTP_ONLY_ACTIONS = frozenset({"http_request"})
+MUTATING_ACTIONS = frozenset({
+    "write_disposable_file", "activate_control", "click", "enter_text", "type_text",
+    "send_keys", "scroll", "select", "select_option", "navigate_view",
+    "clipboard_write", "resize_window", "minimize_window", "restore_window",
+    "restart_application", "http_request",
+})
+
+SUPPORTED_ASSERTIONS = frozenset({
+    "process_exists", "process_exited", "process_tree_healthy", "exit_code_equals",
+    "window_exists", "window_bounds_changed", "control_exists", "control_state_equals",
+    "visible_text_contains", "visible_text_not_contains",
+    "ocr_text_contains", "ocr_text_not_contains",
+    "visual_changed", "visual_unchanged", "template_matches", "screenshot_valid",
+    "clipboard_equals", "clipboard_contains",
+    "file_exists", "file_not_exists", "file_hash_equals", "file_unchanged",
+    "directory_unchanged", "json_field_equals", "json_schema_matches", "database_record_exists",
+    "persisted_state_equals", "http_status_equals", "target_version_equals",
+    "resource_count_equals", "resource_identity_matches", "cli_command_equals",
+    "no_unexpected_child_process", "no_unauthorized_fs_changes", "no_residual_owned_session",
+    "scrollback_lines_observed",
+})
+
+SELECTOR_ALLOWED_KEYS = frozenset({
+    "role", "name", "automation_id", "text", "css", "control_type", "class_name",
+    "index", "window_title", "rel_x", "rel_y", "region",
+})
+MAX_SCENARIO_TIMEOUT_SECONDS = 3600.0
+MAX_STEP_TIMEOUT_SECONDS = 900.0
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def stable_sha256_json(obj: Any) -> str:
+    payload = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+class DogfoodVerdict(str, Enum):
+    PASSED = "PASSED"
+    FAILED = "FAILED"
+    BLOCKED = "BLOCKED"
+    INCONCLUSIVE = "INCONCLUSIVE"
+    ERROR = "ERROR"
+    TIMEOUT = "TIMEOUT"
+    CANCELLED = "CANCELLED"
+    NOT_EXECUTED = "NOT_EXECUTED"
+
+
+class InteractionAuthorityLevel(str, Enum):
+    READ_ONLY = "READ_ONLY"
+    APPROVED_INTERACTION = "APPROVED_INTERACTION"
+    DISPOSABLE_STATE_MUTATION = "DISPOSABLE_STATE_MUTATION"
+    EXPLICIT_USER_AUTHORIZED_MUTATION = "EXPLICIT_USER_AUTHORIZED_MUTATION"
+
+
+AUTHORITY_RANK: Dict[InteractionAuthorityLevel, int] = {
+    InteractionAuthorityLevel.READ_ONLY: 0,
+    InteractionAuthorityLevel.APPROVED_INTERACTION: 1,
+    InteractionAuthorityLevel.DISPOSABLE_STATE_MUTATION: 2,
+    InteractionAuthorityLevel.EXPLICIT_USER_AUTHORIZED_MUTATION: 3,
+}
+
+
+class DogfoodTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: str = "cli_application"
+    product: str
+    version: Optional[str] = None
+    version_constraint: Optional[str] = None
+    executable: Optional[str] = None
+    executable_sha256: Optional[str] = None
+    project_id: Optional[str] = None
+    module_id: Optional[str] = None
+    repository_path: Optional[str] = None
+    working_dir: Optional[str] = None
+    args: List[str] = Field(default_factory=list)
+    env: Dict[str, str] = Field(default_factory=dict)
+    window_title_contains: Optional[str] = None
+    base_url: Optional[str] = None
+
+
+class DogfoodExecutionConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider: str = "cli"
+    runtime_provider: str = "native"
+    desktop_backend: str = "auto"
+    timeout_seconds: float = 120.0
+    step_timeout_seconds: float = 30.0
+    required_capabilities: List[str] = Field(default_factory=list)
+    cdp_port: Optional[int] = None
+    session_mode: Literal["qualification", "observation_only"] = "qualification"
+
+
+class DogfoodScope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    authority_level: InteractionAuthorityLevel = InteractionAuthorityLevel.READ_ONLY
+    target_source_mutation: bool = False
+    disposable_state_required: bool = True
+    network: str = "disabled"
+    allowed_paths: List[str] = Field(default_factory=list)
+    protected_paths: List[str] = Field(default_factory=list)
+
+
+class DogfoodSelector(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: Optional[str] = None
+    name: Optional[str] = None
+    automation_id: Optional[str] = None
+    text: Optional[str] = None
+    css: Optional[str] = None
+    control_type: Optional[str] = None
+    class_name: Optional[str] = None
+    window_title: Optional[str] = None
+    index: Optional[int] = None
+    rel_x: Optional[int] = None
+    rel_y: Optional[int] = None
+    region: Optional[Dict[str, Any]] = None
+
+    def is_empty(self) -> bool:
+        return not any(
+            v is not None and (not isinstance(v, str) or v.strip() != "")
+            for v in (
+                self.role, self.name, self.automation_id, self.text, self.css,
+                self.control_type, self.class_name, self.window_title,
+                self.rel_x, self.rel_y, self.region,
+            )
+        )
+
+
+class DogfoodStep(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str
+    action: str
+    description: str = ""
+    phase: Literal["setup", "operation"] = "operation"
+    command: Optional[List[str]] = None
+    selector: Optional[DogfoodSelector] = None
+    value: Optional[str] = None
+    params: Dict[str, Any] = Field(default_factory=dict)
+    timeout_seconds: Optional[float] = None
+    continue_on_error: bool = False
+    expected_exit_code: Optional[int] = None
+
+
+class DogfoodAssertion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str
+    type: str
+    description: str = ""
+    channel: str = "independent"
+    target: Optional[str] = None
+    selector: Optional[DogfoodSelector] = None
+    expected: Any = None
+    params: Dict[str, Any] = Field(default_factory=dict)
+    meaningful: bool = True
+
+
+class DogfoodEvidencePolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    recording_level: Literal["standard", "detailed", "diagnostic"] = "standard"
+    capture_screenshots: bool = True
+    require_screenshots: bool = False
+    required_screenshot_scope: Literal["any", "target_window", "webview2_content", "target_region"] = "target_window"
+    capture_before_after_screenshots: bool = True
+    capture_failure_screenshot: bool = True
+    capture_stdout_stderr: bool = True
+    capture_control_tree: bool = False
+    capture_process_observations: bool = True
+    deduplicate_screenshots: bool = True
+    max_screenshots: int = 60
+    max_log_bytes: int = 262_144
+    max_evidence_bytes: int = 100_000_000
+    redact_secrets: bool = True
+
+
+class DogfoodCleanupPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    close_owned_application: bool = True
+    terminate_descendants: bool = True
+    remove_owned_disposable_state: bool = True
+    preserve_evidence_on_failure: bool = True
+
+
+class DogfoodScenario(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    schema_version: int = DOGFOOD_SCHEMA_VERSION
+    id: str
+    name: str
+    description: str = ""
+    target: DogfoodTarget
+    execution: DogfoodExecutionConfig = Field(default_factory=DogfoodExecutionConfig)
+    scope: DogfoodScope = Field(default_factory=DogfoodScope)
+    preconditions: List[Dict[str, Any]] = Field(default_factory=list)
+    setup_steps: List[DogfoodStep] = Field(default_factory=list)
+    steps: List[DogfoodStep] = Field(default_factory=list)
+    assertions: List[DogfoodAssertion] = Field(default_factory=list)
+    evidence: DogfoodEvidencePolicy = Field(default_factory=DogfoodEvidencePolicy)
+    cleanup: DogfoodCleanupPolicy = Field(default_factory=DogfoodCleanupPolicy)
+    approval_required: bool = True
+    tags: List[str] = Field(default_factory=list)
+    source_origin: str = "manual"
+
+    def canonical_dict(self) -> Dict[str, Any]:
+        return self.model_dump(mode="json")
+
+    def canonical_json(self) -> str:
+        return json.dumps(self.canonical_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+    def compute_hash(self) -> str:
+        return hashlib.sha256(self.canonical_json().encode("utf-8")).hexdigest()
+
+
+class ProviderIdentity(BaseModel):
+    interaction_provider: str
+    interaction_backend: str = "default"
+    runtime_provider: str = "native"
+    runtime_version: Optional[str] = None
+    host_platform: str = ""
+    interactive_desktop_available: bool = False
+    uia_available: bool = False
+    webview2_cdp_supported: bool = False
+
+    def fingerprint(self) -> str:
+        return stable_sha256_json({
+            "interaction_provider": self.interaction_provider,
+            "interaction_backend": self.interaction_backend,
+            "runtime_provider": self.runtime_provider,
+            "runtime_version": self.runtime_version,
+        })
+
+
+class ProviderCapabilityReport(BaseModel):
+    provider: str
+    available: bool
+    backends: List[str] = Field(default_factory=list)
+    supported_actions: List[str] = Field(default_factory=list)
+    unsupported_actions: List[str] = Field(default_factory=list)
+    limitations: List[str] = Field(default_factory=list)
+    details: Dict[str, Any] = Field(default_factory=dict)
+
+
+class ScenarioApproval(BaseModel):
+    approval_id: str
+    scenario_id: str
+    scenario_hash: str
+    target_fingerprint: str
+    provider_fingerprint: str
+    authority_level: InteractionAuthorityLevel
+    approved_by: str
+    approved_at: str = Field(default_factory=utc_now_iso)
+    approval_binding: str
+    valid: bool = True
+    notes: str = ""
+
+
+class StepResult(BaseModel):
+    step_id: str
+    action: str
+    phase: str = "operation"
+    verdict: DogfoodVerdict
+    provider: Optional[str] = None
+    capability: Optional[str] = None
+    backend: Optional[str] = None
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
+    duration_ms: float = 0.0
+    exit_code: Optional[int] = None
+    stdout: str = ""
+    stderr: str = ""
+    observation: Dict[str, Any] = Field(default_factory=dict)
+    error: Optional[str] = None
+    screenshot_id: Optional[str] = None
+
+
+class AssertionResult(BaseModel):
+    assertion_id: str
+    type: str
+    channel: str
+    meaningful: bool = True
+    verdict: DogfoodVerdict
+    expected: Any = None
+    actual: Any = None
+    message: str = ""
+    duration_ms: float = 0.0
+    evidence: Dict[str, Any] = Field(default_factory=dict)
+
+
+class ScreenshotProvenance(BaseModel):
+    artifact_id: str
+    run_id: str
+    scenario_id: str = ""
+    step_id: str
+    timestamp: str
+    pid: Optional[int] = None
+    hwnd: Optional[int] = None
+    process_executable: Optional[str] = None
+    window_id: Optional[str] = None
+    window_title: Optional[str] = None
+    capture_method: str
+    capture_scope: str = "target_window"
+    width: int = 0
+    height: int = 0
+    success: bool = True
+    degraded: bool = False
+    error: Optional[str] = None
+    action_id: Optional[str] = None
+    capture_stage: str = "explicit"
+    validity_status: str = "valid"
+    deduplicated_from: Optional[str] = None
+    file_path: str
+    size_bytes: int
+    sha256: str
+
+
+class EvidenceArtifact(BaseModel):
+    artifact_id: str
+    kind: str
+    path: str
+    sha256: str
+    size_bytes: int
+    created_at: str = Field(default_factory=utc_now_iso)
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+
+
+class CleanupReceipt(BaseModel):
+    attempted: bool = False
+    succeeded: bool = True
+    owned_pids_terminated: List[int] = Field(default_factory=list)
+    residual_pids: List[int] = Field(default_factory=list)
+    disposable_paths_removed: List[str] = Field(default_factory=list)
+    residual_paths: List[str] = Field(default_factory=list)
+    cleanup_mechanism: str = "none"
+    errors: List[str] = Field(default_factory=list)
+
+
+class DogfoodRun(BaseModel):
+    run_id: str
+    scenario_id: str
+    scenario_name: str
+    scenario_hash: str
+    project_id: Optional[str] = None
+    module_id: Optional[str] = None
+    target_product: str
+    target_version: Optional[str] = None
+    target_executable: Optional[str] = None
+    target_executable_sha256: Optional[str] = None
+    expected_executable_sha256: Optional[str] = None
+    actual_executable_sha256: Optional[str] = None
+    launcher_executable: Optional[str] = None
+    launcher_executable_sha256: Optional[str] = None
+    launcher_pid: Optional[int] = None
+    launched_pid: Optional[int] = None
+    child_pids: List[int] = Field(default_factory=list)
+    provider_identity: ProviderIdentity
+    approval_id: Optional[str] = None
+    authority_level: InteractionAuthorityLevel = InteractionAuthorityLevel.READ_ONLY
+    started_at: str = Field(default_factory=utc_now_iso)
+    finished_at: Optional[str] = None
+    duration_ms: float = 0.0
+    verdict: DogfoodVerdict = DogfoodVerdict.NOT_EXECUTED
+    step_results: List[StepResult] = Field(default_factory=list)
+    assertion_results: List[AssertionResult] = Field(default_factory=list)
+    observations: Dict[str, Any] = Field(default_factory=dict)
+    evidence_dir: Optional[str] = None
+    evidence_artifacts: List[EvidenceArtifact] = Field(default_factory=list)
+    screenshots: List[ScreenshotProvenance] = Field(default_factory=list)
+    cleanup_receipt: CleanupReceipt = Field(default_factory=CleanupReceipt)
+    errors: List[str] = Field(default_factory=list)
+    limitations: List[str] = Field(default_factory=list)
+    cancelled: bool = False
+    session_mode: str = "qualification"
+    recording_level: str = "standard"
+    interrupted: bool = False
+    evidence_audit: Optional[Dict[str, Any]] = None
+
+
+class ScenarioValidationIssue(BaseModel):
+    code: str
+    path: str
+    message: str
+
+
+class ScenarioValidationResult(BaseModel):
+    valid: bool
+    scenario_id: Optional[str] = None
+    scenario_hash: Optional[str] = None
+    issues: List[ScenarioValidationIssue] = Field(default_factory=list)
+
+
+class DogfoodRunComparison(BaseModel):
+    run_a_id: str
+    run_b_id: str
+    scenario_match: bool
+    scenario_hash_match: bool
+    verdict_a: DogfoodVerdict
+    verdict_b: DogfoodVerdict
+    step_diffs: List[Dict[str, Any]] = Field(default_factory=list)
+    assertion_diffs: List[Dict[str, Any]] = Field(default_factory=list)
+    duration_delta_ms: float = 0.0
+    summary: str = ""
+
+
+def compute_target_fingerprint(target: DogfoodTarget) -> str:
+    return stable_sha256_json({
+        "kind": target.kind, "product": target.product, "version": target.version,
+        "version_constraint": target.version_constraint, "executable": target.executable,
+        "executable_sha256": target.executable_sha256, "repository_path": target.repository_path,
+        "base_url": target.base_url,
+    })
+
+
+def compute_approval_binding(scenario: DogfoodScenario, provider_fingerprint: str) -> str:
+    return stable_sha256_json({
+        "scenario_id": scenario.id, "scenario_hash": scenario.compute_hash(),
+        "target_fingerprint": compute_target_fingerprint(scenario.target),
+        "provider_fingerprint": provider_fingerprint,
+        "authority_level": scenario.scope.authority_level.value,
+        "target_source_mutation": scenario.scope.target_source_mutation,
+        "network": scenario.scope.network,
+    })
+
+
+def validate_scenario_dict(raw: Dict[str, Any]) -> Tuple[Optional[DogfoodScenario], ScenarioValidationResult]:
+    issues: List[ScenarioValidationIssue] = []
+    if not isinstance(raw, dict):
+        return None, ScenarioValidationResult(valid=False, issues=[ScenarioValidationIssue(code="invalid_root", path="$", message="Scenario must be a JSON object")])
+    if raw.get("schema_version") != DOGFOOD_SCHEMA_VERSION:
+        issues.append(ScenarioValidationIssue(code="unsupported_schema_version", path="$.schema_version", message=f"Expected schema_version={DOGFOOD_SCHEMA_VERSION}, got {raw.get('schema_version')!r}"))
+    for req_field in ("id", "name", "target"):
+        if not raw.get(req_field):
+            issues.append(ScenarioValidationIssue(code="missing_required_field", path=f"$.{req_field}", message=f"Missing required field '{req_field}'"))
+    for list_key in ("setup_steps", "steps"):
+        raw_steps = raw.get(list_key) or []
+        if isinstance(raw_steps, list):
+            for idx, st in enumerate(raw_steps):
+                if isinstance(st, dict) and isinstance(st.get("selector"), dict):
+                    unknown_keys = set(st["selector"].keys()) - SELECTOR_ALLOWED_KEYS
+                    if unknown_keys:
+                        issues.append(ScenarioValidationIssue(code="invalid_selector_keys", path=f"$.{list_key}[{idx}].selector", message=f"Unknown selector keys: {sorted(unknown_keys)}"))
+    if issues:
+        return None, ScenarioValidationResult(valid=False, issues=issues)
+    try:
+        scenario = DogfoodScenario.model_validate(raw)
+    except ValidationError as exc:
+        parse_issues: List[ScenarioValidationIssue] = []
+        for err in exc.errors():
+            loc_parts = [str(p) for p in err.get("loc", ())]
+            jpath = "$." + ".".join(loc_parts) if loc_parts else "$"
+            code = "unknown_field" if err.get("type") == "extra_forbidden" else str(err.get("type", "schema_parse_error"))
+            parse_issues.append(ScenarioValidationIssue(code=code, path=jpath, message=str(err.get("msg", exc))))
+        return None, ScenarioValidationResult(valid=False, issues=parse_issues)
+    except Exception as exc:
+        return None, ScenarioValidationResult(valid=False, issues=[ScenarioValidationIssue(code="schema_parse_error", path="$", message=str(exc))])
+
+    if not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{1,127}$", scenario.id):
+        issues.append(ScenarioValidationIssue(code="invalid_scenario_id", path="$.id", message="Invalid scenario id format"))
+    if scenario.target.kind not in SUPPORTED_TARGET_KINDS:
+        issues.append(ScenarioValidationIssue(code="invalid_target_kind", path="$.target.kind", message=f"Unsupported target.kind '{scenario.target.kind}'"))
+    if scenario.execution.provider not in SUPPORTED_INTERACTION_PROVIDERS:
+        issues.append(ScenarioValidationIssue(code="invalid_provider", path="$.execution.provider", message=f"Unsupported provider '{scenario.execution.provider}'"))
+    if scenario.execution.runtime_provider not in SUPPORTED_RUNTIME_PROVIDERS:
+        issues.append(ScenarioValidationIssue(code="invalid_runtime_provider", path="$.execution.runtime_provider", message=f"Unsupported runtime_provider '{scenario.execution.runtime_provider}'"))
+    if scenario.execution.desktop_backend not in SUPPORTED_DESKTOP_BACKENDS:
+        issues.append(ScenarioValidationIssue(code="invalid_desktop_backend", path="$.execution.desktop_backend", message=f"Unsupported desktop_backend '{scenario.execution.desktop_backend}'"))
+    if not (0.5 <= scenario.execution.timeout_seconds <= MAX_SCENARIO_TIMEOUT_SECONDS):
+        issues.append(ScenarioValidationIssue(code="invalid_timeout", path="$.execution.timeout_seconds", message=f"timeout_seconds must be between 0.5 and {MAX_SCENARIO_TIMEOUT_SECONDS}"))
+    if not (0.2 <= scenario.execution.step_timeout_seconds <= MAX_STEP_TIMEOUT_SECONDS):
+        issues.append(ScenarioValidationIssue(code="invalid_step_timeout", path="$.execution.step_timeout_seconds", message=f"step_timeout_seconds must be between 0.2 and {MAX_STEP_TIMEOUT_SECONDS}"))
+    if scenario.scope.network not in SUPPORTED_NETWORK_MODES:
+        issues.append(ScenarioValidationIssue(code="invalid_network_scope", path="$.scope.network", message=f"Unsupported scope.network '{scenario.scope.network}'"))
+    if scenario.scope.target_source_mutation and scenario.scope.authority_level != InteractionAuthorityLevel.EXPLICIT_USER_AUTHORIZED_MUTATION:
+        issues.append(ScenarioValidationIssue(code="target_source_mutation_requires_explicit_authority", path="$.scope", message="target_source_mutation=true requires EXPLICIT_USER_AUTHORIZED_MUTATION"))
+
+    all_steps = list(scenario.setup_steps) + list(scenario.steps)
+    if not all_steps:
+        issues.append(ScenarioValidationIssue(code="empty_steps", path="$.steps", message="Scenario must define at least one step"))
+    seen_step_ids = set()
+    for idx, step in enumerate(all_steps):
+        if step.id in seen_step_ids:
+            issues.append(ScenarioValidationIssue(code="duplicate_step_id", path=f"$.steps[{idx}].id", message=f"Duplicate step id '{step.id}'"))
+        seen_step_ids.add(step.id)
+        if step.action not in SUPPORTED_ACTIONS:
+            issues.append(ScenarioValidationIssue(code="unknown_action", path=f"$.steps[{idx}].action", message=f"Unknown action '{step.action}'"))
+        if step.timeout_seconds is not None and not (0.1 <= step.timeout_seconds <= MAX_STEP_TIMEOUT_SECONDS):
+            issues.append(ScenarioValidationIssue(code="invalid_step_timeout", path=f"$.steps[{idx}].timeout_seconds", message=f"Step timeout_seconds out of range"))
+        if step.action in {"activate_control", "enter_text", "select_option", "read_control_state"}:
+            if step.selector is None or step.selector.is_empty():
+                issues.append(ScenarioValidationIssue(code="missing_or_empty_selector", path=f"$.steps[{idx}].selector", message=f"Action '{step.action}' requires a non-empty selector"))
+        if step.selector is not None and step.selector.index is not None and step.selector.index < 0:
+            issues.append(ScenarioValidationIssue(code="invalid_selector_index", path=f"$.steps[{idx}].selector.index", message="Selector index must be >= 0"))
+        if step.action == "write_disposable_file":
+            rel = str(step.params.get("relative_path", ""))
+            if not rel or ".." in Path(rel).parts or Path(rel).is_absolute():
+                issues.append(ScenarioValidationIssue(code="path_traversal_rejected", path=f"$.steps[{idx}].params.relative_path", message="write_disposable_file requires a safe relative_path"))
+        if step.action == "run_command":
+            cmd = step.command or step.params.get("command")
+            if not isinstance(cmd, list) or not cmd or not all(isinstance(c, str) and c for c in cmd):
+                issues.append(ScenarioValidationIssue(code="missing_command", path=f"$.steps[{idx}].command", message="run_command requires a non-empty list of command strings"))
+        if step.action == "sleep" and "seconds" in step.params:
+            sec = step.params.get("seconds")
+            if not isinstance(sec, (int, float)) or sec < 0 or sec > MAX_STEP_TIMEOUT_SECONDS:
+                issues.append(ScenarioValidationIssue(code="invalid_sleep_seconds", path=f"$.steps[{idx}].params.seconds", message="sleep seconds must be >= 0 and <= MAX_STEP_TIMEOUT_SECONDS"))
+        if step.action == "type_text" and step.value is None:
+            issues.append(ScenarioValidationIssue(code="missing_value", path=f"$.steps[{idx}].value", message="type_text requires a string value"))
+        if step.action == "send_keys":
+            keys_val = step.value if step.value is not None else step.params.get("keys")
+            if not isinstance(keys_val, str) or not keys_val.strip():
+                issues.append(ScenarioValidationIssue(code="missing_keys", path=f"$.steps[{idx}].value", message="send_keys requires value or params.keys"))
+            else:
+                low_k = keys_val.lower().replace(" ", "")
+                if any(bad in low_k for bad in ("ctrl+alt+del", "ctrl+shift+esc", "win+", "lwin", "rwin")):
+                    issues.append(ScenarioValidationIssue(code="forbidden_key_chord", path=f"$.steps[{idx}].value", message=f"OS-reserved key chord rejected: {keys_val!r}"))
+        if step.action == "click":
+            has_sel = step.selector is not None and not step.selector.is_empty()
+            has_coords = ("rel_x" in step.params and "rel_y" in step.params)
+            if not has_sel and not has_coords:
+                issues.append(ScenarioValidationIssue(code="missing_click_target", path=f"$.steps[{idx}]", message="click requires a non-empty selector or params.rel_x/rel_y"))
+        if step.action == "resize_window":
+            w = step.params.get("width")
+            h = step.params.get("height")
+            if not isinstance(w, int) or not isinstance(h, int) or w < 100 or h < 100:
+                issues.append(ScenarioValidationIssue(code="invalid_window_size", path=f"$.steps[{idx}].params", message="resize_window requires integer width >= 100 and height >= 100"))
+        if step.action == "scroll" and "direction" in step.params:
+            if str(step.params.get("direction")).lower() not in {"up", "down", "left", "right"}:
+                issues.append(ScenarioValidationIssue(code="invalid_scroll_direction", path=f"$.steps[{idx}].params.direction", message="scroll direction must be up, down, left, or right"))
+        if step.action == "http_request":
+            if not (step.params.get("url") or scenario.target.base_url):
+                issues.append(ScenarioValidationIssue(code="missing_url", path=f"$.steps[{idx}].params.url", message="http_request requires params.url or target.base_url"))
+            method = str(step.params.get("method", "GET")).upper()
+            if method not in {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}:
+                issues.append(ScenarioValidationIssue(code="invalid_http_method", path=f"$.steps[{idx}].params.method", message=f"Unsupported HTTP method '{method}'"))
+
+    if scenario.execution.session_mode not in SUPPORTED_SESSION_MODES:
+        issues.append(ScenarioValidationIssue(code="invalid_session_mode", path="$.execution.session_mode", message=f"Unsupported session_mode '{scenario.execution.session_mode}'"))
+    if scenario.evidence.recording_level not in SUPPORTED_RECORDING_LEVELS:
+        issues.append(ScenarioValidationIssue(code="invalid_recording_level", path="$.evidence.recording_level", message=f"Unsupported recording_level '{scenario.evidence.recording_level}'"))
+    if scenario.target.executable_sha256 is not None and scenario.target.executable_sha256 != "":
+        if not is_valid_sha256(scenario.target.executable_sha256):
+            issues.append(ScenarioValidationIssue(code="invalid_executable_sha256", path="$.target.executable_sha256", message="target.executable_sha256 must be a valid 64-character hexadecimal SHA-256 digest"))
+    if scenario.execution.session_mode == "qualification":
+        if scenario.target.executable and not (scenario.target.executable_sha256 and is_valid_sha256(scenario.target.executable_sha256)):
+            issues.append(ScenarioValidationIssue(code="missing_pinned_executable_sha256", path="$.target.executable_sha256", message="Qualification scenarios targeting an executable must pin a valid 64-character hexadecimal target.executable_sha256; use execution.session_mode='observation_only' for unpinned recordings."))
+        if not scenario.assertions:
+            issues.append(ScenarioValidationIssue(code="no_assertions_defined", path="$.assertions", message="Qualification scenarios must define at least one meaningful independent assertion; use execution.session_mode='observation_only' for non-qualifying recordings."))
+        elif not any(a.meaningful for a in scenario.assertions):
+            issues.append(ScenarioValidationIssue(code="no_meaningful_assertions", path="$.assertions", message="Qualification scenarios must define at least one assertion with meaningful=true."))
+
+    seen_assertion_ids = set()
+    for idx, assertion in enumerate(scenario.assertions):
+        if assertion.id in seen_assertion_ids:
+            issues.append(ScenarioValidationIssue(code="duplicate_assertion_id", path=f"$.assertions[{idx}].id", message=f"Duplicate assertion id '{assertion.id}'"))
+        seen_assertion_ids.add(assertion.id)
+        if assertion.type not in SUPPORTED_ASSERTIONS:
+            issues.append(ScenarioValidationIssue(code="unknown_assertion", path=f"$.assertions[{idx}].type", message=f"Unknown assertion type '{assertion.type}'"))
+        if assertion.type == "exit_code_equals" and not isinstance(assertion.expected, int):
+            issues.append(ScenarioValidationIssue(code="invalid_expected_type", path=f"$.assertions[{idx}].expected", message="exit_code_equals requires an integer expected value"))
+        if assertion.type == "json_field_equals" and not (assertion.params.get("field") or assertion.params.get("json_path")):
+            issues.append(ScenarioValidationIssue(code="missing_field_param", path=f"$.assertions[{idx}].params.field", message="json_field_equals requires params.field"))
+        if assertion.type == "database_record_exists":
+            q = str(assertion.params.get("query", "")).strip().lower()
+            if not q.startswith("select "):
+                issues.append(ScenarioValidationIssue(code="invalid_sql_query", path=f"$.assertions[{idx}].params.query", message="database_record_exists requires a SELECT query"))
+
+    valid = len(issues) == 0
+    return (scenario if valid else None, ScenarioValidationResult(valid=valid, scenario_id=scenario.id, scenario_hash=scenario.compute_hash() if valid else None, issues=issues))
+
+
+def get_dogfood_scenario_json_schema() -> Dict[str, Any]:
+    schema = DogfoodScenario.model_json_schema()
+    schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+    schema["title"] = "UTAVO Dogfood Scenario Schema v1"
+    schema["x-utavo-schema-version"] = DOGFOOD_SCHEMA_VERSION
+    schema["x-supported-actions"] = sorted(SUPPORTED_ACTIONS)
+    schema["x-supported-assertions"] = sorted(SUPPORTED_ASSERTIONS)
+    return schema

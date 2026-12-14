@@ -1,0 +1,413 @@
+"""Independent Evidence Completeness Auditor for UTAVO Dogfood runs."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from .models import SUPPORTED_CAPTURE_SCOPES, is_valid_sha256, utc_now_iso
+from .recorder import MATERIAL_GUI_ACTIONS, validate_png_file
+from .safety import sha256_file
+
+
+def _load_json(path: Path) -> TupleOrNone:
+    try:
+        return json.loads(path.read_text(encoding="utf-8")), None
+    except Exception as exc:
+        return None, str(exc)
+
+
+TupleOrNone = Any
+
+
+def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
+    """Independently inspect persisted run evidence on disk and evaluate completeness & consistency."""
+    issues: List[Dict[str, Any]] = []
+    checks: Dict[str, str] = {}
+
+    def _add_issue(code: str, severity: str, message: str, path: Optional[str] = None) -> None:
+        issues.append({"code": code, "severity": severity, "message": message, "path": path})
+
+    if not evidence_dir.is_dir():
+        _add_issue("missing_evidence_dir", "error", f"Evidence directory does not exist: {evidence_dir}")
+        return {
+            "audited_at_utc": utc_now_iso(),
+            "evidence_dir": str(evidence_dir),
+            "complete": False,
+            "status": "INVALID",
+            "checks": {"evidence_dir": "MISSING"},
+            "issues": issues,
+        }
+
+    # 1. Core metadata files
+    scenario_data, sc_err = _load_json(evidence_dir / "scenario.json")
+    if sc_err:
+        _add_issue("missing_scenario_json", "error", f"scenario.json unreadable: {sc_err}", "scenario.json")
+        checks["scenario_json"] = "MISSING"
+    else:
+        checks["scenario_json"] = "COMPLETE"
+
+    run_meta, rm_err = _load_json(evidence_dir / "run_metadata.json")
+    if rm_err:
+        run_meta, rm_err = _load_json(evidence_dir / "run.json")
+    if rm_err or not isinstance(run_meta, dict):
+        _add_issue("missing_run_metadata", "error", f"run_metadata.json/run.json unreadable: {rm_err}", "run_metadata.json")
+        checks["run_metadata"] = "MISSING"
+        run_meta = {}
+    else:
+        checks["run_metadata"] = "COMPLETE"
+
+    verdict = str(run_meta.get("verdict") or "UNKNOWN")
+    session_mode = str(run_meta.get("session_mode") or (scenario_data or {}).get("execution", {}).get("session_mode", "qualification"))
+    recording_level = str(run_meta.get("recording_level") or (scenario_data or {}).get("evidence", {}).get("recording_level", "standard"))
+    provider_name = str((run_meta.get("provider_identity") or {}).get("interaction_provider") or (scenario_data or {}).get("execution", {}).get("provider", ""))
+
+    # 2. Event stream integrity (timeline.jsonl)
+    timeline_path = evidence_dir / "timeline.jsonl"
+    events: List[Dict[str, Any]] = []
+    if not timeline_path.is_file():
+        _add_issue("missing_timeline", "error", "timeline.jsonl is missing", "timeline.jsonl")
+        checks["event_stream"] = "MISSING"
+    else:
+        seen_ids: set[str] = set()
+        last_seq = 0
+        seq_ok = True
+        raw_lines = [l for l in timeline_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+        for idx, line in enumerate(raw_lines, 1):
+            try:
+                ev = json.loads(line)
+            except Exception as exc:
+                _add_issue("corrupt_timeline_line", "error", f"timeline.jsonl line {idx} invalid JSON: {exc}", "timeline.jsonl")
+                seq_ok = False
+                continue
+            events.append(ev)
+            ev_id = str(ev.get("event_id") or "")
+            if ev_id in seen_ids:
+                _add_issue("duplicate_event_id", "error", f"Duplicate event_id '{ev_id}' at line {idx}", "timeline.jsonl")
+                seq_ok = False
+            seen_ids.add(ev_id)
+            seq = ev.get("seq")
+            if not isinstance(seq, int) or seq != last_seq + 1:
+                _add_issue("non_monotonic_sequence", "error", f"Expected seq={last_seq + 1}, got {seq!r} at line {idx}", "timeline.jsonl")
+                seq_ok = False
+            else:
+                last_seq = seq
+            # Verify evidence_ref if present
+            ev_ref = ev.get("evidence_ref")
+            if ev_ref:
+                ref_path = Path(ev_ref)
+                if not ref_path.is_absolute():
+                    ref_path = evidence_dir / ev_ref
+                if not ref_path.is_file():
+                    _add_issue("broken_evidence_reference", "error", f"Event {ev_id} references missing file: {ev_ref}", ev_ref)
+                    seq_ok = False
+        event_types = [e.get("event_type") for e in events]
+        if "RUN_STARTED" not in event_types:
+            _add_issue("missing_run_started", "error", "timeline.jsonl missing RUN_STARTED event", "timeline.jsonl")
+            seq_ok = False
+        if "RUN_COMPLETED" not in event_types:
+            _add_issue("interrupted_missing_run_completed", "error", "timeline.jsonl missing RUN_COMPLETED event (run interrupted)", "timeline.jsonl")
+            seq_ok = False
+            if verdict == "PASSED":
+                _add_issue("false_green_interrupted_run", "error", "Interrupted run is erroneously marked PASSED", "run_metadata.json")
+        checks["event_stream"] = "COMPLETE" if seq_ok and events else "INVALID"
+
+    # 3. Step records & action/command/state-diff completeness
+    steps_root = evidence_dir / "steps"
+    step_dirs = sorted([p for p in steps_root.iterdir() if p.is_dir()]) if steps_root.is_dir() else []
+    executed_step_count = int(run_meta.get("step_count") or 0)
+    if executed_step_count > 0 and not step_dirs:
+        _add_issue("missing_step_records", "error", f"Expected step directories for {executed_step_count} steps, found none", "steps/")
+        checks["step_records"] = "MISSING"
+    else:
+        step_ok = True
+        for sdir in step_dirs:
+            act_file = sdir / "action.json"
+            if not act_file.is_file():
+                _add_issue("missing_action_json", "error", f"Missing action.json in {sdir.name}", f"steps/{sdir.name}/action.json")
+                step_ok = False
+                continue
+            act_data, a_err = _load_json(act_file)
+            if a_err or not isinstance(act_data, dict):
+                _add_issue("invalid_action_json", "error", f"Invalid action.json in {sdir.name}: {a_err}", f"steps/{sdir.name}/action.json")
+                step_ok = False
+                continue
+            intended = str(act_data.get("intended_action") or "")
+            if intended in {"run_command", "type_text", "send_keys"} and not (sdir / "command.json").is_file():
+                _add_issue("missing_command_record", "error", f"Missing command.json for {intended} in {sdir.name}", f"steps/{sdir.name}/command.json")
+                step_ok = False
+            if intended in {"observe_text", "observe_scrollback", "ocr_region", "observe_terminal", "read_terminal"} and str(act_data.get("verdict") or "").upper() == "PASSED" and not (sdir / "terminal_output.json").is_file():
+                _add_issue("missing_terminal_output", "error", f"Missing terminal_output.json for {intended} in {sdir.name}", f"steps/{sdir.name}/terminal_output.json")
+                step_ok = False
+            if provider_name == "desktop" and recording_level in {"detailed", "diagnostic"} and intended in MATERIAL_GUI_ACTIONS:
+                sd_file = sdir / "state_diff.json"
+                if not sd_file.is_file():
+                    _add_issue("missing_state_diff", "warning", f"Missing state_diff.json for GUI step {sdir.name}", f"steps/{sdir.name}/state_diff.json")
+                else:
+                    sd_data, sd_err = _load_json(sd_file)
+                    if sd_err or not isinstance(sd_data, dict):
+                        _add_issue("invalid_state_diff", "error", f"Invalid state_diff.json in {sdir.name}: {sd_err}", f"steps/{sdir.name}/state_diff.json")
+                        step_ok = False
+                    elif sd_data.get("classification") == "unexpected_target_disappearance" and str(act_data.get("verdict") or "").upper() == "PASSED":
+                        _add_issue("unexpected_target_disappearance", "error", f"Target window disappeared unexpectedly during step {sdir.name}", f"steps/{sdir.name}/state_diff.json")
+                        step_ok = False
+        checks["step_records"] = "COMPLETE" if step_ok else "INVALID"
+
+    # 4. Screenshot provenance & SHA-256 verification
+    sp_path = evidence_dir / "screenshot_provenance.json"
+    sp_data: List[Dict[str, Any]] = []
+    if sp_path.is_file():
+        loaded, sp_err = _load_json(sp_path)
+        if sp_err or not isinstance(loaded, list):
+            _add_issue("invalid_screenshot_provenance", "error", f"screenshot_provenance.json invalid: {sp_err}", "screenshot_provenance.json")
+            checks["screenshots"] = "INVALID"
+        else:
+            sp_data = loaded
+            shots_ok = True
+            for shot in sp_data:
+                raw_fp = str(shot.get("file_path") or "").replace("\\", "/")
+                fpath = Path(str(shot.get("file_path") or ""))
+                # Prefer evidence_dir-local copy when bundle has been relocated/copied
+                remapped = None
+                for anchor in ("/steps/", "/screenshots/"):
+                    if anchor in raw_fp:
+                        rel_part = raw_fp.split(anchor, 1)[1]
+                        cand = evidence_dir / anchor.strip("/") / rel_part
+                        if cand.exists() or not fpath.is_absolute():
+                            remapped = cand
+                            break
+                if remapped is not None:
+                    fpath = remapped
+                elif not fpath.is_absolute():
+                    fpath = evidence_dir / fpath
+                if not fpath.is_file():
+                    _add_issue("missing_screenshot_file", "error", f"Referenced screenshot missing: {fpath}", str(fpath))
+                    shots_ok = False
+                    continue
+                actual_hash = sha256_file(fpath) or ""
+                expected_hash = str(shot.get("sha256") or "")
+                if expected_hash and actual_hash != expected_hash:
+                    _add_issue("screenshot_hash_mismatch", "error", f"SHA-256 mismatch for {fpath.name}: expected {expected_hash}, got {actual_hash}", str(fpath))
+                    shots_ok = False
+                shot_scope = str(shot.get("capture_scope") or "target_window")
+                if shot_scope not in SUPPORTED_CAPTURE_SCOPES:
+                    _add_issue("invalid_screenshot_scope", "error", f"Unsupported capture_scope '{shot_scope}' for {fpath.name}", str(fpath))
+                    shots_ok = False
+                shot_exe = str(shot.get("process_executable") or "").strip()
+                tgt_exe_for_shot = str(run_meta.get("target_executable") or ((scenario_data or {}).get("target") or {}).get("executable") or "").strip()
+                if shot_exe and tgt_exe_for_shot and Path(shot_exe).name.lower() != Path(tgt_exe_for_shot).name.lower():
+                    _add_issue("screenshot_target_mismatch", "error", f"Screenshot {fpath.name} captured executable '{shot_exe}' != target '{tgt_exe_for_shot}'", str(fpath))
+                    shots_ok = False
+                validity, val_err, _ = validate_png_file(fpath)
+                if validity != "valid":
+                    _add_issue(f"screenshot_png_{validity}", "error", f"Invalid PNG {fpath.name}: {val_err}", str(fpath))
+                    shots_ok = False
+            checks["screenshots"] = "COMPLETE" if shots_ok else "INVALID"
+    else:
+        checks["screenshots"] = "NOT_APPLICABLE" if provider_name != "desktop" else "MISSING"
+
+    ev_cfg = (scenario_data or {}).get("evidence") or {}
+    require_shots = bool(ev_cfg.get("require_screenshots", False))
+    req_scope = str(ev_cfg.get("required_screenshot_scope") or "target_window")
+    valid_shots = [s for s in sp_data if s.get("validity_status") == "valid"]
+    if require_shots:
+        if len(valid_shots) == 0:
+            _add_issue("missing_required_screenshots", "error", "Scenario requires screenshots but zero valid screenshots were recorded", "screenshot_provenance.json")
+            checks["screenshots"] = "MISSING"
+        elif req_scope != "any" and not any(str(s.get("capture_scope") or "target_window") == req_scope for s in valid_shots):
+            _add_issue(
+                "missing_required_screenshot_scope",
+                "error",
+                f"Scenario requires screenshot scope '{req_scope}' but only scopes {sorted({str(s.get('capture_scope') or 'target_window') for s in valid_shots})} were captured",
+                "screenshot_provenance.json",
+            )
+            checks["screenshots"] = "INVALID"
+
+    # 5. Assertions & final verdict consistency
+    assertions_path = evidence_dir / "assertions.json"
+    if not assertions_path.is_file():
+        assertions_path = evidence_dir / "assertion_trace.json"
+    assertions_data, as_err = _load_json(assertions_path)
+    if as_err or not isinstance(assertions_data, list):
+        _add_issue("missing_assertions_record", "error", f"assertions.json unreadable: {as_err}", "assertions.json")
+        checks["assertions"] = "MISSING"
+        assertions_data = []
+    else:
+        checks["assertions"] = "COMPLETE"
+
+    meaningful = [a for a in assertions_data if a.get("meaningful", True)]
+    passed_meaningful = [a for a in meaningful if a.get("verdict") == "PASSED"]
+    failed_any = [a for a in assertions_data if a.get("verdict") in {"FAILED", "ERROR"}]
+
+    if verdict == "PASSED":
+        if session_mode == "observation_only":
+            _add_issue("false_green_observation_only", "error", "observation_only run cannot have verdict PASSED", "run_metadata.json")
+        if len(passed_meaningful) == 0:
+            _add_issue("false_green_no_meaningful_assertions", "error", "Run marked PASSED with zero passed meaningful assertions", "assertions.json")
+        if failed_any:
+            _add_issue("false_green_with_failed_assertions", "error", "Run marked PASSED despite failed/error assertions", "assertions.json")
+
+    # 6. Process observations
+    po_path = evidence_dir / "process_observations.json"
+    if po_path.is_file():
+        _, po_err = _load_json(po_path)
+        checks["process_observations"] = "COMPLETE" if not po_err else "INVALID"
+        if po_err:
+            _add_issue("invalid_process_observations", "error", f"process_observations.json invalid: {po_err}", "process_observations.json")
+    else:
+        checks["process_observations"] = "MISSING"
+        _add_issue("missing_process_observations", "warning", "process_observations.json is missing", "process_observations.json")
+
+    # 7. Cleanup receipt
+    cr_path = evidence_dir / "cleanup_receipt.json"
+    if not cr_path.is_file():
+        _add_issue("missing_cleanup_receipt", "error", "cleanup_receipt.json is missing", "cleanup_receipt.json")
+        checks["cleanup_receipt"] = "MISSING"
+    else:
+        cr_data, cr_err = _load_json(cr_path)
+        if cr_err or not isinstance(cr_data, dict):
+            _add_issue("invalid_cleanup_receipt", "error", f"cleanup_receipt.json invalid: {cr_err}", "cleanup_receipt.json")
+            checks["cleanup_receipt"] = "INVALID"
+        else:
+            checks["cleanup_receipt"] = "COMPLETE"
+            if verdict == "PASSED" and not cr_data.get("succeeded", False):
+                _add_issue("false_green_cleanup_failed", "error", "Run marked PASSED despite cleanup_receipt.succeeded=false", "cleanup_receipt.json")
+
+    # 7b. Authoritative target executable identity verification
+    id_block = run_meta.get("executable_identity") if isinstance(run_meta.get("executable_identity"), dict) else {}
+    target_exe = str(
+        id_block.get("expected_executable")
+        or run_meta.get("target_executable")
+        or ((scenario_data or {}).get("target") or {}).get("executable")
+        or ""
+    ).strip()
+
+    # Collect all candidate actual-hash fields (canonical + legacy) and detect conflicts
+    actual_candidates: Dict[str, str] = {}
+    for k, v in (
+        ("executable_identity.actual_sha256", id_block.get("actual_sha256")),
+        ("actual_executable_sha256", run_meta.get("actual_executable_sha256")),
+        ("target_executable_sha256", run_meta.get("target_executable_sha256")),
+        ("target.executable_sha256", (run_meta.get("target") or {}).get("executable_sha256") if isinstance(run_meta.get("target"), dict) else None),
+        ("executable_sha256", run_meta.get("executable_sha256")),
+    ):
+        s = str(v or "").strip()
+        if s:
+            actual_candidates[k] = s
+
+    expected_candidates: Dict[str, str] = {}
+    for k, v in (
+        ("scenario.target.executable_sha256", ((scenario_data or {}).get("target") or {}).get("executable_sha256")),
+        ("executable_identity.expected_sha256", id_block.get("expected_sha256")),
+        ("expected_executable_sha256", run_meta.get("expected_executable_sha256")),
+    ):
+        s = str(v or "").strip()
+        if s:
+            expected_candidates[k] = s
+
+    id_ok = True
+    if len({v.lower() for v in actual_candidates.values()}) > 1:
+        _add_issue("conflicting_executable_identity", "error", f"Conflicting actual executable SHA-256 fields in run_metadata.json: {actual_candidates}", "run_metadata.json")
+        checks["target_identity"] = "INVALID"
+        id_ok = False
+    if len({v.lower() for v in expected_candidates.values()}) > 1:
+        _add_issue("conflicting_expected_identity", "error", f"Conflicting expected executable SHA-256 fields: {expected_candidates}", "run_metadata.json")
+        checks["target_identity"] = "INVALID"
+        id_ok = False
+
+    meta_sha = next(iter(actual_candidates.values()), "")
+    sc_sha = next(iter(expected_candidates.values()), "")
+    launcher_sha = str(id_block.get("launcher_sha256") or "").strip()
+
+    if sc_sha and not is_valid_sha256(sc_sha):
+        _add_issue("malformed_expected_executable_sha256", "error", f"Expected executable_sha256 is not a valid 64-char hex digest: {sc_sha!r}", "scenario.json")
+        checks["target_identity"] = "INVALID"
+        id_ok = False
+    if meta_sha and not is_valid_sha256(meta_sha):
+        _add_issue("malformed_actual_executable_sha256", "error", f"Actual executable_sha256 is not a valid 64-char hex digest: {meta_sha!r}", "run_metadata.json")
+        checks["target_identity"] = "INVALID"
+        id_ok = False
+
+    if target_exe:
+        if session_mode == "qualification":
+            if not sc_sha:
+                _add_issue("missing_expected_executable_identity", "error", "Qualification run targeting an executable is missing pinned expected executable_sha256", "scenario.json")
+                checks["target_identity"] = "INCOMPLETE"
+                id_ok = False
+            if not meta_sha:
+                _add_issue("missing_actual_executable_identity", "error", "Qualification run targeting an executable is missing recorded actual executable_sha256", "run_metadata.json")
+                checks["target_identity"] = "INCOMPLETE"
+                id_ok = False
+        elif not sc_sha:
+            checks["target_identity"] = "OBSERVATION_UNPINNED"
+
+    if meta_sha and sc_sha and meta_sha.lower() != sc_sha.lower():
+        # Valid launcher/child relationship: launcher matched pinned hash and child process was explicitly recorded
+        valid_launcher_child = bool(launcher_sha and launcher_sha.lower() == sc_sha.lower() and id_block.get("child_pids"))
+        if not valid_launcher_child:
+            _add_issue("target_identity_mismatch", "error", f"Actual executable_sha256 ({meta_sha[:12]}) != expected ({sc_sha[:12]})", "run_metadata.json")
+            checks["target_identity"] = "INVALID"
+            id_ok = False
+            if verdict == "PASSED":
+                _add_issue("false_green_identity_mismatch", "error", "Run marked PASSED despite executable identity mismatch", "run_metadata.json")
+
+    for sdir in step_dirs:
+        act_f = sdir / "action.json"
+        if act_f.is_file():
+            ad, _ = _load_json(act_f)
+            if isinstance(ad, dict) and ad.get("intended_action") == "launch_application":
+                obs = ad.get("observed_response") or {}
+                obs_sha = str(obs.get("executable_sha256") or "").strip()
+                obs_launcher_sha = str(obs.get("launcher_executable_sha256") or "").strip()
+                if obs_sha and meta_sha and obs_sha.lower() != meta_sha.lower():
+                    _add_issue("target_identity_mismatch", "error", f"run_metadata executable_sha256 ({meta_sha[:12]}) != launch observed ({obs_sha[:12]})", "run_metadata.json")
+                    checks["target_identity"] = "INVALID"
+                    id_ok = False
+                if obs_sha and sc_sha and obs_sha.lower() != sc_sha.lower():
+                    valid_lc = bool(obs_launcher_sha and obs_launcher_sha.lower() == sc_sha.lower() and obs.get("child_pids"))
+                    if not valid_lc:
+                        _add_issue("target_identity_mismatch", "error", f"Launch observed executable_sha256 ({obs_sha[:12]}) != expected ({sc_sha[:12]})", f"steps/{sdir.name}/action.json")
+                        checks["target_identity"] = "INVALID"
+                        id_ok = False
+                        if verdict == "PASSED":
+                            _add_issue("false_green_identity_mismatch", "error", "Run marked PASSED despite launch executable identity mismatch", f"steps/{sdir.name}/action.json")
+
+    if id_ok and "target_identity" not in checks:
+        checks["target_identity"] = "COMPLETE" if target_exe else "NOT_APPLICABLE"
+    for ev in events:
+        if ev.get("event_type") == "RUN_COMPLETED":
+            ev_v = str((ev.get("details") or {}).get("verdict") or ev.get("verdict") or "")
+            if ev_v and verdict and ev_v != verdict:
+                _add_issue("verdict_timeline_mismatch", "error", f"run_metadata verdict ({verdict}) != timeline RUN_COMPLETED verdict ({ev_v})", "run_metadata.json")
+                checks["verdict_consistency"] = "INVALID"
+
+    # 8. Human-readable report
+    checks["human_report"] = "COMPLETE" if (evidence_dir / "report.md").is_file() else "MISSING"
+    if checks["human_report"] == "MISSING":
+        _add_issue("missing_report_md", "warning", "report.md is missing", "report.md")
+
+    error_issues = [i for i in issues if i["severity"] == "error"]
+    warning_issues = [i for i in issues if i["severity"] != "error"]
+    complete = len(error_issues) == 0
+    if complete:
+        status = "COMPLETE_WITH_WARNINGS" if warning_issues else "COMPLETE"
+    else:
+        status = "INVALID" if any(v == "INVALID" for v in checks.values()) else "INCOMPLETE"
+    return {
+        "audited_at_utc": utc_now_iso(),
+        "evidence_dir": str(evidence_dir),
+        "run_id": run_meta.get("run_id"),
+        "scenario_id": run_meta.get("scenario_id"),
+        "target_verdict": verdict,
+        "complete": complete,
+        "status": status,
+        "event_count": len(events),
+        "step_dir_count": len(step_dirs),
+        "screenshot_count": len(sp_data),
+        "assertion_count": len(assertions_data),
+        "checks": checks,
+        "error_count": len(error_issues),
+        "warning_count": len(issues) - len(error_issues),
+        "issues": issues,
+    }
