@@ -205,6 +205,7 @@ class TestLegacyPreservationAndCompat:
         conn.commit()
         conn.close()
 
+        monkeypatch.delenv("UTAVO_DISALLOW_DEFAULT_DB", raising=False)
         resolved = get_default_db_path()
         assert resolved == legacy_db_path
 
