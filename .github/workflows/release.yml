@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - master
+      - feat/dogfood-engine-foundation
     tags:
       - 'v*'
   pull_request:
@@ -269,10 +270,9 @@ jobs:
           }
           $ciDbDir = Join-Path $env:RUNNER_TEMP "utavo_ci_ulvo_pytest_home"
           New-Item -ItemType Directory -Force -Path $ciDbDir | Out-Null
-          $env:UTAVO_HOME = $ciDbDir
           $env:UTAVO_DB_PATH = Join-Path $ciDbDir "utavo.db"
           $env:UTAVO_DISALLOW_DEFAULT_DB = "1"
-          & "verify_env\Scripts\pytest.exe" -v --junitxml=dist/utavo-junit.xml
+          & "verify_env\Scripts\pytest.exe" -o pythonpath=tests -v --junitxml=dist/utavo-junit.xml
 
           $mroot = Join-Path $env:RUNNER_TEMP "utavo_ci_ulvo_matrix"
           $proj = Join-Path $mroot "target_proj"
