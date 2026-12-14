@@ -135,7 +135,8 @@ jobs:
           & "$envA\Scripts\utavo.exe" provider runtimes --json | Out-Null
           $capsRaw = & "$envA\Scripts\utavo.exe" dogfood capabilities --json
           $capsObj = $capsRaw | ConvertFrom-Json
-          if ($capsObj.details.visual_observation_available -ne $false) {
+          $deskProv = $capsObj.providers | Where-Object { $_.provider -eq "desktop" } | Select-Object -First 1
+          if ($deskProv.details.visual_observation_available -ne $false) {
             throw "Expected visual_observation_available=false on base wheel install without visual extras: $capsRaw"
           }
           & "$envA\Scripts\pytest.exe" tests/unit/test_v110_standalone_providers.py tests/unit/test_v113_verdict_correctness.py tests/unit/test_v115_xpass_and_verdict_matrix.py tests/unit/test_operational_workbench_v11.py tests/unit/test_beta3_phase3_defect_closure.py -v --junitxml=standalone-junit.xml
@@ -265,7 +266,8 @@ jobs:
           & "verify_env\Scripts\utavo.exe" doctor --json | Out-Null
           $capsRaw = & "verify_env\Scripts\utavo.exe" dogfood capabilities --json
           $capsObj = $capsRaw | ConvertFrom-Json
-          if ($capsObj.details.visual_observation_available -ne $true) {
+          $deskProv = $capsObj.providers | Where-Object { $_.provider -eq "desktop" } | Select-Object -First 1
+          if ($deskProv.details.visual_observation_available -ne $true) {
             throw "Expected visual_observation_available=true with exact wheel [test] extras: $capsRaw"
           }
           $ciDbDir = Join-Path $env:RUNNER_TEMP "utavo_ci_ulvo_pytest_home"
