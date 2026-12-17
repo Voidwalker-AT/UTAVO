@@ -113,6 +113,7 @@ public class UtavoWin32 {
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
     [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
     [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
@@ -311,12 +312,13 @@ function Assert-TargetForeground($hwndVal, $expectedPid, $allowActivate) {
     if ([UtavoWin32]::IsIconic($ptr)) { return @{ ok = $false; focus_blocked = $true; error = 'Target window is minimized; refusing input' } }
     if (-not [UtavoWin32]::IsWindowVisible($ptr)) { return @{ ok = $false; focus_blocked = $true; error = 'Target window is not visible; refusing input' } }
     if ($allowActivate) {
-        [UtavoWin32]::SetForegroundWindow($ptr) | Out-Null
-        Start-Sleep -Milliseconds 60
-        $fgChk = [UtavoWin32]::GetForegroundWindow()
-        [uint32]$fgChkPid = 0
-        if ($fgChk -ne [IntPtr]::Zero) { [UtavoWin32]::GetWindowThreadProcessId($fgChk, [ref]$fgChkPid) | Out-Null }
-        if ($expectedPid -gt 0 -and (-not $allowedPids.Contains([int]$fgChkPid))) {
+        for ($attempt = 0; $attempt -lt 3; $attempt++) {
+            [UtavoWin32]::SetForegroundWindow($ptr) | Out-Null
+            Start-Sleep -Milliseconds 60
+            $fgChk = [UtavoWin32]::GetForegroundWindow()
+            [uint32]$fgChkPid = 0
+            if ($fgChk -ne [IntPtr]::Zero) { [UtavoWin32]::GetWindowThreadProcessId($fgChk, [ref]$fgChkPid) | Out-Null }
+            if ($expectedPid -le 0 -or $allowedPids.Contains([int]$fgChkPid)) { break }
             [uint32]$fgTid = if ($fgChk -ne [IntPtr]::Zero) { [UtavoWin32]::GetWindowThreadProcessId($fgChk, [ref]$fgChkPid) } else { [uint32]0 }
             [uint32]$tgtPidTmp = 0
             $tgtTid = [UtavoWin32]::GetWindowThreadProcessId($ptr, [ref]$tgtPidTmp)
@@ -329,6 +331,7 @@ function Assert-TargetForeground($hwndVal, $expectedPid, $allowActivate) {
                 if ($fgTid -ne 0 -and $fgTid -ne $curTid) { $attFg = [UtavoWin32]::AttachThreadInput($curTid, $fgTid, $true) }
                 if ($tgtTid -ne 0 -and $tgtTid -ne $curTid -and $tgtTid -ne $fgTid) { $attTgt = [UtavoWin32]::AttachThreadInput($curTid, $tgtTid, $true) }
                 [UtavoWin32]::ShowWindow($ptr, 5) | Out-Null
+                [UtavoWin32]::SwitchToThisWindow($ptr, $true)
                 [UtavoWin32]::BringWindowToTop($ptr) | Out-Null
                 [UtavoWin32]::SetForegroundWindow($ptr) | Out-Null
             } finally {
@@ -336,6 +339,10 @@ function Assert-TargetForeground($hwndVal, $expectedPid, $allowActivate) {
                 if ($attFg) { [UtavoWin32]::AttachThreadInput($curTid, $fgTid, $false) | Out-Null }
             }
             Start-Sleep -Milliseconds 80
+            $fgChk2 = [UtavoWin32]::GetForegroundWindow()
+            [uint32]$fgChkPid2 = 0
+            if ($fgChk2 -ne [IntPtr]::Zero) { [UtavoWin32]::GetWindowThreadProcessId($fgChk2, [ref]$fgChkPid2) | Out-Null }
+            if ($allowedPids.Contains([int]$fgChkPid2)) { break }
         }
     }
     $fg = [UtavoWin32]::GetForegroundWindow()

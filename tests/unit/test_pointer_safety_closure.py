@@ -29,18 +29,25 @@ def test_dpi_awareness_status_variants(monkeypatch: pytest.MonkeyPatch) -> None:
 
     fake_user32 = mock.MagicMock()
     fake_user32.SetProcessDpiAwarenessContext.return_value = 1
-    fake_windll = mock.MagicMock()
-    fake_windll.user32 = fake_user32
-    monkeypatch.setattr(wp.ctypes, "windll", fake_windll, raising=False)
+    fake_shcore = mock.MagicMock()
+    fake_shcore.SetProcessDpiAwareness.return_value = -2147024891
+
+    def _fake_win_dll(name: str, use_last_error: bool = False):  # noqa: ARG001
+        low = name.lower()
+        if low == "user32":
+            return fake_user32
+        if low == "shcore":
+            return fake_shcore
+        raise AssertionError(f"Unexpected WinDLL call in isolated DPI test: {name}")
+
+    monkeypatch.setattr(wp.ctypes, "WinDLL", _fake_win_dll, raising=False)
     st = wp.get_dpi_awareness_status(force_refresh=True)
     assert st["status"] == wp.DPI_AWARE_CONFIRMED
     assert st["aware"] is True
     assert wp.ensure_dpi_aware() is True
+    assert fake_user32.SetProcessDpiAwarenessContext.called
 
     fake_user32.SetProcessDpiAwarenessContext.return_value = 0
-    fake_shcore = mock.MagicMock()
-    fake_shcore.SetProcessDpiAwareness.return_value = -2147024891
-    fake_windll.shcore = fake_shcore
     monkeypatch.setattr(wp, "_query_current_dpi_awareness", lambda: 2)
     st2 = wp.get_dpi_awareness_status(force_refresh=True)
     assert st2["status"] == wp.ALREADY_DPI_AWARE
