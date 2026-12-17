@@ -382,6 +382,36 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
                 _add_issue("verdict_timeline_mismatch", "error", f"run_metadata verdict ({verdict}) != timeline RUN_COMPLETED verdict ({ev_v})", "run_metadata.json")
                 checks["verdict_consistency"] = "INVALID"
 
+    # 7b. Pointer provenance audit
+    ptr_actions = {"observe_pointer", "move_pointer", "right_click", "double_click", "mouse_down", "mouse_up", "drag", "hover"}
+    ptr_steps_seen = 0
+    ptr_ok = True
+    for sdir in step_dirs:
+        act_f = sdir / "action.json"
+        if not act_f.is_file():
+            continue
+        ad, _ = _load_json(act_f)
+        if not isinstance(ad, dict):
+            continue
+        iact = str(ad.get("intended_action") or "")
+        obs = ad.get("observed_response") or {}
+        if iact in ptr_actions or "pointer_provenance" in obs:
+            ptr_steps_seen += 1
+            prov = obs.get("pointer_provenance")
+            if not isinstance(prov, dict):
+                _add_issue("missing_pointer_provenance", "error", f"Pointer step {sdir.name} ({iact}) missing pointer_provenance", f"steps/{sdir.name}/action.json")
+                ptr_ok = False
+                continue
+            if not prov.get("input_origin"):
+                _add_issue("missing_pointer_input_origin", "error", f"Pointer step {sdir.name} missing input_origin", f"steps/{sdir.name}/action.json")
+                ptr_ok = False
+            hs = prov.get("held_state_after") or {}
+            if hs and (hs.get("held_buttons") or hs.get("held_keys")):
+                if iact != "mouse_down":
+                    _add_issue("stuck_pointer_input_state", "error", f"Pointer step {sdir.name} left held input state: {hs}", f"steps/{sdir.name}/action.json")
+                    ptr_ok = False
+    checks["pointer_provenance"] = ("COMPLETE" if ptr_ok else "INVALID") if ptr_steps_seen > 0 else "NOT_APPLICABLE"
+
     # 8. Human-readable report
     checks["human_report"] = "COMPLETE" if (evidence_dir / "report.md").is_file() else "MISSING"
     if checks["human_report"] == "MISSING":

@@ -36,3 +36,12 @@ To qualify desktop agents and applications that render floating/non-activating o
   - `overlay_window_present`: verifies an owned non-cloaked overlay window matching optional title and Win32 extended-style constraints (`require_noactivate`, `require_topmost`, `require_transparent`).
   - `focus_preserved`: verifies foreground focus remained owned by the target application and was not stolen by a non-activating overlay or foreign process.
   - `window_topology_matches`: verifies owned visible window count bounds, positive per-window DPI scale, and absence of foreign foreground activation.
+
+
+## Target-Scoped Desktop Pointer Input (v1.4.0)
+
+- **Actions**: `observe_pointer`, `move_pointer`, `click` (native pointer mode), `right_click`, `double_click`, `mouse_down`, `mouse_up`, `drag`, `hover`, and `scroll` (vertical `dy` + horizontal `dx`).
+- **Coordinate Spaces**: `window_relative`, `client_relative`, `physical_screen`, `logical_display`, and `normalized_target` with per-monitor DPI v2 awareness and virtual-screen normalization (`MOUSEEVENTF_VIRTUALDESK`).
+- **Pre-Dispatch Safety Gate**: Verifies target process identity (`pid`, creation time, executable), HWND liveness, foreground ownership, fresh geometry, bounds, and `WindowFromPoint` occlusion before dispatching Win32 `SendInput` tagged with `UTAVO_INPUT_TAG` (`0x55544156`).
+- **Input-Origin Attribution & Cleanup**: Distinguishes `UTAVO_TEST_INPUT`, `TARGET_APPLICATION_INPUT`, `OPERATOR_INPUT`, and `UNKNOWN_INPUT_ORIGIN`, and releases all mission-owned held buttons via `release_all()` on cancellation or failure.
+- **Independent Pointer Assertions**: `pointer_in_region`, `pointer_origin_matches`, `no_stuck_input_state`, `scroll_position_changed`, `drag_effect_observed`, and `hover_effect_observed` (movement alone never counts as interaction success).

@@ -491,6 +491,78 @@ def evaluate_assertion(
                 ok = False
             return _mk(ok, {"target_window_count": len(tw), "foreign_foreground": topo.get("foreign_foreground")}, f"window_topology_matches={ok} (count={len(tw)})")
 
+        if atype == "pointer_in_region":
+            step = _step_by_id(step_results, assertion.target or params.get("step_id"))
+            obs = (step.observation if step and isinstance(step.observation, dict) else None) or provider._last_observation.get("pointer") or {}
+            prov = obs.get("pointer_provenance") if isinstance(obs.get("pointer_provenance"), dict) else obs
+            pos = prov.get("after_pointer_pos") or obs.get("pointer_pos") or {}
+            x, y = pos.get("x"), pos.get("y")
+            if x is None or y is None:
+                return _mk(False, pos, "No pointer position recorded")
+            ct = prov.get("coordinate_transform") or {}
+            reg = params.get("region") or ct.get("window_rect") or (obs.get("target_geometry") or {}).get("window_rect") or {}
+            tol = int(params.get("tolerance_px", 4))
+            if all(k in reg for k in ("left", "top", "right", "bottom")):
+                ok = (int(reg["left"]) - tol <= int(x) <= int(reg["right"]) + tol) and (int(reg["top"]) - tol <= int(y) <= int(reg["bottom"]) + tol)
+            elif "expected_x" in params and "expected_y" in params:
+                ok = abs(int(x) - int(params["expected_x"])) <= tol and abs(int(y) - int(params["expected_y"])) <= tol
+            else:
+                ok = False
+            return _mk(ok, {"pointer_pos": pos, "region": reg}, f"pointer_in_region={ok} (pos={pos})")
+
+        if atype == "pointer_origin_matches":
+            step = _step_by_id(step_results, assertion.target or params.get("step_id"))
+            obs = (step.observation if step and isinstance(step.observation, dict) else None) or provider._last_observation.get("pointer") or {}
+            prov = obs.get("pointer_provenance") if isinstance(obs.get("pointer_provenance"), dict) else obs
+            actual_origin = str(prov.get("input_origin") or "UNKNOWN_INPUT_ORIGIN")
+            want_origin = str(assertion.expected or params.get("expected_origin") or "")
+            ok = bool(want_origin) and actual_origin == want_origin
+            return _mk(ok, {"input_origin": actual_origin, "expected": want_origin}, f"pointer_origin_matches={ok} (actual={actual_origin!r})")
+
+        if atype == "no_stuck_input_state":
+            step = _step_by_id(step_results, assertion.target or params.get("step_id"))
+            obs = (step.observation if step and isinstance(step.observation, dict) else None) or provider._last_observation.get("pointer") or {}
+            prov = obs.get("pointer_provenance") if isinstance(obs.get("pointer_provenance"), dict) else obs
+            hs = prov.get("held_state_after") or obs.get("held_state") or {}
+            held_b = list(hs.get("held_buttons") or [])
+            held_k = list(hs.get("held_keys") or [])
+            ok = bool(hs.get("clean", len(held_b) == 0 and len(held_k) == 0)) and len(held_b) == 0 and len(held_k) == 0
+            return _mk(ok, {"held_buttons": held_b, "held_keys": held_k}, f"no_stuck_input_state={ok} (buttons={held_b}, keys={held_k})")
+
+        if atype in {"scroll_position_changed", "drag_effect_observed", "hover_effect_observed"}:
+            step = _step_by_id(step_results, assertion.target or params.get("step_id"))
+            obs = (step.observation if step and isinstance(step.observation, dict) else None) or {}
+            prov = obs.get("pointer_provenance") if isinstance(obs.get("pointer_provenance"), dict) else {}
+            if not step or step.verdict != DogfoodVerdict.PASSED:
+                return _mk(False, {"step_verdict": step.verdict.value if step else None}, f"{atype}=False (pointer step did not pass)")
+            # Require independent observable effect (visual change, json/file state, or explicit state delta); movement alone is never sufficient
+            vis_changed = prov.get("visual_changed")
+            state_file = expand_placeholders(str(params.get("state_json_path", "")), variables)
+            field_path = str(params.get("field", ""))
+            effect_ok = False
+            actual_val = None
+            if state_file and Path(state_file).is_file():
+                try:
+                    data = json.loads(Path(state_file).read_text(encoding="utf-8-sig"))
+                    actual_val = _json_path_get(data, field_path) if field_path else data
+                    if "expected" in params:
+                        effect_ok = (actual_val == params.get("expected"))
+                    elif "not_equals" in params:
+                        effect_ok = (actual_val != params.get("not_equals"))
+                    elif "min_value" in params:
+                        effect_ok = float(actual_val) >= float(params["min_value"])
+                    else:
+                        effect_ok = bool(actual_val)
+                except Exception as exc:
+                    return _mk(False, {"error": str(exc)}, f"{atype}=False (state file error: {exc})")
+            elif vis_changed is True:
+                effect_ok = True
+                actual_val = {"visual_changed": True}
+            else:
+                effect_ok = False
+                actual_val = {"visual_changed": vis_changed, "note": "No independent effect observed (movement alone is insufficient)"}
+            return _mk(effect_ok, actual_val, f"{atype}={effect_ok} (actual={actual_val!r})")
+
         return _mk(False, None, f"Unsupported assertion type '{atype}'", verdict=DogfoodVerdict.BLOCKED)
     except Exception as exc:
         return _mk(False, None, f"Assertion evaluation error: {exc}", verdict=DogfoodVerdict.ERROR)

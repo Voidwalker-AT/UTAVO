@@ -31,7 +31,8 @@ def is_valid_sha256(value: Optional[str]) -> bool:
 SUPPORTED_ACTIONS = frozenset({
     "run_command", "launch_process", "wait_for_exit", "terminate_process",
     "launch_application", "attach_application", "restart_application",
-    "discover_windows", "inspect_window", "observe_windows", "enumerate_controls", "find_control",
+    "discover_windows", "inspect_window", "observe_windows", "observe_pointer", "enumerate_controls", "find_control",
+    "move_pointer", "right_click", "double_click", "mouse_down", "mouse_up", "drag", "hover",
     "read_control_state", "activate_control", "click", "focus",
     "enter_text", "type_text", "send_keys", "scroll", "select", "select_option",
     "navigate_view", "wait_for_state", "detect_error_dialogs",
@@ -43,7 +44,8 @@ SUPPORTED_ACTIONS = frozenset({
 
 DESKTOP_ONLY_ACTIONS = frozenset({
     "launch_application", "attach_application", "restart_application",
-    "discover_windows", "inspect_window", "observe_windows", "enumerate_controls", "find_control",
+    "discover_windows", "inspect_window", "observe_windows", "observe_pointer",
+    "move_pointer", "right_click", "double_click", "mouse_down", "mouse_up", "drag", "hover", "enumerate_controls", "find_control",
     "read_control_state", "activate_control", "click", "focus",
     "enter_text", "type_text", "send_keys", "scroll", "select", "select_option",
     "navigate_view", "wait_for_state", "detect_error_dialogs",
@@ -54,7 +56,8 @@ DESKTOP_ONLY_ACTIONS = frozenset({
 
 HTTP_ONLY_ACTIONS = frozenset({"http_request"})
 MUTATING_ACTIONS = frozenset({
-    "write_disposable_file", "activate_control", "click", "enter_text", "type_text",
+    "write_disposable_file", "activate_control", "click",
+    "move_pointer", "right_click", "double_click", "mouse_down", "mouse_up", "drag", "hover", "enter_text", "type_text",
     "send_keys", "scroll", "select", "select_option", "navigate_view",
     "clipboard_write", "resize_window", "minimize_window", "restore_window",
     "restart_application", "http_request",
@@ -74,6 +77,8 @@ SUPPORTED_ASSERTIONS = frozenset({
     "no_unexpected_child_process", "no_unauthorized_fs_changes", "no_residual_owned_session",
     "scrollback_lines_observed",
     "overlay_window_present", "focus_preserved", "window_topology_matches",
+    "pointer_in_region", "pointer_origin_matches", "no_stuck_input_state",
+    "scroll_position_changed", "drag_effect_observed", "hover_effect_observed",
 })
 
 SELECTOR_ALLOWED_KEYS = frozenset({
@@ -644,7 +649,7 @@ def validate_scenario_dict(raw: Dict[str, Any]) -> Tuple[Optional[DogfoodScenari
                     issues.append(ScenarioValidationIssue(code="forbidden_key_chord", path=f"$.steps[{idx}].value", message=f"OS-reserved key chord rejected: {keys_val!r}"))
         if step.action == "click":
             has_sel = step.selector is not None and not step.selector.is_empty()
-            has_coords = ("rel_x" in step.params and "rel_y" in step.params)
+            has_coords = ("rel_x" in step.params and "rel_y" in step.params) or ("x" in step.params and "y" in step.params)
             if not has_sel and not has_coords:
                 issues.append(ScenarioValidationIssue(code="missing_click_target", path=f"$.steps[{idx}]", message="click requires a non-empty selector or params.rel_x/rel_y"))
         if step.action == "resize_window":

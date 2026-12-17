@@ -32,6 +32,11 @@ from .models import (
 from .provider_base import CliInteractionProvider, DogfoodInteractionProvider, expand_placeholders
 from .safety import bind_process_identity, sanitize_untrusted_observation, sha256_file, verify_process_binding
 from .visual_obs import analyze_screenshot, crop_target_region, match_template, ocr_image
+from .windows_pointer import (
+    INPUT_ORIGIN_UTAVO,
+    OperatorInterruptMonitor,
+    WindowsPointerController,
+)
 from .windows_uia import enumerate_windows_topology, _run_uia_ps, probe_windows_uia, translate_chord_to_sendkeys
 
 
@@ -46,6 +51,8 @@ def _capability_for_action(action: str, backend: str) -> str:
         return "webview2_cdp.dom" if backend == "webview2_cdp" else "input.mouse_or_uia"
     if action in {"observe_windows"}:
         return "window_topology_observation"
+    if action in {"observe_pointer", "move_pointer", "right_click", "double_click", "mouse_down", "mouse_up", "drag", "hover"}:
+        return "input.pointer"
     if action in {"focus", "resize_window", "minimize_window", "restore_window", "inspect_window", "discover_windows", "close_application", "launch_application", "attach_application", "restart_application"}:
         return "window.lifecycle"
     if action in {"clipboard_read", "clipboard_write"}:
@@ -72,6 +79,8 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
         self._allowed_pids: List[int] = []
         self._ulvo_session: Optional[UlvoExecutionSession] = None
         self._active_launch_lane: Optional[str] = None
+        self._pointer = WindowsPointerController()
+        self._operator_monitor: Optional[OperatorInterruptMonitor] = None
 
     @staticmethod
     def _resolve_ulvo_binary(explicit: Optional[str] = None) -> Optional[str]:
@@ -468,6 +477,16 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
         return None
 
     def close(self) -> Dict[str, Any]:
+        try:
+            self._pointer.release_all()
+        except Exception:
+            pass
+        if self._operator_monitor is not None:
+            try:
+                self._operator_monitor.stop()
+            except Exception:
+                pass
+            self._operator_monitor = None
         if self._cdp is not None:
             self._cdp.close()
             self._cdp = None
@@ -911,6 +930,145 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                 },
                 shot_id=f"{step.id}_ocr",
             )
+
+        if step.action == "observe_pointer":
+            allowed = set(int(p) for p in (self._allowed_pids or []))
+            if self._binding:
+                allowed.add(int(self._binding.pid))
+            obs = self._pointer.observe_pointer(hwnd=int(self._window_hwnd or 0), authorized_pids=allowed)
+            obs["pointer_provenance"] = {
+                "step_id": step.id,
+                "requested_operation": "observe_pointer",
+                "input_origin": obs.get("input_origin"),
+                "before_pointer_pos": obs.get("pointer_pos"),
+                "after_pointer_pos": obs.get("pointer_pos"),
+                "target_hwnd": int(self._window_hwnd or 0),
+                "target_pid": self._binding.pid if self._binding else None,
+                "held_state_after": obs.get("held_state"),
+                "cancellation_state": "NONE",
+            }
+            self._last_observation["pointer"] = obs
+            return _mk(DogfoodVerdict.PASSED, obs=obs)
+
+        _native_pointer_op = None
+        if step.action in {"move_pointer", "right_click", "double_click", "mouse_down", "mouse_up", "drag", "hover"}:
+            _native_pointer_op = step.action
+        elif step.action == "click" and (
+            step.params.get("native_pointer")
+            or ("x" in step.params and "y" in step.params)
+            or step.params.get("coordinate_space")
+            or str(step.params.get("button", "left")).lower() in {"right", "middle"}
+        ):
+            _native_pointer_op = "click"
+        elif step.action == "scroll" and (
+            step.params.get("native_pointer")
+            or ("dx" in step.params or "dy" in step.params)
+            or ("x" in step.params and "y" in step.params)
+            or step.params.get("coordinate_space")
+        ):
+            _native_pointer_op = "scroll"
+
+        if _native_pointer_op is not None:
+            if self._binding is None:
+                return _mk(DogfoodVerdict.BLOCKED, err=f"No bound target process for {_native_pointer_op}")
+            berr = self._verify_still_bound()
+            if berr:
+                return _mk(DogfoodVerdict.FAILED, err=berr)
+            allowed = set(int(p) for p in (self._allowed_pids or []))
+            allowed.add(int(self._binding.pid))
+            hwnd = int(step.params.get("hwnd") or self._window_hwnd or 0)
+            if not hwnd:
+                return _mk(DogfoodVerdict.FAILED, err=f"No target HWND available for {_native_pointer_op}")
+            before_shot = None
+            after_shot = None
+            if bool(step.params.get("capture_before_after", False)) and evidence_dir is not None:
+                try:
+                    bs = evidence_dir / f"{step.id}_before.png"
+                    r_bs = self.capture_evidence(bs)
+                    if r_bs.get("ok"):
+                        before_shot = {"file_path": str(bs), "sha256": r_bs.get("sha256")}
+                except Exception:
+                    pass
+            dx_val = int(step.params.get("dx", 0))
+            dy_val = int(step.params.get("dy", 0))
+            if _native_pointer_op == "scroll" and dx_val == 0 and dy_val == 0:
+                direction = str(step.params.get("direction", "down")).lower()
+                amt = int(step.params.get("amount", 3))
+                if direction == "up":
+                    dy_val = abs(amt)
+                elif direction == "down":
+                    dy_val = -abs(amt)
+                elif direction == "left":
+                    dx_val = -abs(amt)
+                elif direction == "right":
+                    dx_val = abs(amt)
+            pres = self._pointer.execute_pointer_operation(
+                operation=_native_pointer_op,
+                hwnd=hwnd,
+                authorized_pids=allowed,
+                x=step.params.get("x"),
+                y=step.params.get("y"),
+                end_x=step.params.get("end_x"),
+                end_y=step.params.get("end_y"),
+                coordinate_space=str(step.params.get("coordinate_space", "client_relative")),
+                button=str(step.params.get("button", "right" if _native_pointer_op == "right_click" else "left")),
+                dx=dx_val,
+                dy=dy_val,
+                smooth=bool(step.params.get("smooth", False)),
+                steps=int(step.params.get("steps", 8)),
+                step_delay_ms=int(step.params.get("step_delay_ms", 10)),
+                dwell_ms=int(step.params.get("dwell_ms", 150)),
+                click_delay_ms=int(step.params.get("click_delay_ms", 40)),
+                require_foreground=bool(step.params.get("require_foreground", True)),
+                check_occlusion=bool(step.params.get("check_occlusion", True)),
+                expected_window_rect=step.params.get("expected_window_rect"),
+                binding_check=self._verify_still_bound,
+                is_cancelled=self.is_cancelled,
+                operator_monitor=self._operator_monitor,
+            )
+            if bool(step.params.get("capture_before_after", False)) and evidence_dir is not None:
+                try:
+                    as_p = evidence_dir / f"{step.id}_after.png"
+                    r_as = self.capture_evidence(as_p)
+                    if r_as.get("ok"):
+                        after_shot = {"file_path": str(as_p), "sha256": r_as.get("sha256")}
+                except Exception:
+                    pass
+            prov = {
+                "step_id": step.id,
+                "requested_operation": _native_pointer_op,
+                "target_pid": self._binding.pid,
+                "target_exe": self._binding.executable_path,
+                "target_hwnd": hwnd,
+                "input_origin": pres.get("input_origin", INPUT_ORIGIN_UTAVO),
+                "dw_extra_info_tag": pres.get("dw_extra_info_tag"),
+                "coordinate_transform": pres.get("coordinate_transform"),
+                "end_coordinate_transform": pres.get("end_coordinate_transform"),
+                "before_pointer_pos": pres.get("before_pointer_pos"),
+                "after_pointer_pos": pres.get("after_pointer_pos"),
+                "dispatched_events": pres.get("dispatched_events"),
+                "trajectory": pres.get("trajectory"),
+                "dispatch_timestamp_utc": pres.get("dispatch_timestamp_utc"),
+                "completion_timestamp_utc": pres.get("completion_timestamp_utc"),
+                "cancellation_state": pres.get("cancellation_state"),
+                "interruption_reason": pres.get("interruption_reason"),
+                "before_screenshot": before_shot,
+                "after_screenshot": after_shot,
+                "held_state_after": pres.get("held_state_after"),
+                "cleanup_release": pres.get("cleanup_release"),
+                "visual_changed": (
+                    before_shot is not None
+                    and after_shot is not None
+                    and before_shot.get("sha256") != after_shot.get("sha256")
+                ) if (before_shot and after_shot) else None,
+            }
+            pres["pointer_provenance"] = prov
+            self._last_observation["pointer"] = pres
+            if pres.get("cancellation_state") in {"CANCELLED", "OPERATOR_INTERRUPTED"}:
+                return _mk(DogfoodVerdict.CANCELLED, obs=pres, err=str(pres.get("error") or "Pointer action interrupted"))
+            if not pres.get("ok"):
+                return _mk(DogfoodVerdict.FAILED, obs=pres, err=str(pres.get("error") or f"{_native_pointer_op} failed"))
+            return _mk(DogfoodVerdict.PASSED, obs=pres)
 
         if step.action == "observe_windows":
             allowed = list(self._allowed_pids or [])

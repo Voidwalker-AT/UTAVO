@@ -459,6 +459,41 @@ export const DogfoodPanel: React.FC<Props> = ({ busy, onCancel }) => {
               </div>
             )}
 
+            {Array.isArray(runDetail.step_results) && runDetail.step_results.some((st: any) => st.observation?.pointer_provenance) && (
+              <div style={{ marginBottom: 10 }}>
+                <strong>Pointer Action Provenance</strong>
+                <table style={{ width: "100%", borderCollapse: "collapse", marginTop: 4, fontSize: 11 }}>
+                  <thead>
+                    <tr style={{ textAlign: "left", borderBottom: "1px solid rgba(128,128,128,0.3)" }}>
+                      <th>Step</th><th>Op</th><th>Origin</th><th>Coords (Space / DPI)</th><th>Target</th><th>Before/After Shot</th><th>Cancel / Note</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {runDetail.step_results
+                      .filter((st: any) => st.observation?.pointer_provenance)
+                      .map((st: any) => {
+                        const p = st.observation.pointer_provenance;
+                        const ct = p.coordinate_transform || {};
+                        const rp = ct.resolved_physical || p.after_pointer_pos || {};
+                        return (
+                          <tr key={`ptr-${st.step_id}`} style={{ borderBottom: "1px solid rgba(128,128,128,0.15)" }}>
+                            <td>{st.step_id}</td>
+                            <td>{p.requested_operation || st.action}</td>
+                            <td><code>{p.input_origin || "UNKNOWN_INPUT_ORIGIN"}</code></td>
+                            <td>
+                              ({rp.x ?? "?"}, {rp.y ?? "?"}) {ct.coordinate_space ? `[${ct.coordinate_space} @ ${ct.display_scale || 1}x]` : ""}
+                            </td>
+                            <td>pid={p.target_pid ?? "?"} hwnd={p.target_hwnd ?? "?"}</td>
+                            <td>{p.before_screenshot ? "before" : "-"} / {p.after_screenshot ? "after" : "-"}</td>
+                            <td>{p.interruption_reason || p.cancellation_state || st.verdict}</td>
+                          </tr>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
             {Array.isArray(runDetail.assertion_results) && runDetail.assertion_results.length > 0 && (
               <div style={{ marginBottom: 10 }}>
                 <strong>Independent Assertions ({runDetail.assertion_results.length})</strong>
