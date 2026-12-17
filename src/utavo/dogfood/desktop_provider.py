@@ -1244,8 +1244,8 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                 payload["width"] = int(step.params.get("width", 1000))
                 payload["height"] = int(step.params.get("height", 700))
 
-            if self._interrupt_monitor is not None:
-                with self._interrupt_monitor.suppress_injected_uia_input():
+            if self._operator_monitor is not None:
+                with self._operator_monitor.suppress_injected_uia_input():
                     r = _run_uia_ps(payload, timeout=timeout_s)
             else:
                 r = _run_uia_ps(payload, timeout=timeout_s)
