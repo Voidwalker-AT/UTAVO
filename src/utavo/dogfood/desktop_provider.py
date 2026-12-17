@@ -1244,7 +1244,11 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                 payload["width"] = int(step.params.get("width", 1000))
                 payload["height"] = int(step.params.get("height", 700))
 
-            r = _run_uia_ps(payload, timeout=timeout_s)
+            if self._interrupt_monitor is not None:
+                with self._interrupt_monitor.suppress_injected_uia_input():
+                    r = _run_uia_ps(payload, timeout=timeout_s)
+            else:
+                r = _run_uia_ps(payload, timeout=timeout_s)
 
         if r.get("visible_text") is not None:
             self._last_observation["visible_text"] = sanitize_untrusted_observation(str(r.get("visible_text", "")))

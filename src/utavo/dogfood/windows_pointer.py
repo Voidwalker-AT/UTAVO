@@ -10,6 +10,7 @@ Zero external native dependencies; uses Python stdlib ctypes against Windows use
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import math
 import sys
@@ -218,6 +219,17 @@ class OperatorInterruptMonitor:
         self._ready = threading.Event()
         self._lock = threading.Lock()
         self._start_count = 0
+        self._suppress_injected_uia_depth = 0
+
+    @contextlib.contextmanager
+    def suppress_injected_uia_input(self):
+        with self._lock:
+            self._suppress_injected_uia_depth += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._suppress_injected_uia_depth = max(0, self._suppress_injected_uia_depth - 1)
 
     def is_ready(self) -> bool:
         return bool(
@@ -297,7 +309,8 @@ class OperatorInterruptMonitor:
             if n_code >= 0 and int(wparam) in (WM_KEYDOWN, WM_SYSKEYDOWN):
                 try:
                     info = KBDLLHOOKSTRUCT.from_address(int(lparam))
-                    if int(info.dwExtraInfo) != self.tag:
+                    is_injected = bool(int(info.flags) & 0x10)
+                    if int(info.dwExtraInfo) != self.tag and not (is_injected and self._suppress_injected_uia_depth > 0):
                         self.interrupted = True
                         self.interrupt_origin = INPUT_ORIGIN_OPERATOR
                         self.interrupt_reason = f"Operator keyboard input detected (vk=0x{int(info.vkCode):02x})"
@@ -314,7 +327,8 @@ class OperatorInterruptMonitor:
                 if wp in watch:
                     try:
                         info = MSLLHOOKSTRUCT.from_address(int(lparam))
-                        if int(info.dwExtraInfo) != self.tag:
+                        is_injected = bool(int(info.flags) & 0x01)
+                        if int(info.dwExtraInfo) != self.tag and not (is_injected and self._suppress_injected_uia_depth > 0):
                             self.interrupted = True
                             self.interrupt_origin = INPUT_ORIGIN_OPERATOR
                             self.interrupt_reason = f"Operator pointer input detected (msg=0x{wp:04x})"
