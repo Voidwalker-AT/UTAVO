@@ -971,6 +971,21 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
         if _native_pointer_op is not None:
             if self._binding is None:
                 return _mk(DogfoodVerdict.BLOCKED, err=f"No bound target process for {_native_pointer_op}")
+            if self._operator_monitor is None:
+                self._operator_monitor = OperatorInterruptMonitor()
+            if not self._operator_monitor.is_ready():
+                mon_ok = self._operator_monitor.start(timeout=1.0)
+                if not mon_ok and not bool(step.params.get("allow_without_operator_monitor", False)):
+                    mon_st = self._operator_monitor.status()
+                    return _mk(
+                        DogfoodVerdict.BLOCKED,
+                        obs={
+                            "dispatch_mode": "physical_pointer",
+                            "capability_limitation": "OPERATOR_INTERRUPT_MONITOR_UNAVAILABLE",
+                            "operator_monitor_status": mon_st,
+                        },
+                        err=f"Operator interruption monitor unavailable for {_native_pointer_op}: {mon_st.get('unavailable_reason') or 'hook initialization failed'}",
+                    )
             berr = self._verify_still_bound()
             if berr:
                 return _mk(DogfoodVerdict.FAILED, err=berr)
@@ -986,7 +1001,7 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                     bs = evidence_dir / f"{step.id}_before.png"
                     r_bs = self.capture_evidence(bs)
                     if r_bs.get("ok"):
-                        before_shot = {"file_path": str(bs), "sha256": r_bs.get("sha256")}
+                        before_shot = {"file_path": str(bs), "sha256": r_bs.get("sha256"), "capture_scope": r_bs.get("capture_scope", "target_window"), "target_hwnd": hwnd, "target_pid": self._binding.pid}
                 except Exception:
                     pass
             dx_val = int(step.params.get("dx", 0))
@@ -1031,37 +1046,59 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                     as_p = evidence_dir / f"{step.id}_after.png"
                     r_as = self.capture_evidence(as_p)
                     if r_as.get("ok"):
-                        after_shot = {"file_path": str(as_p), "sha256": r_as.get("sha256")}
+                        after_shot = {"file_path": str(as_p), "sha256": r_as.get("sha256"), "capture_scope": r_as.get("capture_scope", "target_window"), "target_hwnd": hwnd, "target_pid": self._binding.pid}
                 except Exception:
                     pass
+            tf = pres.get("coordinate_transform") or {}
+            vis_changed = (
+                before_shot is not None
+                and after_shot is not None
+                and before_shot.get("sha256") != after_shot.get("sha256")
+            ) if (before_shot and after_shot) else None
+            cstate = str(pres.get("cancellation_state") or "NONE")
+            dresult = str(
+                pres.get("dispatch_result")
+                or ("DISPATCHED" if pres.get("ok") else (cstate if cstate != "NONE" else "FAILED"))
+            )
             prov = {
+                "run_id": str(variables.get("run_id") or ""),
                 "step_id": step.id,
+                "action": step.action,
                 "requested_operation": _native_pointer_op,
-                "target_pid": self._binding.pid,
+                "dispatch_mode": "physical_pointer",
+                "target_executable": self._binding.executable_path,
                 "target_exe": self._binding.executable_path,
-                "target_hwnd": hwnd,
+                "target_pid": int(self._binding.pid),
+                "target_hwnd": int(hwnd),
                 "input_origin": pres.get("input_origin", INPUT_ORIGIN_UTAVO),
                 "dw_extra_info_tag": pres.get("dw_extra_info_tag"),
+                "requested_coordinates": tf.get("requested") if isinstance(tf, dict) else {"x": step.params.get("x"), "y": step.params.get("y")},
+                "resolved_physical_screen": tf.get("resolved_physical") if isinstance(tf, dict) else None,
+                "coordinate_space": (tf.get("coordinate_space") if isinstance(tf, dict) else None) or str(step.params.get("coordinate_space", "client_relative")),
                 "coordinate_transform": pres.get("coordinate_transform"),
                 "end_coordinate_transform": pres.get("end_coordinate_transform"),
                 "before_pointer_pos": pres.get("before_pointer_pos"),
                 "after_pointer_pos": pres.get("after_pointer_pos"),
                 "dispatched_events": pres.get("dispatched_events"),
                 "trajectory": pres.get("trajectory"),
+                "dispatch_result": dresult,
+                "observed_effect": {
+                    "visual_changed": vis_changed,
+                    "after_pointer_pos": pres.get("after_pointer_pos"),
+                    "dispatched_events_count": len(pres.get("dispatched_events") or []),
+                },
                 "dispatch_timestamp_utc": pres.get("dispatch_timestamp_utc"),
                 "completion_timestamp_utc": pres.get("completion_timestamp_utc"),
-                "cancellation_state": pres.get("cancellation_state"),
+                "cancellation_state": cstate,
                 "interruption_reason": pres.get("interruption_reason"),
+                "operator_monitor_status": self._operator_monitor.status() if self._operator_monitor is not None else None,
                 "before_screenshot": before_shot,
                 "after_screenshot": after_shot,
                 "held_state_after": pres.get("held_state_after"),
                 "cleanup_release": pres.get("cleanup_release"),
-                "visual_changed": (
-                    before_shot is not None
-                    and after_shot is not None
-                    and before_shot.get("sha256") != after_shot.get("sha256")
-                ) if (before_shot and after_shot) else None,
+                "visual_changed": vis_changed,
             }
+            pres["dispatch_mode"] = "physical_pointer"
             pres["pointer_provenance"] = prov
             self._last_observation["pointer"] = pres
             if pres.get("cancellation_state") in {"CANCELLED", "OPERATOR_INTERRUPTED"}:

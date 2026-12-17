@@ -11,6 +11,7 @@ Zero external native dependencies; uses Python stdlib ctypes against Windows use
 from __future__ import annotations
 
 import ctypes
+import math
 import sys
 import threading
 import time
@@ -70,19 +71,55 @@ BUTTON_DOWN = {"left": MOUSEEVENTF_LEFTDOWN, "right": MOUSEEVENTF_RIGHTDOWN, "mi
 BUTTON_UP = {"left": MOUSEEVENTF_LEFTUP, "right": MOUSEEVENTF_RIGHTUP, "middle": MOUSEEVENTF_MIDDLEUP}
 ULONG_PTR = ctypes.c_size_t
 LRESULT = ctypes.c_ssize_t
-_DPI_INITIALIZED = False
+DPI_AWARE_CONFIRMED = "DPI_AWARE_CONFIRMED"
+ALREADY_DPI_AWARE = "ALREADY_DPI_AWARE"
+DPI_AWARENESS_UNAVAILABLE = "DPI_AWARENESS_UNAVAILABLE"
+DPI_AWARENESS_UNKNOWN = "DPI_AWARENESS_UNKNOWN"
+
+_DPI_STATE: Optional[Dict[str, Any]] = None
 
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def ensure_dpi_aware() -> bool:
-    global _DPI_INITIALIZED
+def _query_current_dpi_awareness() -> Optional[int]:
+    """Query actual Win32 thread/process DPI awareness (0=unaware, 1=system, 2=per-monitor)."""
     if sys.platform != "win32":
-        return False
-    if _DPI_INITIALIZED:
-        return True
+        return None
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        get_ctx = getattr(user32, "GetThreadDpiAwarenessContext", None)
+        get_aw = getattr(user32, "GetAwarenessFromDpiAwarenessContext", None)
+        if get_ctx is not None and get_aw is not None:
+            get_ctx.argtypes = []
+            get_ctx.restype = ctypes.c_void_p
+            get_aw.argtypes = [ctypes.c_void_p]
+            get_aw.restype = ctypes.c_int
+            ctx = get_ctx()
+            if ctx:
+                val = int(get_aw(ctx))
+                if val in (0, 1, 2):
+                    return val
+    except Exception:
+        pass
+    try:
+        shcore = ctypes.WinDLL("shcore", use_last_error=True)
+        val_c = ctypes.c_int(-1)
+        if shcore.GetProcessDpiAwareness(0, ctypes.byref(val_c)) == 0:
+            if int(val_c.value) in (0, 1, 2):
+                return int(val_c.value)
+    except Exception:
+        pass
+    return None
+
+
+def get_dpi_awareness_status(*, force_refresh: bool = False) -> Dict[str, Any]:
+    global _DPI_STATE
+    if sys.platform != "win32":
+        return {"aware": False, "status": DPI_AWARENESS_UNAVAILABLE, "level": None, "detail": "Non-Windows platform"}
+    if _DPI_STATE is not None and not force_refresh:
+        return dict(_DPI_STATE)
     try:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         set_ctx = getattr(user32, "SetProcessDpiAwarenessContext", None)
@@ -90,19 +127,30 @@ def ensure_dpi_aware() -> bool:
             set_ctx.argtypes = [ctypes.c_void_p]
             set_ctx.restype = wintypes.BOOL
             if set_ctx(ctypes.c_void_p(-4)):
-                _DPI_INITIALIZED = True
-                return True
+                _DPI_STATE = {"aware": True, "status": DPI_AWARE_CONFIRMED, "level": 2, "detail": "Per-Monitor DPI Aware v2 confirmed via SetProcessDpiAwarenessContext"}
+                return dict(_DPI_STATE)
     except Exception:
         pass
     try:
         shcore = ctypes.WinDLL("shcore", use_last_error=True)
         if shcore.SetProcessDpiAwareness(2) == 0:
-            _DPI_INITIALIZED = True
-            return True
+            _DPI_STATE = {"aware": True, "status": DPI_AWARE_CONFIRMED, "level": 2, "detail": "Per-Monitor DPI Aware confirmed via SetProcessDpiAwareness"}
+            return dict(_DPI_STATE)
     except Exception:
         pass
-    _DPI_INITIALIZED = True
-    return True
+    level = _query_current_dpi_awareness()
+    if level is not None and level >= 1:
+        _DPI_STATE = {"aware": True, "status": ALREADY_DPI_AWARE, "level": level, "detail": f"Process already DPI-aware (level={level})"}
+        return dict(_DPI_STATE)
+    if level == 0:
+        _DPI_STATE = {"aware": False, "status": DPI_AWARENESS_UNAVAILABLE, "level": 0, "detail": "DPI awareness APIs failed and process remains DPI-unaware (level=0)"}
+        return dict(_DPI_STATE)
+    _DPI_STATE = {"aware": False, "status": DPI_AWARENESS_UNKNOWN, "level": None, "detail": "DPI awareness APIs failed and current awareness could not be queried"}
+    return dict(_DPI_STATE)
+
+
+def ensure_dpi_aware() -> bool:
+    return bool(get_dpi_awareness_status()["aware"])
 
 
 if sys.platform == "win32":
@@ -168,28 +216,62 @@ class OperatorInterruptMonitor:
         self._hook_thread_id: Optional[int] = None
         self._thread: Optional[threading.Thread] = None
         self._ready = threading.Event()
+        self._lock = threading.Lock()
+        self._start_count = 0
+
+    def is_ready(self) -> bool:
+        return bool(
+            self.error is None
+            and self._hook_thread_id is not None
+            and self._thread is not None
+            and self._thread.is_alive()
+        )
+
+    def status(self) -> Dict[str, Any]:
+        return {
+            "active": bool(self._thread is not None and self._thread.is_alive()),
+            "ready": self.is_ready(),
+            "unavailable_reason": self.error,
+            "interrupted": bool(self.interrupted),
+            "interrupt_reason": self.interrupt_reason,
+            "start_count": int(self._start_count),
+        }
 
     def start(self, timeout: float = 1.0) -> bool:
         if sys.platform != "win32":
+            self.error = "OperatorInterruptMonitor requires Windows"
             return False
-        self._thread = threading.Thread(target=self._run, daemon=True, name="utavo-operator-monitor")
-        self._thread.start()
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive() and self._hook_thread_id is not None:
+                return self.is_ready()
+            self._ready.clear()
+            self.error = None
+            self._hook_thread_id = None
+            self._start_count += 1
+            self._thread = threading.Thread(target=self._run, daemon=True, name="utavo-operator-monitor")
+            self._thread.start()
         self._ready.wait(timeout=timeout)
-        return self.error is None and self._hook_thread_id is not None
+        if not self._ready.is_set() and self.error is None:
+            self.error = "OperatorInterruptMonitor hook thread timed out before readiness"
+        return self.is_ready()
 
     def stop(self) -> None:
-        if sys.platform != "win32" or not self._hook_thread_id:
+        with self._lock:
+            tid = self._hook_thread_id
+            thr = self._thread
+            self._hook_thread_id = None
+            self._thread = None
+        if sys.platform != "win32" or not tid:
             return
         try:
             user32 = ctypes.WinDLL("user32", use_last_error=True)
             user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
             user32.PostThreadMessageW.restype = wintypes.BOOL
-            user32.PostThreadMessageW(int(self._hook_thread_id), WM_QUIT, 0, 0)
+            user32.PostThreadMessageW(int(tid), WM_QUIT, 0, 0)
         except Exception:
             pass
-        if self._thread is not None and self._thread.is_alive() and self._thread is not threading.current_thread():
-            self._thread.join(timeout=1.5)
-        self._hook_thread_id = None
+        if thr is not None and thr.is_alive() and thr is not threading.current_thread():
+            thr.join(timeout=1.5)
 
     def _run(self) -> None:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -390,6 +472,9 @@ class WindowsPointerController:
         elif coordinate_space == "physical_screen":
             px, py = int(round(float(x))), int(round(float(y)))
         elif coordinate_space == "logical_display":
+            dpi_st = get_dpi_awareness_status()
+            if not dpi_st["aware"]:
+                raise ValueError(f"Cannot safely perform logical_display coordinate transform: {dpi_st['status']} ({dpi_st['detail']})")
             px, py = int(round(float(x) * scale)), int(round(float(y) * scale))
         elif coordinate_space == "normalized_target":
             if not (0.0 <= float(x) <= 1.0 and 0.0 <= float(y) <= 1.0):
@@ -399,7 +484,7 @@ class WindowsPointerController:
             py = int(round(ref["top"] + float(y) * max(1, ref["height"] - 1)))
         else:
             raise ValueError(f"Unsupported coordinate_space: {coordinate_space}")
-        transform = {"coordinate_space": coordinate_space, "requested": {"x": float(x), "y": float(y)}, "resolved_physical": {"x": px, "y": py}, "window_rect": wbox, "client_rect": cbox, "dpi": geom["dpi"], "display_scale": scale, "virtual_screen": geom["virtual_screen"], "partially_offscreen": geom["partially_offscreen"]}
+        transform = {"coordinate_space": coordinate_space, "requested": {"x": float(x), "y": float(y)}, "resolved_physical": {"x": px, "y": py}, "window_rect": wbox, "client_rect": cbox, "dpi": geom["dpi"], "display_scale": scale, "dpi_awareness_state": get_dpi_awareness_status()["status"], "virtual_screen": geom["virtual_screen"], "partially_offscreen": geom["partially_offscreen"]}
         return px, py, transform
 
     def verify_target_and_point(self, *, hwnd: int, authorized_pids: Set[int], px: int, py: int, require_foreground: bool = True, require_within_target: bool = True, check_occlusion: bool = True, expected_window_rect: Optional[Dict[str, int]] = None, binding_check: Optional[Callable[[], Optional[str]]] = None) -> Tuple[bool, Optional[str], Dict[str, Any]]:
@@ -416,7 +501,9 @@ class WindowsPointerController:
             return False, f"Target window HWND {hwnd} is not visible", details
         win_pid = self.get_window_pid(hwnd)
         details["window_pid"] = win_pid
-        if authorized_pids and win_pid not in authorized_pids:
+        if not authorized_pids:
+            return False, "No authorized target PIDs provided", details
+        if win_pid not in authorized_pids:
             return False, f"Target window HWND {hwnd} belongs to unauthorized pid={win_pid}", details
         geom = self.get_window_geometry(hwnd)
         wbox, vs = geom["window_rect"], geom["virtual_screen"]
@@ -553,6 +640,28 @@ class WindowsPointerController:
             return None
 
         try:
+            btn = str(button).lower()
+            if btn not in BUTTON_DOWN:
+                raise ValueError(f"Unsupported mouse button {button!r}; expected one of {sorted(BUTTON_DOWN)}")
+            if int(steps) < 1 or int(steps) > 200:
+                raise ValueError(f"Invalid movement steps={steps!r}; must be between 1 and 200")
+            if float(step_delay_ms) < 0 or float(step_delay_ms) > 5000:
+                raise ValueError(f"Invalid step_delay_ms={step_delay_ms!r}; must be between 0 and 5000")
+            if float(dwell_ms) < 0 or float(dwell_ms) > 30000:
+                raise ValueError(f"Invalid dwell_ms={dwell_ms!r}; must be between 0 and 30000")
+            if float(click_delay_ms) < 0 or float(click_delay_ms) > 5000:
+                raise ValueError(f"Invalid click_delay_ms={click_delay_ms!r}; must be between 0 and 5000")
+            if operation == "scroll":
+                if not math.isfinite(float(dx)) or not math.isfinite(float(dy)):
+                    raise ValueError(f"Non-finite scroll amount dx={dx!r}, dy={dy!r}")
+                if int(dx) == 0 and int(dy) == 0:
+                    raise ValueError("scroll requires non-zero dx or dy")
+                if abs(int(dx)) > 1000 or abs(int(dy)) > 1000:
+                    raise ValueError(f"Excessive scroll amount dx={dx!r}, dy={dy!r}")
+            if x is not None and not math.isfinite(float(x)):
+                raise ValueError(f"Invalid non-finite coordinate x={x!r}")
+            if y is not None and not math.isfinite(float(y)):
+                raise ValueError(f"Invalid non-finite coordinate y={y!r}")
             if x is None or y is None:
                 geom0 = self.get_window_geometry(hwnd)
                 cbox = geom0["client_rect"]
@@ -565,9 +674,11 @@ class WindowsPointerController:
             if operation == "drag":
                 if end_x is None or end_y is None:
                     raise ValueError("drag requires end_x and end_y")
+                if not math.isfinite(float(end_x)) or not math.isfinite(float(end_y)):
+                    raise ValueError(f"Invalid non-finite drag end coordinate end_x={end_x!r}, end_y={end_y!r}")
                 end_px, end_py, end_transform = self.resolve_coordinates(hwnd=hwnd, x=float(end_x), y=float(end_y), coordinate_space=coordinate_space)
-        except ValueError as exc:
-            return {"ok": False, "error": str(exc), "requested_operation": operation, "input_origin": INPUT_ORIGIN_UTAVO, "coordinate_transform": None, "end_coordinate_transform": None, "before_pointer_pos": before_pos, "after_pointer_pos": self.get_cursor_pos(), "dispatched_events": dispatched_events, "trajectory": trajectory, "dispatch_timestamp_utc": dispatch_ts, "completion_timestamp_utc": _utc_now(), "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2), "cancellation_state": "REJECTED_PRE_DISPATCH", "interruption_reason": str(exc), "held_state_after": self.held.snapshot()}
+        except (ValueError, TypeError) as exc:
+            return {"ok": False, "error": str(exc), "requested_operation": operation, "dispatch_result": "REJECTED_PRE_DISPATCH", "input_origin": INPUT_ORIGIN_UTAVO, "coordinate_transform": None, "end_coordinate_transform": None, "before_pointer_pos": before_pos, "after_pointer_pos": self.get_cursor_pos(), "dispatched_events": dispatched_events, "trajectory": trajectory, "dispatch_timestamp_utc": dispatch_ts, "completion_timestamp_utc": _utc_now(), "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2), "cancellation_state": "REJECTED_PRE_DISPATCH", "interruption_reason": str(exc), "held_state_after": self.held.snapshot()}
 
         abort_err = _check_abort()
         if abort_err:
@@ -585,9 +696,7 @@ class WindowsPointerController:
 
         clamped_steps = max(2, min(30, int(steps)))
         clamped_delay_s = max(0.001, min(0.050, float(step_delay_ms) / 1000.0))
-        btn = button.lower()
-        if btn not in BUTTON_DOWN:
-            raise ValueError(f"Unsupported mouse button {button!r}")
+        btn = str(button).lower()
 
         def _record_traj(tx: int, ty: int, kind: str) -> None:
             if len(trajectory) < 32:

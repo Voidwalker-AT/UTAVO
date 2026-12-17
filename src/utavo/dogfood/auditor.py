@@ -382,8 +382,10 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
                 _add_issue("verdict_timeline_mismatch", "error", f"run_metadata verdict ({verdict}) != timeline RUN_COMPLETED verdict ({ev_v})", "run_metadata.json")
                 checks["verdict_consistency"] = "INVALID"
 
-    # 7b. Pointer provenance audit
+    # 7b. Mandatory pointer provenance audit (strict for physical pointer actions; skips semantic UIA/CDP actions)
     ptr_actions = {"observe_pointer", "move_pointer", "right_click", "double_click", "mouse_down", "mouse_up", "drag", "hover"}
+    valid_origins = {"UTAVO_TEST_INPUT", "TARGET_APPLICATION_INPUT", "OPERATOR_INPUT", "UNKNOWN_INPUT_ORIGIN"}
+    run_id_meta = str(run_meta.get("run_id") or "") if isinstance(run_meta, dict) else ""
     ptr_steps_seen = 0
     ptr_ok = True
     for sdir in step_dirs:
@@ -394,22 +396,86 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
         if not isinstance(ad, dict):
             continue
         iact = str(ad.get("intended_action") or "")
+        step_id_expected = str(ad.get("step_id") or "")
         obs = ad.get("observed_response") or {}
-        if iact in ptr_actions or "pointer_provenance" in obs:
-            ptr_steps_seen += 1
-            prov = obs.get("pointer_provenance")
-            if not isinstance(prov, dict):
-                _add_issue("missing_pointer_provenance", "error", f"Pointer step {sdir.name} ({iact}) missing pointer_provenance", f"steps/{sdir.name}/action.json")
+        req_params = ad.get("params") or ad.get("requested_params") or {}
+        is_physical = (
+            iact in ptr_actions
+            or obs.get("dispatch_mode") == "physical_pointer"
+            or bool(isinstance(req_params, dict) and req_params.get("native_pointer"))
+            or "pointer_provenance" in obs
+        )
+        if not is_physical:
+            continue
+        ptr_steps_seen += 1
+        prov = obs.get("pointer_provenance")
+        if not isinstance(prov, dict):
+            _add_issue("missing_pointer_provenance", "error", f"Physical pointer step {sdir.name} ({iact}) missing pointer_provenance", f"steps/{sdir.name}/action.json")
+            ptr_ok = False
+            continue
+        origin = prov.get("input_origin")
+        if not origin or str(origin) not in valid_origins:
+            _add_issue("invalid_pointer_input_origin", "error", f"Pointer step {sdir.name} has missing or invalid input_origin={origin!r}", f"steps/{sdir.name}/action.json")
+            ptr_ok = False
+        if step_id_expected and str(prov.get("step_id") or "") != step_id_expected:
+            _add_issue("pointer_provenance_step_mismatch", "error", f"Pointer provenance step_id={prov.get('step_id')!r} != action step_id={step_id_expected!r}", f"steps/{sdir.name}/action.json")
+            ptr_ok = False
+        if iact != "observe_pointer":
+            prov_run_id = str(prov.get("run_id") or "")
+            if run_id_meta and prov_run_id != run_id_meta:
+                _add_issue("pointer_provenance_run_mismatch", "error", f"Pointer provenance run_id={prov_run_id!r} != run_metadata run_id={run_id_meta!r}", f"steps/{sdir.name}/action.json")
                 ptr_ok = False
-                continue
-            if not prov.get("input_origin"):
-                _add_issue("missing_pointer_input_origin", "error", f"Pointer step {sdir.name} missing input_origin", f"steps/{sdir.name}/action.json")
+            if not (prov.get("action") or prov.get("requested_operation")):
+                _add_issue("missing_pointer_action_identity", "error", f"Pointer step {sdir.name} missing action identity", f"steps/{sdir.name}/action.json")
                 ptr_ok = False
-            hs = prov.get("held_state_after") or {}
-            if hs and (hs.get("held_buttons") or hs.get("held_keys")):
-                if iact != "mouse_down":
-                    _add_issue("stuck_pointer_input_state", "error", f"Pointer step {sdir.name} left held input state: {hs}", f"steps/{sdir.name}/action.json")
+            if not (prov.get("target_executable") or prov.get("target_exe")):
+                _add_issue("missing_pointer_target_executable", "error", f"Pointer step {sdir.name} missing target_executable", f"steps/{sdir.name}/action.json")
+                ptr_ok = False
+            tpid = prov.get("target_pid")
+            thwnd = prov.get("target_hwnd")
+            if not isinstance(tpid, int) or tpid <= 0:
+                _add_issue("missing_pointer_target_pid", "error", f"Pointer step {sdir.name} missing valid target_pid={tpid!r}", f"steps/{sdir.name}/action.json")
+                ptr_ok = False
+            if not isinstance(thwnd, int) or thwnd <= 0:
+                _add_issue("missing_pointer_target_hwnd", "error", f"Pointer step {sdir.name} missing valid target_hwnd={thwnd!r}", f"steps/{sdir.name}/action.json")
+                ptr_ok = False
+            verif = obs.get("verification")
+            if isinstance(verif, dict) and verif.get("hwnd") and isinstance(thwnd, int) and int(verif["hwnd"]) != thwnd:
+                _add_issue("pointer_target_hwnd_mismatch", "error", f"Pointer provenance target_hwnd={thwnd} != verification hwnd={verif['hwnd']}", f"steps/{sdir.name}/action.json")
+                ptr_ok = False
+            if not prov.get("coordinate_space"):
+                _add_issue("missing_pointer_coordinate_space", "error", f"Pointer step {sdir.name} missing coordinate_space", f"steps/{sdir.name}/action.json")
+                ptr_ok = False
+            tf = prov.get("coordinate_transform")
+            if not isinstance(tf, dict):
+                _add_issue("missing_pointer_coordinate_transform", "error", f"Pointer step {sdir.name} missing coordinate_transform (geometry/DPI context)", f"steps/{sdir.name}/action.json")
+                ptr_ok = False
+            req_c = prov.get("requested_coordinates") or (tf.get("requested") if isinstance(tf, dict) else None)
+            if not isinstance(req_c, dict):
+                _add_issue("missing_pointer_requested_coords", "error", f"Pointer step {sdir.name} missing requested_coordinates", f"steps/{sdir.name}/action.json")
+                ptr_ok = False
+            res_c = prov.get("resolved_physical_screen") or (tf.get("resolved_physical") if isinstance(tf, dict) else None)
+            if not isinstance(res_c, dict) or "x" not in res_c or "y" not in res_c:
+                _add_issue("missing_pointer_resolved_coords", "error", f"Pointer step {sdir.name} missing resolved_physical_screen", f"steps/{sdir.name}/action.json")
+                ptr_ok = False
+            elif isinstance(tf, dict) and isinstance(tf.get("resolved_physical"), dict) and prov.get("resolved_physical_screen"):
+                if prov["resolved_physical_screen"] != tf["resolved_physical"]:
+                    _add_issue("pointer_resolved_coords_mismatch", "error", f"Pointer provenance resolved_physical_screen != coordinate_transform.resolved_physical", f"steps/{sdir.name}/action.json")
                     ptr_ok = False
+            if not prov.get("dispatch_result"):
+                _add_issue("missing_pointer_dispatch_result", "error", f"Pointer step {sdir.name} missing dispatch_result", f"steps/{sdir.name}/action.json")
+                ptr_ok = False
+            if not isinstance(prov.get("observed_effect"), dict):
+                _add_issue("missing_pointer_observed_effect", "error", f"Pointer step {sdir.name} missing observed_effect", f"steps/{sdir.name}/action.json")
+                ptr_ok = False
+            if not prov.get("cancellation_state"):
+                _add_issue("missing_pointer_cancellation_state", "error", f"Pointer step {sdir.name} missing cancellation_state", f"steps/{sdir.name}/action.json")
+                ptr_ok = False
+        hs = prov.get("held_state_after") or {}
+        if hs and (hs.get("held_buttons") or hs.get("held_keys")):
+            if iact != "mouse_down":
+                _add_issue("stuck_pointer_input_state", "error", f"Pointer step {sdir.name} left held input state: {hs}", f"steps/{sdir.name}/action.json")
+                ptr_ok = False
     checks["pointer_provenance"] = ("COMPLETE" if ptr_ok else "INVALID") if ptr_steps_seen > 0 else "NOT_APPLICABLE"
 
     # 8. Human-readable report

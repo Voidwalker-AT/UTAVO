@@ -657,6 +657,20 @@ def validate_scenario_dict(raw: Dict[str, Any]) -> Tuple[Optional[DogfoodScenari
             h = step.params.get("height")
             if not isinstance(w, int) or not isinstance(h, int) or w < 100 or h < 100:
                 issues.append(ScenarioValidationIssue(code="invalid_window_size", path=f"$.steps[{idx}].params", message="resize_window requires integer width >= 100 and height >= 100"))
+        if step.action in {"click", "right_click", "double_click", "mouse_down", "mouse_up", "drag", "hover", "move_pointer", "scroll"}:
+            if "button" in step.params and str(step.params.get("button")).lower() not in {"left", "right", "middle"}:
+                issues.append(ScenarioValidationIssue(code="invalid_pointer_button", path=f"$.steps[{idx}].params.button", message=f"Unsupported pointer button: {step.params.get('button')!r}"))
+            if "coordinate_space" in step.params and str(step.params.get("coordinate_space")) not in {"window_relative", "client_relative", "physical_screen", "logical_display", "normalized_target"}:
+                issues.append(ScenarioValidationIssue(code="invalid_coordinate_space", path=f"$.steps[{idx}].params.coordinate_space", message=f"Unsupported coordinate_space: {step.params.get('coordinate_space')!r}"))
+            for tkey in ("step_delay_ms", "dwell_ms", "click_delay_ms"):
+                if tkey in step.params:
+                    try:
+                        if float(step.params[tkey]) < 0:
+                            issues.append(ScenarioValidationIssue(code="invalid_pointer_timing", path=f"$.steps[{idx}].params.{tkey}", message=f"{tkey} must be >= 0"))
+                    except (TypeError, ValueError):
+                        issues.append(ScenarioValidationIssue(code="invalid_pointer_timing", path=f"$.steps[{idx}].params.{tkey}", message=f"{tkey} must be numeric"))
+            if step.action == "drag" and ("end_x" not in step.params or "end_y" not in step.params):
+                issues.append(ScenarioValidationIssue(code="invalid_drag_config", path=f"$.steps[{idx}].params", message="drag requires end_x and end_y"))
         if step.action == "scroll" and "direction" in step.params:
             if str(step.params.get("direction")).lower() not in {"up", "down", "left", "right"}:
                 issues.append(ScenarioValidationIssue(code="invalid_scroll_direction", path=f"$.steps[{idx}].params.direction", message="scroll direction must be up, down, left, or right"))

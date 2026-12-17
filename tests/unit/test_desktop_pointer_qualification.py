@@ -52,6 +52,9 @@ state = {
     "double_clicks": 0,
     "hover_tooltip_visible": False,
     "scroll_offset": 0,
+    "min_scroll_offset": 0,
+    "scroll_history": [0],
+    "scroll_locked": False,
     "slider_value": 0,
     "selected_text": "",
     "moved_count": 0,
@@ -140,8 +143,14 @@ def on_double(e):
         save()
 
 def on_wheel(e):
+    if state.get("scroll_locked"):
+        save()
+        return
     step = -1 if e.delta < 0 else 1
     state["scroll_offset"] += step
+    if state["scroll_offset"] < state["min_scroll_offset"]:
+        state["min_scroll_offset"] = state["scroll_offset"]
+    state["scroll_history"].append(state["scroll_offset"])
     canvas.itemconfig(scroll_lbl, text=f"SCROLL:{state['scroll_offset']}")
     save()
 
@@ -175,6 +184,12 @@ def poll_cmd():
         elif c == "RESIZE":
             root.geometry("640x480+240+160")
             state["resized_count"] += 1
+            save()
+        elif c == "LOCK_SCROLL":
+            state["scroll_locked"] = True
+            save()
+        elif c == "UNLOCK_SCROLL":
+            state["scroll_locked"] = False
             save()
     root.after(80, poll_cmd)
 
@@ -263,7 +278,8 @@ def test_desktop_pointer_16_positive_controls_live(tmp_path: Path) -> None:
             DogfoodAssertion(id="a_origin", type="pointer_origin_matches", target="click1", expected=INPUT_ORIGIN_UTAVO),
             DogfoodAssertion(id="a_no_stuck", type="no_stuck_input_state", target="drag_slider"),
             DogfoodAssertion(id="a_hover", type="hover_effect_observed", target="hover1", params={"state_json_path": state_file_tpl, "field": "hover_tooltip_visible", "expected": True}),
-            DogfoodAssertion(id="a_scroll", type="scroll_position_changed", target="scroll_down", params={"state_json_path": state_file_tpl, "field": "scroll_offset", "expected": 0}),
+            DogfoodAssertion(id="a_scroll", type="scroll_position_changed", target="scroll_down", params={"state_json_path": state_file_tpl, "field": "min_scroll_offset", "not_equals": 0}),
+            DogfoodAssertion(id="a_scroll_restored", type="json_field_equals", target=state_file_tpl, params={"field": "scroll_offset"}, expected=0),
             DogfoodAssertion(id="a_drag", type="drag_effect_observed", target="drag_slider", params={"state_json_path": state_file_tpl, "field": "slider_value", "min_value": 20}),
             DogfoodAssertion(id="a_rclick", type="json_field_equals", target=state_file_tpl, params={"field": "context_menu_open"}, expected=True),
             DogfoodAssertion(id="a_dbl", type="json_field_equals", target=state_file_tpl, params={"field": "double_clicks"}, expected=1),
@@ -289,6 +305,13 @@ def test_desktop_pointer_16_positive_controls_live(tmp_path: Path) -> None:
     assert st["hover_tooltip_visible"] is True
     assert st["slider_value"] >= 20
     assert len(st["selected_text"]) >= 2
+    assert st["scroll_history"][0] == 0
+    assert st["min_scroll_offset"] <= -2, f"Forward scroll did not change viewport: {st}"
+    assert any(v < 0 for v in st["scroll_history"]), f"Missing negative intermediate scroll observation: {st['scroll_history']}"
+    assert st["scroll_offset"] == 0 and st["scroll_history"][-1] == 0, f"Reverse scroll did not restore viewport: {st}"
+    scroll_down_sr = next(s for s in run.step_results if s.step_id == "scroll_down")
+    assert scroll_down_sr.observation["pointer_provenance"]["dispatch_result"] == "DISPATCHED"
+    assert scroll_down_sr.observation["pointer_provenance"]["operator_monitor_status"]["ready"] is True
 
     # 15 & 16: Independent evidence audit verifies pointer_provenance COMPLETE
     audit = audit_run_evidence(Path(run.evidence_dir))
@@ -426,6 +449,36 @@ def test_desktop_pointer_cancellation_and_14_negative_controls_live(tmp_path: Pa
         # Neg 9 & 14: Scroll/hover/drag without independent effect rejected
         a_no_scroll = evaluate_assertion(DogfoodAssertion(id="n9", type="scroll_position_changed", target="m1"), scenario=neg_scenario, provider=prov, step_results=[sr_move_only], variables={}, disposable_dir=tmp_path, before_snapshots={})
         assert a_no_scroll.verdict == DogfoodVerdict.FAILED
+
+        # Live locked-viewport scroll negative control: real wheel dispatch onto locked viewport must fail scroll_position_changed
+        (tmp_path / "neg_state.cmd").write_text("LOCK_SCROLL", encoding="utf-8")
+        time.sleep(0.25)
+        (tmp_path / "locked_scroll_ev").mkdir(parents=True, exist_ok=True)
+        sr_locked_scroll = prov.execute_action(
+            DogfoodStep(
+                id="locked_scroll",
+                action="scroll",
+                params={"x": 260, "y": 200, "coordinate_space": "client_relative", "dy": -3, "native_pointer": True, "capture_before_after": True},
+            ),
+            scenario=neg_scenario,
+            variables={},
+            disposable_dir=tmp_path,
+            evidence_dir=tmp_path / "locked_scroll_ev",
+            timeout_s=15.0,
+        )
+        assert sr_locked_scroll.verdict == DogfoodVerdict.PASSED
+        st_locked = json.loads((tmp_path / "neg_state.json").read_text(encoding="utf-8"))
+        assert st_locked["scroll_locked"] is True and st_locked["scroll_offset"] == 0
+        a_locked_scroll = evaluate_assertion(
+            DogfoodAssertion(id="n9_locked", type="scroll_position_changed", target="locked_scroll", params={"state_json_path": str(tmp_path / "neg_state.json"), "field": "scroll_offset", "not_equals": 0}),
+            scenario=neg_scenario,
+            provider=prov,
+            step_results=[sr_locked_scroll],
+            variables={},
+            disposable_dir=tmp_path,
+            before_snapshots={},
+        )
+        assert a_locked_scroll.verdict == DogfoodVerdict.FAILED
         a_no_hover = evaluate_assertion(DogfoodAssertion(id="n14", type="hover_effect_observed", target="m1"), scenario=neg_scenario, provider=prov, step_results=[sr_move_only], variables={}, disposable_dir=tmp_path, before_snapshots={})
         assert a_no_hover.verdict == DogfoodVerdict.FAILED
     finally:
