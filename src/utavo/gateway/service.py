@@ -2025,6 +2025,26 @@ class AgentGateway:
         except Exception as exc:
             return self._err("dogfood_audit_run", GatewayErrorCode.NOT_FOUND, str(exc))
 
+    def dogfood_run_status(self, run_id: str) -> GatewayResponse:
+        st = self._dogfood().get_run_status(run_id)
+        if st is None:
+            return self._err("dogfood_run_status", GatewayErrorCode.NOT_FOUND, f"Run lifecycle not found: {run_id}")
+        return self._ok("dogfood_run_status", st)
+
+    def dogfood_list_active_runs(self) -> GatewayResponse:
+        items = self._dogfood().list_active_runs()
+        return self._ok("dogfood_list_active_runs", {"active_runs": items, "count": len(items)})
+
+    def dogfood_reattach_run(self, run_id: str) -> GatewayResponse:
+        try:
+            return self._ok("dogfood_reattach_run", self._dogfood().reattach_run(run_id))
+        except Exception as exc:
+            return self._err("dogfood_reattach_run", GatewayErrorCode.NOT_FOUND, str(exc))
+
+    def dogfood_reconcile_run(self, run_id: str) -> GatewayResponse:
+        return self._ok("dogfood_reconcile_run", self._dogfood().reconcile_run(run_id))
+
+
 
     def get_telemetry_status(self) -> GatewayResponse:
         from ..telemetry import telemetry_status

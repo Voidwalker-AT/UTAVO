@@ -1,4 +1,4 @@
-﻿"""Bounded evidence storage, screenshot provenance, and verified ZIP export."""
+"""Bounded evidence storage, screenshot provenance, and verified ZIP export."""
 
 from __future__ import annotations
 
@@ -154,28 +154,179 @@ def persist_run_evidence(
     return artifacts
 
 
-def export_run_evidence_zip(evidence_dir: Path, output_zip: Path) -> Dict[str, Any]:
-    """Export all evidence files for a run into a ZIP with SHA256SUMS.txt and independently verify CRC."""
+_FORBIDDEN_EXPORT_EXTENSIONS = frozenset({
+    ".db", ".sqlite", ".sqlite3", ".db-wal", ".db-shm",
+    ".env", ".pem", ".key", ".pfx", ".p12", ".kdbx", ".jks",
+    ".gguf", ".safetensors", ".bin", ".pt", ".pth", ".onnx", ".ckpt",
+    ".exe", ".dll", ".pyd", ".so", ".dylib",
+})
+
+_ALLOWED_EXPORT_EXTENSIONS = frozenset({
+    ".json", ".jsonl", ".txt", ".log", ".md",
+    ".png", ".jpg", ".jpeg", ".webp", ".csv", ".xml", ".svg",
+})
+
+_SENSITIVE_NAME_TOKENS = (
+    "secret", "credential", "password", "passwd", "token",
+    "api_key", "apikey", "cookie", "id_rsa", "private_key", ".env",
+)
+
+
+def _is_reparse_or_escape(root: Path, candidate: Path) -> bool:
+    try:
+        if candidate.is_symlink():
+            return True
+        resolved_root = root.resolve()
+        resolved_cand = candidate.resolve()
+        resolved_cand.relative_to(resolved_root)
+        # Also check intermediate parents inside evidence_dir
+        cur = candidate.parent
+        while cur != root and cur != cur.parent:
+            if cur.is_symlink():
+                return True
+            cur = cur.parent
+        return False
+    except Exception:
+        return True
+
+
+def export_run_evidence_zip(
+    evidence_dir: Path,
+    output_zip: Path,
+    *,
+    expected_run_id: Optional[str] = None,
+    approved_screenshot_scopes: Optional[set[str]] = None,
+    max_member_bytes: int = 50_000_000,
+) -> Dict[str, Any]:
+    """Privacy-aware allowlist evidence ZIP export with EXPORT_OMISSIONS.json,
+    SHA256SUMS.txt, and independent reopen CRC + SHA-256 verification (U-06)."""
+    import hashlib
+
     output_zip.parent.mkdir(parents=True, exist_ok=True)
-    files = sorted([p for p in evidence_dir.rglob("*") if p.is_file() and p.name != "SHA256SUMS.txt"])
+    approved_scopes = (
+        set(approved_screenshot_scopes)
+        if approved_screenshot_scopes is not None
+        else {"target_window", "webview2_content", "target_region"}
+    )
+
+    # Infer run_id and screenshot provenance map from run.json if present
+    inferred_run_id = expected_run_id
+    shot_meta_by_rel: Dict[str, Dict[str, Any]] = {}
+    run_json_path = evidence_dir / "run.json"
+    if run_json_path.is_file() and not _is_reparse_or_escape(evidence_dir, run_json_path):
+        try:
+            rj = json.loads(run_json_path.read_text(encoding="utf-8"))
+            if isinstance(rj, dict):
+                if not inferred_run_id and rj.get("run_id"):
+                    inferred_run_id = str(rj["run_id"])
+                for s in rj.get("screenshots") or []:
+                    if isinstance(s, dict) and s.get("file_path"):
+                        try:
+                            srel = Path(s["file_path"]).resolve().relative_to(evidence_dir.resolve()).as_posix()
+                            shot_meta_by_rel[srel] = s
+                        except Exception:
+                            shot_meta_by_rel[Path(s["file_path"]).name] = s
+        except Exception:
+            pass
+
+    omissions: List[Dict[str, Any]] = []
+    included_files: List[Tuple[Path, str]] = []
+
+    for candidate in sorted(evidence_dir.rglob("*")):
+        if candidate.is_dir():
+            continue
+        if candidate.name in {"SHA256SUMS.txt", "EXPORT_OMISSIONS.json"}:
+            continue
+        try:
+            rel = candidate.relative_to(evidence_dir).as_posix()
+        except Exception:
+            continue
+
+        if _is_reparse_or_escape(evidence_dir, candidate):
+            omissions.append({"relative_path": rel, "reason": "symlink_or_path_escape"})
+            continue
+
+        name_lower = candidate.name.lower()
+        suffix_lower = candidate.suffix.lower()
+        if suffix_lower in _FORBIDDEN_EXPORT_EXTENSIONS or any(name_lower.endswith(ext) for ext in (".db-wal", ".db-shm")):
+            omissions.append({"relative_path": rel, "reason": "forbidden_extension", "extension": suffix_lower})
+            continue
+        if any(tok in name_lower for tok in _SENSITIVE_NAME_TOKENS):
+            omissions.append({"relative_path": rel, "reason": "sensitive_filename"})
+            continue
+        if suffix_lower not in _ALLOWED_EXPORT_EXTENSIONS:
+            omissions.append({"relative_path": rel, "reason": "not_in_allowlist", "extension": suffix_lower})
+            continue
+
+        try:
+            sz = candidate.stat().st_size
+        except OSError:
+            omissions.append({"relative_path": rel, "reason": "unreadable_file"})
+            continue
+        if sz > max_member_bytes:
+            omissions.append({"relative_path": rel, "reason": "exceeds_max_member_bytes", "size_bytes": sz})
+            continue
+
+        # Check screenshot attribution & capture scope when metadata exists
+        if suffix_lower in {".png", ".jpg", ".jpeg", ".webp"}:
+            smeta = shot_meta_by_rel.get(rel) or shot_meta_by_rel.get(candidate.name)
+            if smeta is not None:
+                s_run_id = smeta.get("run_id")
+                if inferred_run_id and s_run_id and str(s_run_id) != str(inferred_run_id):
+                    omissions.append({"relative_path": rel, "reason": "wrong_run_attribution", "found_run_id": s_run_id})
+                    continue
+                s_scope = str(smeta.get("capture_scope") or "target_window")
+                if s_scope not in approved_scopes:
+                    omissions.append({"relative_path": rel, "reason": "unapproved_screenshot_scope", "capture_scope": s_scope})
+                    continue
+
+        included_files.append((candidate, rel))
+
+    omissions_payload = {
+        "schema_version": 1,
+        "run_id": inferred_run_id,
+        "exported_at": utc_now_iso(),
+        "included_count": len(included_files),
+        "omitted_count": len(omissions),
+        "omissions": omissions,
+    }
+    omissions_bytes = (json.dumps(omissions_payload, indent=2, ensure_ascii=True) + "\n").encode("utf-8")
+
     manifest_lines: List[str] = []
     with zipfile.ZipFile(output_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for f in files:
-            rel = f.relative_to(evidence_dir).as_posix()
+        for f, rel in included_files:
             digest = sha256_file(f) or ""
             manifest_lines.append(f"{digest}  {rel}")
             zf.write(f, arcname=rel)
+        om_digest = hashlib.sha256(omissions_bytes).hexdigest()
+        manifest_lines.append(f"{om_digest}  EXPORT_OMISSIONS.json")
+        zf.writestr("EXPORT_OMISSIONS.json", omissions_bytes)
         zf.writestr("SHA256SUMS.txt", "\n".join(manifest_lines) + "\n")
 
-    # Independent reopen + CRC check
+    # Independent reopen + CRC + SHA-256 verification
+    verified_entries = 0
     with zipfile.ZipFile(output_zip, "r") as zf:
         bad = zf.testzip()
         if bad is not None:
             raise RuntimeError(f"Exported evidence ZIP failed CRC check on member {bad}")
         members = zf.namelist()
+        sums_raw = zf.read("SHA256SUMS.txt").decode("utf-8")
+        for line in sums_raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            expected_hex, member_name = line.split("  ", 1)
+            actual_hex = hashlib.sha256(zf.read(member_name)).hexdigest()
+            if actual_hex != expected_hex:
+                raise RuntimeError(f"Exported evidence ZIP SHA-256 mismatch on member {member_name}")
+            verified_entries += 1
+
     return {
         "zip_path": str(output_zip),
         "size_bytes": output_zip.stat().st_size,
         "member_count": len(members),
         "sha256": sha256_file(output_zip),
+        "omissions": omissions,
+        "omitted_count": len(omissions),
+        "verified_sha256_entries": verified_entries,
     }

@@ -173,9 +173,31 @@ function Get-TargetWindows($tPid, $titleContains) {
     }
     if ($wins.Count -eq 0 -and $tPid -gt 0) {
         try {
-            $children = Get-CimInstance Win32_Process -Filter "ParentProcessId = $tPid" -ErrorAction SilentlyContinue
-            foreach ($cp in $children) {
-                $cCond = New-Object $PC($AE::ProcessIdProperty, [int]$cp.ProcessId)
+            $allProcs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue
+            $byParent = @{}
+            foreach ($pr in $allProcs) {
+                $ppid = [int]$pr.ParentProcessId
+                if (-not $byParent.ContainsKey($ppid)) { $byParent[$ppid] = @() }
+                $byParent[$ppid] += [int]$pr.ProcessId
+            }
+            $queue = New-Object System.Collections.Generic.Queue[int]
+            $visited = New-Object System.Collections.Generic.HashSet[int]
+            [void]$visited.Add([int]$tPid)
+            $queue.Enqueue([int]$tPid)
+            $descendants = @()
+            while ($queue.Count -gt 0 -and $descendants.Count -lt 64) {
+                $cur = $queue.Dequeue()
+                if ($byParent.ContainsKey($cur)) {
+                    foreach ($cid in $byParent[$cur]) {
+                        if ($visited.Add($cid)) {
+                            $descendants += $cid
+                            $queue.Enqueue($cid)
+                        }
+                    }
+                }
+            }
+            foreach ($dpid in $descendants) {
+                $cCond = New-Object $PC($AE::ProcessIdProperty, [int]$dpid)
                 $cFound = $root.FindAll($TW::Children, $cCond)
                 foreach ($el in $cFound) {
                     try {

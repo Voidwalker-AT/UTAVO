@@ -310,6 +310,47 @@ CREATE TABLE IF NOT EXISTS dogfood_runs (
     cancelled INTEGER NOT NULL DEFAULT 0,
     run_json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS dogfood_run_lifecycle (
+    run_id TEXT PRIMARY KEY,
+    scenario_id TEXT NOT NULL,
+    lifecycle_state TEXT NOT NULL,
+    cleanup_state TEXT NOT NULL DEFAULT 'PENDING',
+    worker_pid INTEGER,
+    worker_pid_creation_time TEXT,
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    cancel_requested_at TEXT,
+    cancel_reason TEXT,
+    cancel_requested_by TEXT,
+    current_step_id TEXT,
+    current_action_id TEXT,
+    last_heartbeat_at TEXT,
+    ulvo_session_id TEXT,
+    ulvo_session_status TEXT,
+    evidence_dir TEXT,
+    disposable_dir TEXT,
+    owned_pids_json TEXT NOT NULL DEFAULT '[]',
+    reconciliation_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS dogfood_action_journal (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    action_id TEXT NOT NULL,
+    step_id TEXT NOT NULL,
+    step_index INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    journal_state TEXT NOT NULL,
+    intent_json TEXT,
+    receipt_json TEXT,
+    verdict TEXT,
+    error TEXT,
+    started_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(run_id, action_id)
+);
 """
 
 INDEXES_SQL = """
@@ -334,6 +375,8 @@ CREATE INDEX IF NOT EXISTS idx_dogfood_scenarios_project_id ON dogfood_scenarios
 CREATE INDEX IF NOT EXISTS idx_dogfood_approvals_scenario_id ON dogfood_approvals(scenario_id);
 CREATE INDEX IF NOT EXISTS idx_dogfood_runs_scenario_id ON dogfood_runs(scenario_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_dogfood_runs_project_id ON dogfood_runs(project_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_dogfood_lifecycle_state ON dogfood_run_lifecycle(lifecycle_state, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_dogfood_action_journal_run ON dogfood_action_journal(run_id, step_index ASC);
 """
 
 
@@ -480,6 +523,7 @@ class Database:
                 )
                 if str(self.db_path) != ":memory:":
                     self._connection.execute("PRAGMA journal_mode=WAL")
+                    self._connection.execute("PRAGMA busy_timeout=5000")
                 self._connection.execute("PRAGMA foreign_keys=ON")
                 self._connection.row_factory = sqlite3.Row
 

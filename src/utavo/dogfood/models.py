@@ -103,6 +103,62 @@ class DogfoodVerdict(str, Enum):
     NOT_EXECUTED = "NOT_EXECUTED"
 
 
+class RunLifecycleState(str, Enum):
+    STARTING = "STARTING"
+    RUNNING = "RUNNING"
+    CANCELLING = "CANCELLING"
+    CANCELLED = "CANCELLED"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    BLOCKED = "BLOCKED"
+    TIMED_OUT = "TIMED_OUT"
+    INTERRUPTED = "INTERRUPTED"
+    RECONCILIATION_REQUIRED = "RECONCILIATION_REQUIRED"
+
+
+TERMINAL_LIFECYCLE_STATES = frozenset({
+    RunLifecycleState.CANCELLED.value,
+    RunLifecycleState.COMPLETED.value,
+    RunLifecycleState.FAILED.value,
+    RunLifecycleState.BLOCKED.value,
+    RunLifecycleState.TIMED_OUT.value,
+    RunLifecycleState.INTERRUPTED.value,
+})
+
+
+class CleanupState(str, Enum):
+    PENDING = "PENDING"
+    IN_PROGRESS = "IN_PROGRESS"
+    CLEANUP_CONFIRMED = "CLEANUP_CONFIRMED"
+    CLEANUP_UNCONFIRMED = "CLEANUP_UNCONFIRMED"
+    CLEANUP_FAILED = "CLEANUP_FAILED"
+
+
+class LaunchLane(str, Enum):
+    DIRECT_NATIVE_LAUNCH = "DIRECT_NATIVE_LAUNCH"
+    ULVO_SOURCE_LAUNCH = "ULVO_SOURCE_LAUNCH"
+    FROZEN_PACKAGED_LAUNCH = "FROZEN_PACKAGED_LAUNCH"
+    INSTALLED_APPLICATION_LAUNCH = "INSTALLED_APPLICATION_LAUNCH"
+
+
+SUPPORTED_LAUNCH_LANES = frozenset({lane.value for lane in LaunchLane})
+
+
+class ActionJournalState(str, Enum):
+    INTENT_RECORDED = "INTENT_RECORDED"
+    DISPATCHED = "DISPATCHED"
+    RECEIPT_RECORDED = "RECEIPT_RECORDED"
+    CANCELLED = "CANCELLED"
+    INTERRUPTED = "INTERRUPTED"
+
+
+class CapabilityStatus(str, Enum):
+    VERIFIED_SUPPORTED = "VERIFIED_SUPPORTED"
+    UNSUPPORTED = "UNSUPPORTED"
+    BLOCKED = "BLOCKED"
+    DEGRADED = "DEGRADED"
+
+
 class InteractionAuthorityLevel(str, Enum):
     READ_ONLY = "READ_ONLY"
     APPROVED_INTERACTION = "APPROVED_INTERACTION"
@@ -146,6 +202,9 @@ class DogfoodExecutionConfig(BaseModel):
     required_capabilities: List[str] = Field(default_factory=list)
     cdp_port: Optional[int] = None
     session_mode: Literal["qualification", "observation_only"] = "qualification"
+    launch_lane: Optional[LaunchLane] = None
+    ulvo_bin: Optional[str] = None
+    ulvo_project_root: Optional[str] = None
 
 
 class DogfoodScope(BaseModel):
@@ -388,6 +447,11 @@ class CleanupReceipt(BaseModel):
     residual_paths: List[str] = Field(default_factory=list)
     cleanup_mechanism: str = "none"
     errors: List[str] = Field(default_factory=list)
+    cleanup_state: CleanupState = CleanupState.PENDING
+    ulvo_session_id: Optional[str] = None
+    ulvo_cleanup_verdict: Optional[str] = None
+    ulvo_post_close_verified: Optional[bool] = None
+    ulvo_close_report: Optional[Dict[str, Any]] = None
 
 
 class DogfoodRun(BaseModel):
@@ -429,6 +493,16 @@ class DogfoodRun(BaseModel):
     recording_level: str = "standard"
     interrupted: bool = False
     evidence_audit: Optional[Dict[str, Any]] = None
+    lifecycle_state: RunLifecycleState = RunLifecycleState.COMPLETED
+    cleanup_state: CleanupState = CleanupState.PENDING
+    launch_lane: Optional[str] = None
+    ulvo_session_id: Optional[str] = None
+    worker_pid: Optional[int] = None
+    worker_pid_creation_time: Optional[str] = None
+    cancel_requested_at: Optional[str] = None
+    reconciliation_required: bool = False
+    reconciliation_summary: Optional[Dict[str, Any]] = None
+    preflight_report: Optional[Dict[str, Any]] = None
 
 
 class ScenarioValidationIssue(BaseModel):

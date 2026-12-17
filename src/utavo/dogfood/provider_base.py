@@ -1,4 +1,4 @@
-﻿"""Base DogfoodInteractionProvider, CliInteractionProvider, and LocalHttpInteractionProvider."""
+"""Base DogfoodInteractionProvider, CliInteractionProvider, and LocalHttpInteractionProvider."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import shutil
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -51,9 +52,55 @@ class DogfoodInteractionProvider(ABC):
     def __init__(self, runtime_provider: str = "native") -> None:
         self.runtime_provider = runtime_provider
         self._cancelled = False
+        self._cancel_event: Optional[threading.Event] = None
         self._managed_handles: List[ManagedProcessHandle] = []
         self._binding: Optional[ProcessIdentityBinding] = None
         self._last_observation: Dict[str, Any] = {}
+
+    def set_cancel_event(self, ev: Optional[threading.Event]) -> None:
+        self._cancel_event = ev
+
+    def is_cancelled(self) -> bool:
+        return self._cancelled or (self._cancel_event is not None and self._cancel_event.is_set())
+
+    def interruptible_sleep(self, seconds: float) -> bool:
+        """Sleep up to `seconds`, returning True if interrupted by cancellation."""
+        if seconds <= 0:
+            return self.is_cancelled()
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if self.is_cancelled():
+                return True
+            rem = deadline - time.monotonic()
+            if self._cancel_event is not None:
+                if self._cancel_event.wait(timeout=min(0.05, max(0.0, rem))):
+                    return True
+            else:
+                time.sleep(min(0.05, max(0.0, rem)))
+        return self.is_cancelled()
+
+    def get_ulvo_session_id(self) -> Optional[str]:
+        return None
+
+    def preflight_scenario_capabilities(self, scenario: DogfoodScenario) -> Dict[str, Any]:
+        cap = self.capabilities()
+        supported_set = set(cap.supported_actions)
+        items: List[Dict[str, Any]] = []
+        blocked_reasons: List[str] = []
+        all_steps = list(scenario.setup_steps) + list(scenario.steps)
+        for st in all_steps:
+            if st.action in supported_set:
+                items.append({"kind": "step", "id": st.id, "action": st.action, "status": "VERIFIED_SUPPORTED"})
+            else:
+                reason = f"Step '{st.id}' action '{st.action}' is unsupported by provider '{self.name}'"
+                items.append({"kind": "step", "id": st.id, "action": st.action, "status": "UNSUPPORTED", "reason": reason})
+                blocked_reasons.append(reason)
+        return {
+            "provider": self.name,
+            "allowed": len(blocked_reasons) == 0 and cap.available,
+            "blocked_reasons": blocked_reasons if cap.available else [f"Provider '{self.name}' is unavailable"] + blocked_reasons,
+            "items": items,
+        }
 
     @abstractmethod
     def capabilities(self) -> ProviderCapabilityReport:
@@ -212,8 +259,9 @@ class CliInteractionProvider(DogfoodInteractionProvider):
             env[k] = expand_placeholders(str(v), variables)
 
         if step.action == "sleep":
-            time.sleep(min(float(step.params.get("seconds", 0.2)), timeout_s))
-            return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.PASSED, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0)
+            interrupted = self.interruptible_sleep(min(float(step.params.get("seconds", 0.2)), timeout_s))
+            verdict = DogfoodVerdict.CANCELLED if interrupted else DogfoodVerdict.PASSED
+            return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=verdict, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0)
 
         if step.action == "write_disposable_file":
             rel = str(step.params.get("relative_path", ""))
@@ -246,12 +294,14 @@ class CliInteractionProvider(DogfoodInteractionProvider):
             h = self._managed_handles[-1]
             deadline = time.monotonic() + timeout_s
             while time.monotonic() < deadline:
+                if self.is_cancelled():
+                    return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.CANCELLED, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0)
                 rc = h.poll()
                 if rc is not None:
                     expected = step.expected_exit_code
                     v = DogfoodVerdict.PASSED if (expected is None or rc == expected) else DogfoodVerdict.FAILED
                     return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=v, exit_code=rc, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0)
-                time.sleep(0.05)
+                self.interruptible_sleep(0.05)
             return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.TIMEOUT, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0, error=f"Process did not exit within {timeout_s}s")
 
         if step.action == "terminate_process":

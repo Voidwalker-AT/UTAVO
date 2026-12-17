@@ -10,12 +10,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..execution.process_control import ManagedProcessHandle
+from ..execution.ulvo_runner import UlvoExecutionSession
 from .cdp_client import LoopbackCdpClient, find_free_loopback_port, wait_for_cdp_page_ws
 from .models import (
     DogfoodScenario,
     DogfoodSelector,
     DogfoodStep,
+    CapabilityStatus,
+    CleanupState,
     DogfoodVerdict,
+    LaunchLane,
     HTTP_ONLY_ACTIONS,
     ProviderCapabilityReport,
     ProviderIdentity,
@@ -62,6 +66,113 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
         self._last_screenshot_path: Optional[Path] = None
         self._last_launch_params: Optional[Dict[str, Any]] = None
         self._allowed_pids: List[int] = []
+        self._ulvo_session: Optional[UlvoExecutionSession] = None
+        self._active_launch_lane: Optional[str] = None
+
+    @staticmethod
+    def _resolve_ulvo_binary(explicit: Optional[str] = None) -> Optional[str]:
+        candidates = [
+            explicit,
+            os.environ.get("ULVO_BIN"),
+            shutil.which("ulvo"),
+            str(Path.home() / "scoop" / "apps" / "ulvo" / "current" / "ulvo.exe"),
+            str(Path.home() / "scoop" / "shims" / "ulvo.exe"),
+        ]
+        for c in candidates:
+            if c and Path(c).is_file():
+                return str(Path(c))
+        return None
+
+    def get_ulvo_session_id(self) -> Optional[str]:
+        if self._ulvo_session is not None:
+            return self._ulvo_session.session_id or self._ulvo_session.last_closed_session_id
+        return None
+
+    def preflight_scenario_capabilities(self, scenario: DogfoodScenario) -> Dict[str, Any]:
+        """Target- and scenario-specific capability preflight (U-05)."""
+        cap = self.capabilities()
+        supported_set = set(cap.supported_actions)
+        visual_ok = bool(cap.details.get("visual_observation_available", False))
+        lane = scenario.execution.launch_lane.value if scenario.execution.launch_lane else (
+            LaunchLane.ULVO_SOURCE_LAUNCH.value if scenario.execution.runtime_provider == "ulvo" else LaunchLane.DIRECT_NATIVE_LAUNCH.value
+        )
+        items: List[Dict[str, Any]] = []
+        blocked_reasons: List[str] = []
+        degraded_warnings: List[str] = []
+
+        if not cap.available:
+            msg = f"Windows interactive desktop/UIA unavailable: {self._uia_probe.get('reason', 'unknown')}"
+            blocked_reasons.append(msg)
+            items.append({"kind": "host", "id": "interactive_desktop", "status": CapabilityStatus.BLOCKED.value, "reason": msg})
+        else:
+            items.append({"kind": "host", "id": "interactive_desktop", "status": CapabilityStatus.VERIFIED_SUPPORTED.value})
+
+        # Launch-lane specific checks
+        if lane == LaunchLane.ULVO_SOURCE_LAUNCH.value:
+            ulvo_bin = self._resolve_ulvo_binary(scenario.execution.ulvo_bin)
+            proj_root_str = scenario.execution.ulvo_project_root or scenario.target.repository_path or scenario.target.working_dir
+            proj_root = Path(proj_root_str) if proj_root_str else None
+            if not ulvo_bin:
+                msg = "ULVO_SOURCE_LAUNCH requires a resolvable ulvo executable (ulvo_bin, ULVO_BIN, or PATH)"
+                blocked_reasons.append(msg)
+                items.append({"kind": "launch_lane", "id": lane, "status": CapabilityStatus.BLOCKED.value, "reason": msg})
+            elif proj_root is None or not (proj_root / ".ulvo" / "manifest.toml").is_file():
+                msg = f"ULVO_SOURCE_LAUNCH requires .ulvo/manifest.toml under project root ({proj_root_str!r})"
+                blocked_reasons.append(msg)
+                items.append({"kind": "launch_lane", "id": lane, "status": CapabilityStatus.BLOCKED.value, "reason": msg})
+            else:
+                items.append({"kind": "launch_lane", "id": lane, "status": CapabilityStatus.VERIFIED_SUPPORTED.value, "ulvo_bin": ulvo_bin, "project_root": str(proj_root)})
+        elif lane in {LaunchLane.FROZEN_PACKAGED_LAUNCH.value, LaunchLane.INSTALLED_APPLICATION_LAUNCH.value}:
+            exe_str = scenario.target.executable
+            if exe_str and "{" not in exe_str and not Path(exe_str).is_file():
+                msg = f"{lane} executable not found: {exe_str}"
+                blocked_reasons.append(msg)
+                items.append({"kind": "launch_lane", "id": lane, "status": CapabilityStatus.BLOCKED.value, "reason": msg})
+            else:
+                items.append({"kind": "launch_lane", "id": lane, "status": CapabilityStatus.VERIFIED_SUPPORTED.value})
+        else:
+            items.append({"kind": "launch_lane", "id": lane, "status": CapabilityStatus.VERIFIED_SUPPORTED.value})
+
+        # Step-by-step capability check
+        all_steps = list(scenario.setup_steps) + list(scenario.steps)
+        for st in all_steps:
+            if st.action in HTTP_ONLY_ACTIONS or st.action not in supported_set:
+                msg = f"Step '{st.id}' action '{st.action}' is unsupported by desktop provider"
+                blocked_reasons.append(msg)
+                items.append({"kind": "step", "id": st.id, "action": st.action, "status": CapabilityStatus.UNSUPPORTED.value, "reason": msg})
+            elif st.action == "capture_screenshot" and not visual_ok:
+                msg = f"Step '{st.id}' capture_screenshot degraded: pillow/numpy unavailable"
+                if scenario.evidence.require_screenshots:
+                    blocked_reasons.append(msg)
+                    items.append({"kind": "step", "id": st.id, "action": st.action, "status": CapabilityStatus.BLOCKED.value, "reason": msg})
+                else:
+                    degraded_warnings.append(msg)
+                    items.append({"kind": "step", "id": st.id, "action": st.action, "status": CapabilityStatus.DEGRADED.value, "reason": msg})
+            elif st.action == "observe_scrollback":
+                msg = "observe_scrollback inspects visible viewport only without target accessibility/logging"
+                degraded_warnings.append(msg)
+                items.append({"kind": "step", "id": st.id, "action": st.action, "status": CapabilityStatus.DEGRADED.value, "reason": msg})
+            else:
+                items.append({"kind": "step", "id": st.id, "action": st.action, "status": CapabilityStatus.VERIFIED_SUPPORTED.value})
+
+        # Assertion capability check
+        for a in scenario.assertions:
+            if a.type in {"visual_diff_changed", "template_match"} and not visual_ok:
+                msg = f"Assertion '{a.id}' ({a.type}) blocked: pillow/numpy unavailable"
+                blocked_reasons.append(msg)
+                items.append({"kind": "assertion", "id": a.id, "type": a.type, "status": CapabilityStatus.BLOCKED.value, "reason": msg})
+            else:
+                items.append({"kind": "assertion", "id": a.id, "type": a.type, "status": CapabilityStatus.VERIFIED_SUPPORTED.value})
+
+        return {
+            "provider": self.name,
+            "launch_lane": lane,
+            "backend": scenario.execution.desktop_backend,
+            "allowed": len(blocked_reasons) == 0,
+            "blocked_reasons": blocked_reasons,
+            "degraded_warnings": degraded_warnings,
+            "items": items,
+        }
 
     def capabilities(self) -> ProviderCapabilityReport:
         uia_ok = bool(self._uia_probe.get("available", False))
@@ -367,6 +478,24 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
         self._allowed_pids = []
         if self.active_backend == "webview2_cdp":
             time.sleep(0.5)
+        if self._ulvo_session is not None:
+            time.sleep(0.3)
+            sid_before = self._ulvo_session.session_id or self._ulvo_session.last_closed_session_id
+            ulvo_report = self._ulvo_session.close()
+            res["ulvo_session_id"] = sid_before
+            res["ulvo_close_report"] = ulvo_report
+            res["ulvo_cleanup_verdict"] = (ulvo_report or {}).get("cleanup_verdict")
+            res["ulvo_post_close_verified"] = (ulvo_report or {}).get("post_close_verified")
+            if self._ulvo_session.cleanup_state != "CLEANUP_CONFIRMED":
+                res["cleanup_state"] = CleanupState.CLEANUP_UNCONFIRMED.value
+                err_txt = (ulvo_report or {}).get("error") or "ULVO session cleanup unconfirmed"
+                res["errors"].append(f"ULVO session close unconfirmed ({sid_before}): {err_txt}")
+            else:
+                res["cleanup_state"] = (
+                    CleanupState.CLEANUP_CONFIRMED.value
+                    if (not res.get("residual_pids") and not res.get("errors"))
+                    else CleanupState.CLEANUP_FAILED.value
+                )
         return res
 
     def _launch_internal(
@@ -390,13 +519,62 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
             env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"--remote-debugging-port={port}"
             env["WEBVIEW2_USER_DATA_FOLDER"] = str(wv_data)
 
-        handle = ManagedProcessHandle([str(exe_path), *args], cwd=cwd, env=env)
-        self._managed_handles.append(handle)
-        binding, bind_err = bind_process_identity(
-            handle.pid,
-            expected_executable=str(exe_path),
-            expected_sha256=scenario.target.executable_sha256,
+        lane = scenario.execution.launch_lane.value if scenario.execution.launch_lane else (
+            LaunchLane.ULVO_SOURCE_LAUNCH.value if scenario.execution.runtime_provider == "ulvo" else LaunchLane.DIRECT_NATIVE_LAUNCH.value
         )
+        self._active_launch_lane = lane
+        ulvo_meta: Dict[str, Any] = {}
+
+        if lane == LaunchLane.ULVO_SOURCE_LAUNCH.value:
+            ulvo_bin = self._resolve_ulvo_binary(scenario.execution.ulvo_bin)
+            if not ulvo_bin:
+                return {"ok": False, "verdict": DogfoodVerdict.BLOCKED, "error": "ULVO_SOURCE_LAUNCH: ulvo executable not found"}
+            proj_root_str = scenario.execution.ulvo_project_root or scenario.target.repository_path or str(cwd)
+            proj_root = Path(proj_root_str)
+            ulvo_ev = disposable_dir / "ulvo_session"
+            ulvo_ev.mkdir(parents=True, exist_ok=True)
+            ulvo_sess = UlvoExecutionSession(
+                ulvo_bin=ulvo_bin,
+                ulvo_env=env,
+                project_root=proj_root,
+                evidence_dir=ulvo_ev,
+                timeout_seconds=min(timeout_s, 120.0),
+            )
+            try:
+                sess_rec = ulvo_sess.start()
+            except Exception as exc:
+                return {"ok": False, "verdict": DogfoodVerdict.BLOCKED, "error": f"ULVO_SOURCE_LAUNCH session start failed: {exc}"}
+            self._ulvo_session = ulvo_sess
+            ulvo_meta = {
+                "ulvo_session_id": ulvo_sess.session_id,
+                "ulvo_runtime_executable": sess_rec.get("runtime_executable"),
+                "ulvo_materialized_path": sess_rec.get("materialized_path"),
+                "ulvo_project_root": str(proj_root),
+            }
+            target_cmd_exe = str(exe_path)
+            if exe_path.name.lower() in {"python", "python.exe", "python3"}:
+                mat_path = sess_rec.get("materialized_path")
+                if mat_path:
+                    cand_py = Path(mat_path) / "Scripts" / "python.exe"
+                    if cand_py.is_file():
+                        target_cmd_exe = str(cand_py)
+                        ulvo_meta["ulvo_materialized_python"] = target_cmd_exe
+                    else:
+                        target_cmd_exe = "python"
+                else:
+                    target_cmd_exe = "python"
+            launch_argv = ulvo_sess.build_session_exec_argv([target_cmd_exe, *args])
+            handle = ManagedProcessHandle(launch_argv, cwd=cwd, env=env)
+            self._managed_handles.append(handle)
+            binding, bind_err = bind_process_identity(handle.pid, expected_executable=ulvo_bin)
+        else:
+            handle = ManagedProcessHandle([str(exe_path), *args], cwd=cwd, env=env)
+            self._managed_handles.append(handle)
+            binding, bind_err = bind_process_identity(
+                handle.pid,
+                expected_executable=str(exe_path),
+                expected_sha256=scenario.target.executable_sha256,
+            )
         if bind_err or binding is None:
             self.close()
             return {"ok": False, "verdict": DogfoodVerdict.FAILED, "error": bind_err or "Process identity verification failed"}
@@ -414,7 +592,7 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
             self._cdp = LoopbackCdpClient(ws_url, timeout=min(timeout_s, 20.0))
             self._window_title = str((target_meta or {}).get("title", ""))
         else:
-            deadline = time.monotonic() + min(timeout_s, 15.0)
+            deadline = time.monotonic() + min(timeout_s, 25.0 if lane == LaunchLane.ULVO_SOURCE_LAUNCH.value else 15.0)
             found_win = None
             while time.monotonic() < deadline:
                 wres = _run_uia_ps({"op": "discover_windows", "pid": handle.pid, "window_title_contains": title_hint}, timeout=8.0)
@@ -455,6 +633,8 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
             "window_hwnd": self._window_hwnd,
             "window_title": self._window_title,
             "backend": self.active_backend,
+            "launch_lane": lane,
+            **ulvo_meta,
         }
         self._last_observation.update(obs)
         return {"ok": True, "observation": obs}
@@ -497,8 +677,8 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                 step, scenario, variables, disposable_dir, evidence_dir, timeout_s
             )
         if step.action == "sleep":
-            time.sleep(min(float(step.params.get("seconds", 0.2)), timeout_s))
-            return _mk(DogfoodVerdict.PASSED)
+            interrupted = self.interruptible_sleep(min(float(step.params.get("seconds", 0.2)), timeout_s))
+            return _mk(DogfoodVerdict.CANCELLED if interrupted else DogfoodVerdict.PASSED)
         if not self.capabilities().available:
             return _mk(DogfoodVerdict.BLOCKED, err="Windows desktop interaction is unavailable in this session")
 

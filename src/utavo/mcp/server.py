@@ -33,6 +33,7 @@ _EXECUTION_TOOLS = {
     "dogfood_approve_scenario",
     "dogfood_run_scenario",
     "dogfood_cancel_run",
+    "dogfood_reconcile_run",
 }
 
 
@@ -785,6 +786,30 @@ def _tool_definitions() -> List[Dict[str, Any]]:
             "annotations": {"readOnlyHint": True, "destructiveHint": False},
         },
         {
+            "name": "dogfood_run_status",
+            "description": "Inspect durable lifecycle state, worker liveness, and action journal for a dogfood run (read-only).",
+            "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"], "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "dogfood_list_active_runs",
+            "description": "List currently active or reconciliation-required dogfood runs (read-only).",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "dogfood_reattach_run",
+            "description": "Reattach read-only to an active or persisted dogfood run without replaying side effects.",
+            "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"], "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "dogfood_reconcile_run",
+            "description": "Conservatively reconcile an interrupted dogfood run without replaying side effects (requires --allow-execution).",
+            "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"], "additionalProperties": False},
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
             "name": "dogfood_audit_run",
             "description": "Independently audit persisted Flight Recorder evidence completeness and verdict consistency for a dogfood run.",
             "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"], "additionalProperties": False},
@@ -1162,6 +1187,14 @@ class UtavoMcpServer:
             return gw.dogfood_get_timeline(str(a["run_id"]))
         if name == "dogfood_audit_run":
             return gw.dogfood_audit_run(str(a["run_id"]))
+        if name == "dogfood_run_status":
+            return gw.dogfood_run_status(str(a["run_id"]))
+        if name == "dogfood_list_active_runs":
+            return gw.dogfood_list_active_runs()
+        if name == "dogfood_reattach_run":
+            return gw.dogfood_reattach_run(str(a["run_id"]))
+        if name == "dogfood_reconcile_run":
+            return gw.dogfood_reconcile_run(str(a["run_id"]))
         return gw._err(name, GatewayErrorCode.UNSUPPORTED_OPERATION, f"Unhandled tool: {name!r}")
 
     def _wrap_tool_result(self, resp: GatewayResponse) -> Dict[str, Any]:

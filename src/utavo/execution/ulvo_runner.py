@@ -920,8 +920,10 @@ class UlvoExecutionSession:
         self.evidence_dir = evidence_dir
         self.timeout_seconds = timeout_seconds
         self.session_id: Optional[str] = None
+        self.last_closed_session_id: Optional[str] = None
         self.session_record: Optional[Dict[str, Any]] = None
         self.close_report: Optional[Dict[str, Any]] = None
+        self.cleanup_state: str = "PENDING"
 
     def start(self) -> Dict[str, Any]:
         proc = subprocess.run(
@@ -961,23 +963,145 @@ class UlvoExecutionSession:
             session_id=self.session_id,
         )
 
-    def close(self) -> Optional[Dict[str, Any]]:
+    def build_session_exec_argv(self, target_argv: List[str]) -> List[str]:
         if not self.session_id:
-            return None
+            raise RuntimeError("UlvoExecutionSession is not started.")
+        return [self.ulvo_bin, "session", "exec", self.session_id, "--", *target_argv]
+
+    def _verify_session_absent(self, sid: str, *, timeout_seconds: float = 15.0) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+        """Post-close read-only check via `ulvo --json session ls` (U-03 / L-01)."""
+        try:
+            proc = subprocess.run(
+                [self.ulvo_bin, "--json", "session", "ls"],
+                env=self.ulvo_env,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+            )
+        except Exception as exc:
+            return False, None, f"post-close session ls error: {exc}"
+        if proc.returncode != 0:
+            return False, None, f"post-close session ls failed (rc={proc.returncode}): {(proc.stderr or proc.stdout).strip()}"
+        raw = (proc.stdout or "").strip()
+        if not raw:
+            return True, None, None
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            return False, None, f"post-close session ls malformed JSON: {exc}"
+        sessions = parsed if isinstance(parsed, list) else parsed.get("sessions", []) if isinstance(parsed, dict) else []
+        for s in sessions:
+            if isinstance(s, dict) and s.get("session_id") == sid:
+                return False, s, f"session {sid} still present in ulvo session ls with status={s.get('status')}"
+        return True, None, None
+
+    def close(self, *, timeout_seconds: float = 60.0) -> Optional[Dict[str, Any]]:
+        """Close the active ULVO session with fail-closed verdict & post-close verification (U-03 / L-01).
+
+        Preserves `self.session_id` whenever close fails, times out, returns malformed JSON,
+        reports a non-RECLAIMED_SUCCESS verdict, retains instances, or fails post-close absence check.
+        """
+        if not self.session_id:
+            return self.close_report
         sid = self.session_id
-        self.session_id = None
-        proc = subprocess.run(
-            [self.ulvo_bin, "--json", "session", "close", sid],
-            env=self.ulvo_env,
-            capture_output=True,
-            text=True,
-            timeout=60.0,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
+        report: Dict[str, Any] = {
+            "session_id": sid,
+            "cleanup_state": "CLEANUP_UNCONFIRMED",
+            "cleanup_verdict": None,
+            "post_close_verified": False,
+            "retained_instances": [],
+            "retention_reason": None,
+            "returncode": None,
+            "error": None,
+        }
+        try:
+            proc = subprocess.run(
+                [self.ulvo_bin, "--json", "session", "close", sid],
+                env=self.ulvo_env,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+            )
+        except Exception as exc:
+            report["error"] = f"ulvo session close exception: {exc}"
+            self.cleanup_state = "CLEANUP_UNCONFIRMED"
+            self.close_report = report
+            return self.close_report
+
+        report["returncode"] = proc.returncode
+        raw_out = (proc.stdout or "").strip()
+        raw_err = (proc.stderr or "").strip()
+        parsed: Optional[Dict[str, Any]] = None
+        if raw_out:
             try:
-                self.close_report = json.loads(proc.stdout.strip())
-            except json.JSONDecodeError:
-                self.close_report = {"raw": proc.stdout.strip()}
+                loaded = json.loads(raw_out)
+                if isinstance(loaded, dict):
+                    parsed = loaded
+            except json.JSONDecodeError as exc:
+                report["error"] = f"malformed close JSON: {exc}"
+                report["raw"] = raw_out
+
+        # Handle idempotent retry when session was already reclaimed
+        if proc.returncode != 0:
+            err_msg = (parsed.get("error") if isinstance(parsed, dict) else None) or raw_err or raw_out
+            if err_msg and "not found" in str(err_msg).lower():
+                absent, _rec, ls_err = self._verify_session_absent(sid)
+                if absent:
+                    report["cleanup_verdict"] = "ALREADY_RECLAIMED"
+                    report["post_close_verified"] = True
+                    report["cleanup_state"] = "CLEANUP_CONFIRMED"
+                    self.cleanup_state = "CLEANUP_CONFIRMED"
+                    self.last_closed_session_id = sid
+                    self.session_id = None
+                    self.close_report = report
+                    return self.close_report
+                report["error"] = ls_err or str(err_msg)
+            else:
+                report["error"] = f"ulvo session close failed (rc={proc.returncode}): {err_msg}"
+            self.cleanup_state = "CLEANUP_UNCONFIRMED"
+            self.close_report = report
+            return self.close_report
+
+        if parsed is None:
+            report["error"] = report["error"] or "ulvo session close returned empty or non-object JSON"
+            self.cleanup_state = "CLEANUP_UNCONFIRMED"
+            self.close_report = report
+            return self.close_report
+
+        verdict = parsed.get("cleanup_verdict")
+        retained = parsed.get("retained_instances") or []
+        report.update(parsed)
+        report["cleanup_verdict"] = verdict
+        report["retained_instances"] = list(retained) if isinstance(retained, list) else [retained]
+        report["retention_reason"] = parsed.get("retention_reason")
+
+        if verdict != "RECLAIMED_SUCCESS" or len(report["retained_instances"]) > 0:
+            report["cleanup_state"] = "CLEANUP_UNCONFIRMED"
+            report["error"] = (
+                f"unconfirmed ULVO cleanup verdict={verdict!r}, "
+                f"retained_instances={report['retained_instances']!r}, "
+                f"retention_reason={report['retention_reason']!r}"
+            )
+            self.cleanup_state = "CLEANUP_UNCONFIRMED"
+            self.close_report = report
+            return self.close_report
+
+        absent, still_rec, ls_err = self._verify_session_absent(sid)
+        report["post_close_verified"] = bool(absent)
+        if not absent:
+            report["cleanup_state"] = "CLEANUP_UNCONFIRMED"
+            report["post_close_session_record"] = still_rec
+            report["error"] = ls_err or f"session {sid} still active after close"
+            self.cleanup_state = "CLEANUP_UNCONFIRMED"
+            self.close_report = report
+            return self.close_report
+
+        report["cleanup_state"] = "CLEANUP_CONFIRMED"
+        report["error"] = None
+        self.cleanup_state = "CLEANUP_CONFIRMED"
+        self.last_closed_session_id = sid
+        self.session_id = None
+        self.close_report = report
         return self.close_report
 
     def __enter__(self) -> "UlvoExecutionSession":

@@ -545,6 +545,37 @@ class FlightRecorder:
                 self._write_json(last_dir / "sentinel_verification.json", sentinel_asserts)
 
     def finalize(self, run: DogfoodRun) -> Dict[str, Any]:
+        corr_steps: List[Dict[str, Any]] = []
+        shots_by_step: Dict[str, List[Dict[str, Any]]] = {}
+        for sh in run.screenshots:
+            shots_by_step.setdefault(sh.step_id, []).append({
+                "artifact_id": sh.artifact_id,
+                "capture_scope": sh.capture_scope,
+                "sha256": sh.sha256,
+                "validity_status": sh.validity_status,
+            })
+        for idx, sr in enumerate(run.step_results, start=1):
+            corr_steps.append({
+                "step_index": idx,
+                "step_id": sr.step_id,
+                "action_id": f"{run.run_id}-act-{idx:03d}",
+                "action": sr.action,
+                "verdict": sr.verdict.value,
+                "screenshots": shots_by_step.get(sr.step_id, []),
+            })
+        self._write_json(
+            self.evidence_dir / "correlation_map.json",
+            {
+                "schema_version": 1,
+                "run_id": run.run_id,
+                "scenario_id": run.scenario_id,
+                "lifecycle_state": run.lifecycle_state.value,
+                "cleanup_state": run.cleanup_state.value,
+                "launch_lane": run.launch_lane,
+                "ulvo_session_id": run.ulvo_session_id,
+                "steps": corr_steps,
+            },
+        )
         """Write run_metadata.json, screenshot_provenance.json, evidence_governance.json, and report.md."""
         self._write_json(
             self.evidence_dir / "screenshot_provenance.json",

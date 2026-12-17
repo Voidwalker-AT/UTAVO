@@ -1,4 +1,4 @@
-﻿"""SQLite-backed DogfoodService integrating scenarios, approvals, execution, evidence, and coverage."""
+"""SQLite-backed DogfoodService integrating scenarios, approvals, execution, evidence, and coverage."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from .models import (
     utc_now_iso,
     validate_scenario_dict,
 )
+from .durable_store import DurableDogfoodStore
 from .orchestrator import DogfoodOrchestrator, request_run_cancellation
 from .providers import create_interaction_provider, discover_dogfood_providers
 
@@ -37,6 +38,7 @@ class DogfoodService:
         self.db = db
         self.db.connect()
         self.protected_paths = list(protected_paths)
+        self.store = DurableDogfoodStore(db.db_path)
 
     def capabilities(self) -> Dict[str, Any]:
         providers = [p.model_dump(mode="json") for p in discover_dogfood_providers()]
@@ -188,15 +190,36 @@ class DogfoodService:
         disposable_base: Optional[Path] = None,
         run_id: Optional[str] = None,
     ) -> DogfoodRun:
-        rec = self.get_scenario(scenario_id)
-        if not rec:
-            raise ValueError(f"Scenario not found: {scenario_id}")
-        scenario = DogfoodScenario.model_validate(rec["scenario"])
-        apr_dict = self.get_latest_approval(scenario_id)
+        if str(self.db.db_path) != ":memory:":
+            import sqlite3 as _sqlite3
+            _c = _sqlite3.connect(str(self.db.db_path), timeout=5.0)
+            _c.row_factory = _sqlite3.Row
+            try:
+                _srow = _c.execute("SELECT scenario_json FROM dogfood_scenarios WHERE id = ?", (scenario_id,)).fetchone()
+                if not _srow:
+                    raise ValueError(f"Scenario not found: {scenario_id}")
+                scenario = DogfoodScenario.model_validate_json(_srow["scenario_json"])
+                _arow = _c.execute("SELECT * FROM dogfood_approvals WHERE scenario_id = ? ORDER BY approved_at DESC LIMIT 1", (scenario_id,)).fetchone()
+                if _arow:
+                    apr_dict = dict(_arow)
+                    apr_dict["valid"] = bool(apr_dict["valid"])
+                else:
+                    apr_dict = None
+            finally:
+                _c.close()
+        else:
+            rec = self.get_scenario(scenario_id)
+            if not rec:
+                raise ValueError(f"Scenario not found: {scenario_id}")
+            scenario = DogfoodScenario.model_validate(rec["scenario"])
+            apr_dict = self.get_latest_approval(scenario_id)
         approval = ScenarioApproval.model_validate(apr_dict) if apr_dict else None
         orch = DogfoodOrchestrator(self.db.db_path, protected_paths=self.protected_paths)
         run = orch.execute(scenario, approval=approval, run_id=run_id, disposable_base=disposable_base)
-        self._persist_run(run)
+        if str(self.db.db_path) == ":memory:":
+            self._persist_run(run)
+        else:
+            self.store.upsert_run_snapshot(run)
         return run
 
     def _persist_run(self, run: DogfoodRun) -> None:
@@ -220,8 +243,50 @@ class DogfoodService:
         )
         self.db.commit()
 
-    def cancel_run(self, run_id: str) -> Dict[str, Any]:
-        return {"run_id": run_id, "cancel_signalled": request_run_cancellation(run_id)}
+    def cancel_run(
+        self,
+        run_id: str,
+        *,
+        reason: str = "operator_cancel",
+        requested_by: str = "operator",
+    ) -> Dict[str, Any]:
+        in_proc = request_run_cancellation(run_id)
+        durable_res = self.store.request_cancel(run_id, reason=reason, requested_by=requested_by)
+        signalled = bool(in_proc or durable_res.get("cancel_signalled"))
+        return {
+            **durable_res,
+            "run_id": run_id,
+            "in_process_signalled": in_proc,
+            "cancel_signalled": signalled,
+        }
+
+    def get_run_status(self, run_id: str) -> Optional[Dict[str, Any]]:
+        return self.store.get_run_status(run_id)
+
+    def list_active_runs(self) -> List[Dict[str, Any]]:
+        return self.store.list_active_runs()
+
+    def reattach_run(self, run_id: str) -> Dict[str, Any]:
+        status = self.store.get_run_status(run_id)
+        run = self.get_run(run_id)
+        if status is None and run is None:
+            raise ValueError(f"Dogfood run not found: {run_id}")
+        return {
+            "run_id": run_id,
+            "reattached": True,
+            "auto_replayed": False,
+            "status": status,
+            "run": run.model_dump(mode="json") if run is not None else None,
+        }
+
+    def reconcile_run(
+        self,
+        run_id: str,
+        *,
+        ulvo_bin: Optional[str] = None,
+        ulvo_env: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        return self.store.reconcile_interrupted_run(run_id, ulvo_bin=ulvo_bin, ulvo_env=ulvo_env)
 
     def get_run(self, run_id: str) -> Optional[DogfoodRun]:
         row = self.db.execute("SELECT run_json FROM dogfood_runs WHERE run_id = ?", (run_id,)).fetchone()

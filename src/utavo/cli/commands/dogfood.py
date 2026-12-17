@@ -1,6 +1,8 @@
-﻿"""CLI commands for UTAVO Dogfood Engine (`utavo dogfood ...`)."""
+"""CLI commands for UTAVO Dogfood Engine (`utavo dogfood ...`)."""
 
 from __future__ import annotations
+
+import json
 
 import base64
 from pathlib import Path
@@ -326,3 +328,69 @@ def audit_cmd(
         echo_json(res)
         return
     typer.echo(f"Audit for {run_id}: status={res['status']} complete={res['complete']} errors={res['error_count']} warnings={res['warning_count']}")
+
+
+@dogfood_app.command("run-status")
+def run_status_cmd(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(..., help="Dogfood run ID."),
+    json_out: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Inspect durable lifecycle status, worker liveness, and action journal for a run."""
+    st = _svc(ctx).get_run_status(run_id)
+    if st is None:
+        typer.echo(f"Dogfood run lifecycle not found: {run_id}", err=True)
+        raise typer.Exit(code=1)
+    if json_out:
+        typer.echo(json.dumps(st, indent=2))
+    else:
+        typer.echo(f"{run_id}: state={st['lifecycle_state']} cleanup={st['cleanup_state']} worker_alive={st['worker_alive']} needs_reconciliation={st['needs_reconciliation']}")
+
+
+@dogfood_app.command("active-runs")
+def active_runs_cmd(
+    ctx: typer.Context,
+    json_out: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """List active or reconciliation-required dogfood runs."""
+    items = _svc(ctx).list_active_runs()
+    if json_out:
+        typer.echo(json.dumps({"active_runs": items, "count": len(items)}, indent=2))
+    else:
+        typer.echo(f"Active/pending dogfood runs: {len(items)}")
+        for item in items:
+            typer.echo(f"  {item['run_id']}  state={item['lifecycle_state']}  worker_alive={item['worker_alive']}  needs_reconciliation={item['needs_reconciliation']}")
+
+
+@dogfood_app.command("reattach")
+def reattach_cmd(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(..., help="Dogfood run ID."),
+    json_out: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Reattach read-only to a persisted or active dogfood run without auto-replaying actions."""
+    try:
+        res = _svc(ctx).reattach_run(run_id)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1)
+    if json_out:
+        typer.echo(json.dumps(res, indent=2))
+    else:
+        st = res.get("status") or {}
+        typer.echo(f"Reattached to {run_id}: state={st.get('lifecycle_state')} auto_replayed=False")
+
+
+@dogfood_app.command("reconcile")
+def reconcile_cmd(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(..., help="Dogfood run ID."),
+    json_out: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Conservatively reconcile an interrupted dogfood run without replaying side effects."""
+    res = _svc(ctx).reconcile_run(run_id)
+    if json_out:
+        typer.echo(json.dumps(res, indent=2))
+    else:
+        typer.echo(f"Reconcile {run_id}: reconciled={res.get('reconciled')} state={res.get('new_lifecycle_state', res.get('status'))}")
+

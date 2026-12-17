@@ -12,10 +12,13 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from .assertions import evaluate_assertion, snapshot_directory
 from .auditor import audit_run_evidence
+from .durable_store import DurableDogfoodStore, get_process_creation_time
 from .evidence import get_run_evidence_dir, persist_run_evidence, record_screenshot_provenance
 from .models import (
     AssertionResult,
     CleanupReceipt,
+    CleanupState,
+    RunLifecycleState,
     DogfoodRun,
     DogfoodScenario,
     DogfoodVerdict,
@@ -81,8 +84,18 @@ class DogfoodOrchestrator:
         )
         prov_identity: ProviderIdentity = provider.identity()
 
+        store = DurableDogfoodStore(self.db_path)
+        worker_pid = os.getpid()
+        worker_ct = get_process_creation_time(worker_pid)
+        provider.set_cancel_event(cancel_ev)
+
         run = DogfoodRun(
             run_id=run_id,
+            lifecycle_state=RunLifecycleState.STARTING,
+            cleanup_state=CleanupState.PENDING,
+            launch_lane=scenario.execution.launch_lane.value if scenario.execution.launch_lane else None,
+            worker_pid=worker_pid,
+            worker_pid_creation_time=worker_ct,
             scenario_id=scenario.id,
             scenario_name=scenario.name,
             scenario_hash=scenario.compute_hash(),
@@ -123,6 +136,9 @@ class DogfoodOrchestrator:
 
         def _finish_early(verdict: DogfoodVerdict, err_cls: str) -> DogfoodRun:
             run.verdict = verdict
+            run.lifecycle_state = RunLifecycleState.BLOCKED if verdict == DogfoodVerdict.BLOCKED else RunLifecycleState.FAILED
+            run.cleanup_state = CleanupState.CLEANUP_CONFIRMED
+            run.cleanup_receipt.cleanup_state = CleanupState.CLEANUP_CONFIRMED
             run.finished_at = utc_now_iso()
             run.duration_ms = (time.monotonic() - t_start) * 1000.0
             recorder.record_assertions(run.assertion_results)
@@ -130,6 +146,8 @@ class DogfoodOrchestrator:
             recorder.finalize(run)
             persist_run_evidence(evidence_dir, scenario, run, {}, {})
             run.evidence_audit = audit_run_evidence(evidence_dir)
+            store.update_lifecycle(run_id, lifecycle_state=run.lifecycle_state, cleanup_state=run.cleanup_state)
+            store.upsert_run_snapshot(run)
             return run
 
         if depth > MAX_SELF_DOGFOOD_DEPTH:
@@ -167,11 +185,28 @@ class DogfoodOrchestrator:
             provider.cleanup(disposable_dir, remove_disposable=scenario.cleanup.remove_owned_disposable_state)
             return _finish_early(DogfoodVerdict.BLOCKED, "SAFETY_OR_APPROVAL_BLOCKED")
 
-        # 4. Preflight
+        # Persist run + lifecycle record BEFORE any preflight/target side effects (U-02)
+        store.create_lifecycle(
+            run_id=run_id,
+            scenario_id=scenario.id,
+            evidence_dir=evidence_dir,
+            disposable_dir=disposable_dir,
+            worker_pid=worker_pid,
+            worker_pid_creation_time=worker_ct,
+        )
+        store.upsert_run_snapshot(run)
+
+        # 4. Preflight (provider + target/scenario-specific capability preflight U-05)
         ok_pre, pre_msg = provider.preflight(scenario)
+        cap_pre = provider.preflight_scenario_capabilities(scenario)
+        run.preflight_report = cap_pre
+        if ok_pre and not cap_pre.get("allowed", True):
+            ok_pre = False
+            reasons = cap_pre.get("blocked_reasons") or ["Scenario capability preflight blocked"]
+            pre_msg = "; ".join(str(r) for r in reasons)
         recorder.emit(
             "PRECONDITION_CHECKED",
-            details={"check": "provider_preflight", "ok": ok_pre, "message": pre_msg},
+            details={"check": "provider_preflight", "ok": ok_pre, "message": pre_msg, "capability_preflight": cap_pre},
             error_classification=None if ok_pre else "PREFLIGHT_BLOCKED",
         )
         if not ok_pre:
@@ -182,6 +217,32 @@ class DogfoodOrchestrator:
         with _ACTIVE_LOCK:
             _ACTIVE_PROVIDERS[run_id] = provider
             _CANCEL_FLAGS[run_id] = cancel_ev
+
+        # Transition lifecycle to RUNNING and start durable cross-process cancellation watcher (U-01)
+        run.lifecycle_state = RunLifecycleState.RUNNING
+        store.update_lifecycle(run_id, lifecycle_state=RunLifecycleState.RUNNING, disposable_dir=disposable_dir)
+        store.upsert_run_snapshot(run)
+
+        _stop_watcher = threading.Event()
+
+        def _watch_durable_cancel() -> None:
+            while not _stop_watcher.wait(0.1):
+                try:
+                    req, req_at = store.is_cancel_requested(run_id)
+                    if req:
+                        run.cancel_requested_at = req_at or utc_now_iso()
+                        if not cancel_ev.is_set():
+                            cancel_ev.set()
+                            try:
+                                provider.cancel()
+                            except Exception:
+                                pass
+                        return
+                except Exception:
+                    pass
+
+        _watcher_thread = threading.Thread(target=_watch_durable_cancel, name=f"utavo-cancel-{run_id}", daemon=True)
+        _watcher_thread.start()
 
         variables: Dict[str, str] = {
             "disposable_dir": str(disposable_dir),
@@ -267,13 +328,48 @@ class DogfoodOrchestrator:
                         except Exception:
                             pass
 
+                store.record_action_intent(
+                    run_id=run_id,
+                    action_id=action_id,
+                    step_id=step.id,
+                    step_index=idx1,
+                    action=step.action,
+                    intent={"action": step.action, "description": step.description, "phase": step.phase},
+                )
+                store.update_lifecycle(
+                    run_id,
+                    current_step_id=step.id,
+                    current_action_id=action_id,
+                    owned_pids=provider.get_owned_pids(),
+                    ulvo_session_id=provider.get_ulvo_session_id(),
+                )
                 recorder.emit("ACTION_PLANNED", step_id=step.id, action_id=action_id, details={"action": step.action, "description": step.description})
+                store.record_action_dispatched(run_id, action_id)
                 recorder.emit("ACTION_DISPATCHED", step_id=step.id, action_id=action_id, details={"action": step.action})
 
                 if step.action == "capture_screenshot" and screenshot_count >= scenario.evidence.max_screenshots:
                     sr = StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.BLOCKED, error=f"Screenshot retention limit ({scenario.evidence.max_screenshots}) reached")
                 else:
                     sr = provider.execute_action(step, scenario, variables, disposable_dir, evidence_dir, step_timeout)
+
+                if sr.verdict == DogfoodVerdict.CANCELLED or cancel_ev.is_set():
+                    run.cancelled = True
+                store.record_action_receipt(
+                    run_id=run_id,
+                    action_id=action_id,
+                    receipt={"verdict": sr.verdict.value, "duration_ms": round(sr.duration_ms, 2), "exit_code": sr.exit_code},
+                    verdict=sr.verdict.value,
+                    error=sr.error,
+                    cancelled=(sr.verdict == DogfoodVerdict.CANCELLED),
+                )
+                ulvo_sid_now = provider.get_ulvo_session_id()
+                if ulvo_sid_now:
+                    run.ulvo_session_id = ulvo_sid_now
+                store.update_lifecycle(
+                    run_id,
+                    owned_pids=provider.get_owned_pids(),
+                    ulvo_session_id=ulvo_sid_now,
+                )
 
                 recorder.emit(
                     "ACTION_COMPLETED",
@@ -415,20 +511,39 @@ class DogfoodOrchestrator:
             aborted_verdict = DogfoodVerdict.ERROR
             run.errors.append(f"Unhandled orchestrator error: {exc}")
         finally:
+            _stop_watcher.set()
+            _watcher_thread.join(timeout=1.0)
+            store.update_lifecycle(run_id, cleanup_state=CleanupState.IN_PROGRESS)
             recorder.emit("CLEANUP_STARTED")
             clean_res = provider.cleanup(
                 disposable_dir,
                 remove_disposable=scenario.cleanup.remove_owned_disposable_state,
             )
+            raw_cstate = clean_res.get("cleanup_state")
+            if raw_cstate and raw_cstate in {c.value for c in CleanupState}:
+                cstate = CleanupState(raw_cstate)
+            elif bool(clean_res.get("succeeded", False)):
+                cstate = CleanupState.CLEANUP_CONFIRMED
+            else:
+                cstate = CleanupState.CLEANUP_FAILED
+            clean_ok = bool(clean_res.get("succeeded", False)) and cstate == CleanupState.CLEANUP_CONFIRMED
+            run.cleanup_state = cstate
+            if clean_res.get("ulvo_session_id"):
+                run.ulvo_session_id = str(clean_res["ulvo_session_id"])
             run.cleanup_receipt = CleanupReceipt(
                 attempted=True,
-                succeeded=bool(clean_res.get("succeeded", False)),
+                succeeded=clean_ok,
+                cleanup_state=cstate,
                 owned_pids_terminated=list(clean_res.get("owned_pids_terminated") or []),
                 residual_pids=list(clean_res.get("residual_pids") or []),
                 disposable_paths_removed=list(clean_res.get("disposable_paths_removed") or []),
                 residual_paths=list(clean_res.get("residual_paths") or []),
                 cleanup_mechanism=str(clean_res.get("cleanup_mechanism", "none")),
                 errors=list(clean_res.get("errors") or []),
+                ulvo_session_id=clean_res.get("ulvo_session_id"),
+                ulvo_cleanup_verdict=clean_res.get("ulvo_cleanup_verdict"),
+                ulvo_post_close_verified=clean_res.get("ulvo_post_close_verified"),
+                ulvo_close_report=clean_res.get("ulvo_close_report"),
             )
             if scenario.evidence.capture_process_observations:
                 recorder.record_process_observation("after_cleanup", run.cleanup_receipt.residual_pids)
@@ -492,11 +607,33 @@ class DogfoodOrchestrator:
             if run.verdict == DogfoodVerdict.PASSED:
                 run.verdict = DogfoodVerdict.FAILED
 
+        verdict_to_lifecycle = {
+            DogfoodVerdict.PASSED: RunLifecycleState.COMPLETED,
+            DogfoodVerdict.CANCELLED: RunLifecycleState.CANCELLED,
+            DogfoodVerdict.TIMEOUT: RunLifecycleState.TIMED_OUT,
+            DogfoodVerdict.BLOCKED: RunLifecycleState.BLOCKED,
+            DogfoodVerdict.FAILED: RunLifecycleState.FAILED,
+            DogfoodVerdict.ERROR: RunLifecycleState.FAILED,
+            DogfoodVerdict.INCONCLUSIVE: RunLifecycleState.COMPLETED,
+            DogfoodVerdict.NOT_EXECUTED: RunLifecycleState.FAILED,
+        }
+        run.lifecycle_state = verdict_to_lifecycle.get(run.verdict, RunLifecycleState.COMPLETED)
+        if run.cleanup_state == CleanupState.CLEANUP_UNCONFIRMED:
+            run.reconciliation_required = True
         run.finished_at = utc_now_iso()
         run.duration_ms = (time.monotonic() - t_start) * 1000.0
-        recorder.emit("RUN_COMPLETED", details={"verdict": run.verdict.value, "duration_ms": round(run.duration_ms, 2)})
+        recorder.emit("RUN_COMPLETED", details={"verdict": run.verdict.value, "lifecycle_state": run.lifecycle_state.value, "cleanup_state": run.cleanup_state.value, "duration_ms": round(run.duration_ms, 2)})
         recorder.finalize(run)
         persist_run_evidence(evidence_dir, scenario, run, before_snapshots, {"cleanup": run.cleanup_receipt.model_dump(mode="json")})
         # Independent evidence audit persisted alongside run
         run.evidence_audit = audit_run_evidence(evidence_dir)
+        store.update_lifecycle(
+            run_id,
+            lifecycle_state=run.lifecycle_state,
+            cleanup_state=run.cleanup_state,
+            owned_pids=run.cleanup_receipt.residual_pids,
+            ulvo_session_id=run.ulvo_session_id,
+            ulvo_session_status=run.cleanup_receipt.ulvo_cleanup_verdict,
+        )
+        store.upsert_run_snapshot(run)
         return run

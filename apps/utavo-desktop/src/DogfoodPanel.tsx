@@ -428,7 +428,7 @@ export const DogfoodPanel: React.FC<Props> = ({ busy, onCancel }) => {
         {runDetail && (
           <div style={{ fontSize: 12 }}>
             <div style={{ marginBottom: 8, padding: 8, borderRadius: 6, background: "rgba(128,128,128,0.1)" }}>
-              <strong>Verdict:</strong> {runDetail.verdict} |{" "}
+              <strong>Verdict:</strong> {runDetail.verdict} |{" "}<strong>Lifecycle:</strong> {runDetail.lifecycle_state || "COMPLETED"} |{" "}<strong>Lane:</strong> {runDetail.launch_lane || "DIRECT_NATIVE"} |{" "}
               <strong>Duration:</strong> {Math.round(runDetail.duration_ms || 0)} ms |{" "}
               <strong>Cleanup:</strong> {runDetail.cleanup_receipt?.succeeded ? "OK" : "FAILED"} (residual PIDs: {(runDetail.cleanup_receipt?.residual_pids || []).length}) |{" "}
               <strong>Screenshots:</strong> {(runDetail.screenshots || []).length}
@@ -612,3 +612,4 @@ export const DogfoodPanel: React.FC<Props> = ({ busy, onCancel }) => {
     </section>
   );
 };
+
