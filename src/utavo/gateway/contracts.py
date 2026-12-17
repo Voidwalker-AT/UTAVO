@@ -533,4 +533,28 @@ OPERATION_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "summary": "Run the independent evidence completeness auditor on a persisted dogfood run.",
         "inputs": {"run_id": "str"},
     },
+    "dogfood_run_status": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Return durable lifecycle state, owner PID liveness, and cancel flag for a dogfood run.",
+        "inputs": {"run_id": "str"},
+    },
+    "dogfood_list_active_runs": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "List non-terminal durable dogfood runs across processes.",
+        "inputs": {},
+    },
+    "dogfood_reattach_run": {
+        "access": "read_only",
+        "requires_approval": False,
+        "summary": "Inspect and reattach read-only status/journal view for an existing dogfood run.",
+        "inputs": {"run_id": "str"},
+    },
+    "dogfood_reconcile_run": {
+        "access": "execution",
+        "requires_approval": True,
+        "summary": "Conservatively reconcile an interrupted dogfood run without replaying side effects.",
+        "inputs": {"run_id": "str"},
+    },
 }

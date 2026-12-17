@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .windows_uia import enumerate_windows_topology
+
 import json
 import os
 import shutil
@@ -30,7 +32,7 @@ from .models import (
 from .provider_base import CliInteractionProvider, DogfoodInteractionProvider, expand_placeholders
 from .safety import bind_process_identity, sanitize_untrusted_observation, sha256_file, verify_process_binding
 from .visual_obs import analyze_screenshot, crop_target_region, match_template, ocr_image
-from .windows_uia import _run_uia_ps, probe_windows_uia, translate_chord_to_sendkeys
+from .windows_uia import enumerate_windows_topology, _run_uia_ps, probe_windows_uia, translate_chord_to_sendkeys
 
 
 def _capability_for_action(action: str, backend: str) -> str:
@@ -42,6 +44,8 @@ def _capability_for_action(action: str, backend: str) -> str:
         return "input.keyboard"
     if action in {"click", "scroll", "select"}:
         return "webview2_cdp.dom" if backend == "webview2_cdp" else "input.mouse_or_uia"
+    if action in {"observe_windows"}:
+        return "window_topology_observation"
     if action in {"focus", "resize_window", "minimize_window", "restore_window", "inspect_window", "discover_windows", "close_application", "launch_application", "attach_application", "restart_application"}:
         return "window.lifecycle"
     if action in {"clipboard_read", "clipboard_write"}:
@@ -908,7 +912,53 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                 shot_id=f"{step.id}_ocr",
             )
 
+        if step.action == "observe_windows":
+            allowed = list(self._allowed_pids or [])
+            if self._binding and self._binding.pid not in allowed:
+                allowed.append(self._binding.pid)
+            topo = enumerate_windows_topology(
+                allowed_pids=allowed,
+                include_foreign=bool(step.params.get("include_foreign", False)),
+            )
+            self._last_observation["window_topology"] = topo
+            if not topo.get("ok"):
+                return _mk(DogfoodVerdict.BLOCKED, obs=topo, err=str(topo.get("error", "observe_windows failed")))
+            return _mk(DogfoodVerdict.PASSED, obs=topo)
+
         if step.action == "wait_for_state":
+            poll_file = expand_placeholders(str(step.params.get("file_path", "")), variables)
+            poll_json = expand_placeholders(str(step.params.get("json_path", "")), variables)
+            if poll_file or poll_json:
+                poll_interval = max(0.05, min(2.0, float(step.params.get("poll_interval_seconds", 0.15))))
+                deadline = time.monotonic() + timeout_s
+                polls = 0
+                last_val = None
+                while True:
+                    if self._cancelled:
+                        return _mk(DogfoodVerdict.CANCELLED, err="Cancelled during wait_for_state")
+                    polls += 1
+                    if poll_json:
+                        jp = Path(poll_json)
+                        if jp.is_file():
+                            try:
+                                data = json.loads(jp.read_text(encoding="utf-8-sig"))
+                                field = str(step.params.get("field", ""))
+                                cur = data
+                                for part in [x for x in field.split(".") if x]:
+                                    cur = cur[part] if isinstance(cur, dict) else cur[int(part)]
+                                last_val = cur
+                                if "expected" not in step.params or cur == step.params.get("expected"):
+                                    return _mk(DogfoodVerdict.PASSED, obs={"matched": True, "json_path": str(jp), "field": field, "actual": cur, "polls": polls})
+                            except Exception:
+                                pass
+                    elif poll_file:
+                        fp = Path(poll_file)
+                        if fp.exists():
+                            return _mk(DogfoodVerdict.PASSED, obs={"matched": True, "file_path": str(fp), "polls": polls})
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        return _mk(DogfoodVerdict.TIMEOUT, obs={"matched": False, "polls": polls, "last_value": last_val}, err="Timed out waiting for file/json state")
+                    time.sleep(min(poll_interval, rem))
             want_text = expand_placeholders(str(step.params.get("visible_text_contains", step.value or "")), variables)
             forbid_text = expand_placeholders(str(step.params.get("visible_text_not_contains", "")), variables)
             want_ocr = expand_placeholders(str(step.params.get("ocr_text_contains", "")), variables)

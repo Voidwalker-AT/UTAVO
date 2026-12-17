@@ -31,7 +31,7 @@ def is_valid_sha256(value: Optional[str]) -> bool:
 SUPPORTED_ACTIONS = frozenset({
     "run_command", "launch_process", "wait_for_exit", "terminate_process",
     "launch_application", "attach_application", "restart_application",
-    "discover_windows", "inspect_window", "enumerate_controls", "find_control",
+    "discover_windows", "inspect_window", "observe_windows", "enumerate_controls", "find_control",
     "read_control_state", "activate_control", "click", "focus",
     "enter_text", "type_text", "send_keys", "scroll", "select", "select_option",
     "navigate_view", "wait_for_state", "detect_error_dialogs",
@@ -43,7 +43,7 @@ SUPPORTED_ACTIONS = frozenset({
 
 DESKTOP_ONLY_ACTIONS = frozenset({
     "launch_application", "attach_application", "restart_application",
-    "discover_windows", "inspect_window", "enumerate_controls", "find_control",
+    "discover_windows", "inspect_window", "observe_windows", "enumerate_controls", "find_control",
     "read_control_state", "activate_control", "click", "focus",
     "enter_text", "type_text", "send_keys", "scroll", "select", "select_option",
     "navigate_view", "wait_for_state", "detect_error_dialogs",
@@ -73,6 +73,7 @@ SUPPORTED_ASSERTIONS = frozenset({
     "resource_count_equals", "resource_identity_matches", "cli_command_equals",
     "no_unexpected_child_process", "no_unauthorized_fs_changes", "no_residual_owned_session",
     "scrollback_lines_observed",
+    "overlay_window_present", "focus_preserved", "window_topology_matches",
 })
 
 SELECTOR_ALLOWED_KEYS = frozenset({

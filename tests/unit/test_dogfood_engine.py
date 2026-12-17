@@ -1,4 +1,4 @@
-﻿"""Comprehensive unit and adversarial tests for the UTAVO Dogfood Engine (Phase 20)."""
+"""Comprehensive unit and adversarial tests for the UTAVO Dogfood Engine (Phase 20)."""
 
 from __future__ import annotations
 

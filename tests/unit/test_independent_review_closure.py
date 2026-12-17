@@ -231,7 +231,8 @@ def test_database_isolation_cases_a_through_f(tmp_path: Path, monkeypatch: pytes
     resp = mcp.handle_message(json.dumps({
         "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}
     }))
-    assert len(resp["result"]["tools"]) == 58
+    from utavo.gateway.contracts import OPERATION_SCHEMAS
+    assert {t["name"] for t in resp["result"]["tools"]} == set(OPERATION_SCHEMAS.keys())
     assert gw_db.db_path == iso_db
     gw_db.close()
 

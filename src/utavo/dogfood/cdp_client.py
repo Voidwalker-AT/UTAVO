@@ -1,4 +1,4 @@
-﻿"""Minimal, zero-dependency loopback WebView2 CDP client (RFC-6455 WebSocket over 127.0.0.1)."""
+"""Minimal, zero-dependency loopback WebView2 CDP client (RFC-6455 WebSocket over 127.0.0.1)."""
 
 from __future__ import annotations
 

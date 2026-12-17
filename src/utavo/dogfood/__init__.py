@@ -1,4 +1,4 @@
-﻿"""UTAVO Dogfood Engine — foundational operational qualification platform."""
+"""UTAVO Dogfood Engine — foundational operational qualification platform."""
 
 from .models import (
     DOGFOOD_SCHEMA_VERSION, AssertionResult, CleanupReceipt, DogfoodAssertion,

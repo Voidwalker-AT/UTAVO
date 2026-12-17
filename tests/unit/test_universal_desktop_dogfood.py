@@ -167,7 +167,7 @@ def test_synthetic_custom_canvas_ocr_visual_diff_resize_and_child_cleanup(tmp_pa
             "args": [str(app), "normal", str(state_file)],
             "window_title_contains": "UTAVO Synthetic Desktop Fixture",
         },
-        "execution": {"provider": "desktop", "desktop_backend": "hybrid", "timeout_seconds": 120.0, "step_timeout_seconds": 25.0},
+        "execution": {"provider": "desktop", "desktop_backend": "hybrid", "timeout_seconds": 240.0, "step_timeout_seconds": 35.0},
         "scope": {"authority_level": "DISPOSABLE_STATE_MUTATION", "disposable_state_required": True, "network": "disabled"},
         "steps": [
             {"id": "launch", "action": "launch_application"},

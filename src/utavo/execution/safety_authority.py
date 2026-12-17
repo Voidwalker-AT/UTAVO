@@ -1,4 +1,4 @@
-﻿"""Execution authority, target-class safety boundaries, and disposable service fixtures."""
+"""Execution authority, target-class safety boundaries, and disposable service fixtures."""
 
 from __future__ import annotations
 

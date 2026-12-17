@@ -1,4 +1,4 @@
-﻿"""Dogfood provider factory and capability discovery."""
+"""Dogfood provider factory and capability discovery."""
 
 from __future__ import annotations
 

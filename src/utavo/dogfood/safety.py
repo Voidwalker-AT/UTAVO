@@ -1,4 +1,4 @@
-﻿"""Safety, authority governance, PID/executable identity binding, and non-mutation guards."""
+"""Safety, authority governance, PID/executable identity binding, and non-mutation guards."""
 
 from __future__ import annotations
 

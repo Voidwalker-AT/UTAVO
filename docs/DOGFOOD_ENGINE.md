@@ -24,3 +24,15 @@ UTAVO includes a governed, deterministic operational dogfooding and qualificatio
 - **Scenario Capability Preflight (`desktop_provider.py`)**: `preflight_scenario_capabilities(scenario)` checks target/scenario-specific binaries, ULVO availability, and desktop surface prerequisites before side effects.
 - **Privacy-Aware Allowlist Export (`evidence.py`)**: Excludes `.db`/`.sqlite`/`.env`/secret patterns/model weights/reparse escapes/wrong-run artifacts, records every omission in `EXPORT_OMISSIONS.json`, generates `SHA256SUMS.txt`, and performs independent reopen CRC + SHA-256 verification.
 - **New Durable Surfaces**: CLI `utavo dogfood run-status|active-runs|reattach|reconcile`, corresponding `AgentGateway` and `UtavoMcpServer` (`dogfood_run_status`, `dogfood_active_runs`, `dogfood_reattach_run`, `dogfood_reconcile_run` ? with `dogfood_reconcile_run` gated in `_EXECUTION_TOOLS`), and Desktop `Dogfood Workbench` controls.
+
+
+## Multi-Window Topology, Overlay Observation & Async State Polling (v1.4.0)
+
+To qualify desktop agents and applications that render floating/non-activating overlays (e.g., guide HUDs, confirmation pills, status popovers) or emit asynchronous multi-process state transitions, UTAVO v1.4.0 adds generic desktop observation capabilities:
+
+- **`observe_windows` step action**: Fast native Win32 ctypes enumeration (`enumerate_windows_topology`) of owned visible top-level windows with extended window styles (`WS_EX_NOACTIVATE`, `WS_EX_TRANSPARENT`, `WS_EX_TOPMOST`, `WS_EX_TOOLWINDOW`, `WS_EX_LAYERED`), `DWMWA_CLOAKED` filtering, `DWMWA_EXTENDED_FRAME_BOUNDS`, per-window DPI scale, and foreground ownership classification.
+- **`wait_for_state` bounded file/JSON polling**: In addition to UIA/OCR text polling, `wait_for_state` accepts `file_path` or `json_path` + `field` + `expected` with bounded `timeout_seconds` and `poll_interval_seconds` for deterministic async state synchronization.
+- **Generic topology & focus assertions**:
+  - `overlay_window_present`: verifies an owned non-cloaked overlay window matching optional title and Win32 extended-style constraints (`require_noactivate`, `require_topmost`, `require_transparent`).
+  - `focus_preserved`: verifies foreground focus remained owned by the target application and was not stolen by a non-activating overlay or foreign process.
+  - `window_topology_matches`: verifies owned visible window count bounds, positive per-window DPI scale, and absence of foreign foreground activation.

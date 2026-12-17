@@ -1,4 +1,4 @@
-﻿"""Independent assertion engine for UTAVO Dogfood Engine."""
+"""Independent assertion engine for UTAVO Dogfood Engine."""
 
 from __future__ import annotations
 
@@ -434,6 +434,62 @@ def evaluate_assertion(
                 msg,
                 ev={"observation_boundary": obs.get("observation_boundary", "visible_region_scroll_reconstruction")},
             )
+
+        if atype == "overlay_window_present":
+            step = _step_by_id(step_results, assertion.target or params.get("step_id"))
+            topo = (step.observation if step and isinstance(step.observation, dict) and "overlay_windows" in step.observation else None) or provider._last_observation.get("window_topology") or {}
+            overlays = topo.get("overlay_windows") or []
+            title_sub = str(params.get("title_contains", assertion.expected or ""))
+            req_noact = bool(params.get("require_noactivate", False))
+            req_top = bool(params.get("require_topmost", False))
+            req_trans = bool(params.get("require_transparent", False))
+            matched = []
+            for w in overlays:
+                if w.get("cloaked"):
+                    continue
+                if title_sub and title_sub.lower() not in str(w.get("title", "")).lower():
+                    continue
+                flags = set(w.get("ex_style_flags") or [])
+                if req_noact and "WS_EX_NOACTIVATE" not in flags:
+                    continue
+                if req_top and "WS_EX_TOPMOST" not in flags:
+                    continue
+                if req_trans and "WS_EX_TRANSPARENT" not in flags:
+                    continue
+                matched.append(w)
+            ok = len(matched) > 0
+            return _mk(ok, {"matched_count": len(matched), "matched": matched}, f"overlay_window_present={ok} (matched={len(matched)})")
+
+        if atype == "focus_preserved":
+            step = _step_by_id(step_results, assertion.target or params.get("step_id"))
+            topo = (step.observation if step and isinstance(step.observation, dict) and "foreground_hwnd" in step.observation else None) or provider._last_observation.get("window_topology") or {}
+            fg_owned = bool(topo.get("foreground_owned_by_target", False))
+            fg_title = str(topo.get("foreground_title", ""))
+            forbid_title = str(params.get("forbid_foreground_title_contains", ""))
+            want_title = str(params.get("expected_foreground_title_contains", assertion.expected or ""))
+            ok = fg_owned
+            if forbid_title and forbid_title.lower() in fg_title.lower():
+                ok = False
+            if want_title and want_title.lower() not in fg_title.lower():
+                ok = False
+            return _mk(ok, {"foreground_owned_by_target": fg_owned, "foreground_title": fg_title, "foreground_pid": topo.get("foreground_pid")}, f"focus_preserved={ok} (fg_title={fg_title!r})")
+
+        if atype == "window_topology_matches":
+            step = _step_by_id(step_results, assertion.target or params.get("step_id"))
+            topo = (step.observation if step and isinstance(step.observation, dict) and "target_windows" in step.observation else None) or provider._last_observation.get("window_topology") or {}
+            tw = [w for w in (topo.get("target_windows") or []) if not w.get("cloaked")]
+            min_w = int(params.get("min_target_windows", 1))
+            max_w = params.get("max_target_windows")
+            req_dpi = bool(params.get("require_dpi_positive", True))
+            forbid_fg = bool(params.get("forbid_foreign_foreground", False))
+            ok = len(tw) >= min_w
+            if max_w is not None and len(tw) > int(max_w):
+                ok = False
+            if req_dpi and any(float(w.get("dpi_scale", 0)) <= 0 for w in tw):
+                ok = False
+            if forbid_fg and bool(topo.get("foreign_foreground", False)):
+                ok = False
+            return _mk(ok, {"target_window_count": len(tw), "foreign_foreground": topo.get("foreign_foreground")}, f"window_topology_matches={ok} (count={len(tw)})")
 
         return _mk(False, None, f"Unsupported assertion type '{atype}'", verdict=DogfoodVerdict.BLOCKED)
     except Exception as exc:

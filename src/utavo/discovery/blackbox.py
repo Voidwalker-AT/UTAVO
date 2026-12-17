@@ -1,4 +1,4 @@
-﻿"""Read-only black-box inspection for executables, installed applications, and Windows services."""
+"""Read-only black-box inspection for executables, installed applications, and Windows services."""
 
 from __future__ import annotations
 

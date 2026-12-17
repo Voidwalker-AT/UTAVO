@@ -776,3 +776,192 @@ if ($op -eq 'select_option') {
                 os.unlink(tmp_ps1)
             except OSError:
                 pass
+
+
+def enumerate_windows_topology(
+    allowed_pids: list[int] | None = None,
+    include_foreign: bool = False,
+) -> Dict[str, Any]:
+    """Fast Win32 multi-window topology & overlay classification (no PowerShell spawn)."""
+    if os.name != "nt":
+        return {
+            "ok": False,
+            "error": "enumerate_windows_topology is only supported on Windows",
+            "target_windows": [],
+            "overlay_windows": [],
+            "foreign_windows": [],
+        }
+
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    try:
+        dwmapi = ctypes.windll.dwmapi
+    except Exception:
+        dwmapi = None
+
+    GWL_EXSTYLE = -20
+    WS_EX_TOPMOST = 0x00000008
+    WS_EX_TRANSPARENT = 0x00000020
+    WS_EX_TOOLWINDOW = 0x00000080
+    WS_EX_LAYERED = 0x00080000
+    WS_EX_NOACTIVATE = 0x08000000
+    DWMWA_EXTENDED_FRAME_BOUNDS = 9
+    DWMWA_CLOAKED = 14
+
+    allowed_set = {int(p) for p in (allowed_pids or []) if int(p) > 0}
+
+    fg_hwnd = int(user32.GetForegroundWindow() or 0)
+    fg_pid_v = wintypes.DWORD(0)
+    if fg_hwnd:
+        user32.GetWindowThreadProcessId(wintypes.HWND(fg_hwnd), ctypes.byref(fg_pid_v))
+    fg_pid = int(fg_pid_v.value)
+
+    def _get_text(hwnd: int) -> str:
+        length = int(user32.GetWindowTextLengthW(wintypes.HWND(hwnd)) or 0)
+        if length <= 0:
+            return ""
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(wintypes.HWND(hwnd), buf, length + 1)
+        return buf.value
+
+    def _get_class(hwnd: int) -> str:
+        buf = ctypes.create_unicode_buffer(256)
+        n = int(user32.GetClassNameW(wintypes.HWND(hwnd), buf, 256) or 0)
+        return buf.value[:n] if n > 0 else ""
+
+    def _get_rect(hwnd: int) -> Dict[str, int]:
+        rc = wintypes.RECT()
+        got = False
+        if dwmapi is not None:
+            try:
+                hr = dwmapi.DwmGetWindowAttribute(
+                    wintypes.HWND(hwnd),
+                    wintypes.DWORD(DWMWA_EXTENDED_FRAME_BOUNDS),
+                    ctypes.byref(rc),
+                    ctypes.sizeof(rc),
+                )
+                got = (hr == 0)
+            except Exception:
+                got = False
+        if not got:
+            user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(rc))
+        return {
+            "left": int(rc.left),
+            "top": int(rc.top),
+            "right": int(rc.right),
+            "bottom": int(rc.bottom),
+            "width": max(0, int(rc.right) - int(rc.left)),
+            "height": max(0, int(rc.bottom) - int(rc.top)),
+        }
+
+    def _is_cloaked(hwnd: int) -> bool:
+        if dwmapi is None:
+            return False
+        cloaked = wintypes.DWORD(0)
+        try:
+            hr = dwmapi.DwmGetWindowAttribute(
+                wintypes.HWND(hwnd),
+                wintypes.DWORD(DWMWA_CLOAKED),
+                ctypes.byref(cloaked),
+                ctypes.sizeof(cloaked),
+            )
+            return hr == 0 and int(cloaked.value) != 0
+        except Exception:
+            return False
+
+    def _get_dpi(hwnd: int) -> int:
+        try:
+            fn = getattr(user32, "GetDpiForWindow", None)
+            if fn is not None:
+                val = int(fn(wintypes.HWND(hwnd)) or 0)
+                if val > 0:
+                    return val
+        except Exception:
+            pass
+        return 96
+
+    def _ex_flags(ex_style: int) -> list[str]:
+        flags: list[str] = []
+        if ex_style & WS_EX_NOACTIVATE:
+            flags.append("WS_EX_NOACTIVATE")
+        if ex_style & WS_EX_TRANSPARENT:
+            flags.append("WS_EX_TRANSPARENT")
+        if ex_style & WS_EX_TOPMOST:
+            flags.append("WS_EX_TOPMOST")
+        if ex_style & WS_EX_TOOLWINDOW:
+            flags.append("WS_EX_TOOLWINDOW")
+        if ex_style & WS_EX_LAYERED:
+            flags.append("WS_EX_LAYERED")
+        return flags
+
+    target_windows: list[Dict[str, Any]] = []
+    overlay_windows: list[Dict[str, Any]] = []
+    foreign_windows: list[Dict[str, Any]] = []
+    total_visible = 0
+
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def _cb(hwnd_val: int, _lparam: int) -> bool:
+        nonlocal total_visible
+        hwnd = int(hwnd_val)
+        visible = bool(user32.IsWindowVisible(wintypes.HWND(hwnd)))
+        if not visible:
+            return True
+        total_visible += 1
+        pid_v = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid_v))
+        pid = int(pid_v.value)
+        owned = (pid in allowed_set) if allowed_set else False
+        if not owned and not include_foreign and hwnd != fg_hwnd:
+            return True
+        title = _get_text(hwnd)
+        cls = _get_class(hwnd)
+        iconic = bool(user32.IsIconic(wintypes.HWND(hwnd)))
+        cloaked = _is_cloaked(hwnd)
+        rect = _get_rect(hwnd)
+        dpi = _get_dpi(hwnd)
+        ex_style = int(user32.GetWindowLongW(wintypes.HWND(hwnd), GWL_EXSTYLE) or 0)
+        flags = _ex_flags(ex_style)
+        is_overlay = any(f in flags for f in ("WS_EX_NOACTIVATE", "WS_EX_TOPMOST", "WS_EX_TRANSPARENT", "WS_EX_TOOLWINDOW", "WS_EX_LAYERED"))
+        entry = {
+            "hwnd": hwnd,
+            "pid": pid,
+            "title": title,
+            "class_name": cls,
+            "visible": visible,
+            "iconic": iconic,
+            "cloaked": cloaked,
+            "rect": rect,
+            "dpi": dpi,
+            "dpi_scale": round(dpi / 96.0, 4),
+            "ex_style": ex_style,
+            "ex_style_flags": flags,
+            "is_overlay_candidate": is_overlay,
+            "is_foreground": (hwnd == fg_hwnd),
+            "owned_by_target": owned,
+        }
+        if owned:
+            target_windows.append(entry)
+            if is_overlay and not cloaked:
+                overlay_windows.append(entry)
+        elif include_foreign:
+            foreign_windows.append(entry)
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(_cb), 0)
+    fg_owned = (fg_pid in allowed_set) if allowed_set else False
+    return {
+        "ok": True,
+        "foreground_hwnd": fg_hwnd,
+        "foreground_pid": fg_pid,
+        "foreground_title": _get_text(fg_hwnd) if fg_hwnd else "",
+        "foreground_owned_by_target": fg_owned,
+        "foreign_foreground": (fg_hwnd != 0 and bool(allowed_set) and not fg_owned),
+        "allowed_pids": sorted(allowed_set),
+        "target_windows": target_windows,
+        "overlay_windows": overlay_windows,
+        "foreign_windows": foreign_windows if include_foreign else [],
+        "total_visible_windows": total_visible,
+    }
