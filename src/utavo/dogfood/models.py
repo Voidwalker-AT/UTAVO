@@ -81,6 +81,89 @@ SUPPORTED_ASSERTIONS = frozenset({
     "scroll_position_changed", "drag_effect_observed", "hover_effect_observed",
 })
 
+SCREENSHOT_PRODUCING_ACTIONS = frozenset({"capture_screenshot"})
+
+ASSERTION_REQUIRED_STEP_ACTIONS: Dict[str, frozenset] = {
+    "screenshot_valid": SCREENSHOT_PRODUCING_ACTIONS,
+    "template_matches": SCREENSHOT_PRODUCING_ACTIONS,
+    "ocr_text_contains": frozenset({"capture_screenshot", "observe_text"}),
+    "ocr_text_not_contains": frozenset({"capture_screenshot", "observe_text"}),
+    "control_state_equals": frozenset({
+        "read_control_state", "find_control", "wait_for_control_value",
+        "wait_for_state", "inspect_window", "activate_control",
+        "enter_text", "select_option",
+    }),
+    "clipboard_equals": frozenset({"clipboard_read"}),
+    "clipboard_contains": frozenset({"clipboard_read"}),
+    "window_bounds_changed": frozenset({
+        "resize_window", "minimize_window", "restore_window",
+        "inspect_window", "observe_windows",
+    }),
+    "scrollback_lines_observed": frozenset({"observe_scrollback"}),
+    "http_status_equals": frozenset({"http_request"}),
+}
+
+ASSERTION_PAIR_STEP_ACTIONS: Dict[str, frozenset] = {
+    "visual_changed": SCREENSHOT_PRODUCING_ACTIONS,
+    "visual_unchanged": SCREENSHOT_PRODUCING_ACTIONS,
+}
+
+ASSERTION_OPTIONAL_STEP_ACTIONS: Dict[str, frozenset] = {
+    "exit_code_equals": frozenset({
+        "run_command", "launch_process", "wait_for_exit",
+        "launch_application", "close_application",
+    }),
+    "control_exists": frozenset({
+        "read_control_state", "find_control", "enumerate_controls",
+        "wait_for_control_value", "wait_for_state", "inspect_window",
+    }),
+    "visible_text_contains": frozenset({
+        "run_command", "observe_text", "read_control_state", "find_control",
+        "inspect_window", "observe_state", "observe_scrollback", "http_request",
+    }),
+    "visible_text_not_contains": frozenset({
+        "run_command", "observe_text", "read_control_state", "find_control",
+        "inspect_window", "observe_state", "observe_scrollback", "http_request",
+    }),
+    "overlay_window_present": frozenset({
+        "observe_windows", "discover_windows", "inspect_window",
+        "launch_application", "attach_application", "focus",
+        "click", "send_keys", "type_text",
+    }),
+    "focus_preserved": frozenset({
+        "observe_windows", "discover_windows", "inspect_window",
+        "launch_application", "attach_application", "focus",
+        "click", "send_keys", "type_text",
+    }),
+    "window_topology_matches": frozenset({
+        "observe_windows", "discover_windows", "inspect_window",
+        "launch_application", "attach_application", "focus",
+    }),
+    "pointer_in_region": frozenset({
+        "observe_pointer", "move_pointer", "click", "right_click",
+        "double_click", "mouse_down", "mouse_up", "drag", "hover",
+        "scroll", "focus",
+    }),
+    "pointer_origin_matches": frozenset({
+        "observe_pointer", "move_pointer", "click", "right_click",
+        "double_click", "mouse_down", "mouse_up", "drag", "hover",
+        "scroll", "focus",
+    }),
+    "no_stuck_input_state": frozenset({
+        "observe_pointer", "move_pointer", "click", "right_click",
+        "double_click", "mouse_down", "mouse_up", "drag", "hover",
+        "scroll", "focus",
+    }),
+    "scroll_position_changed": frozenset({"scroll", "observe_pointer", "observe_scrollback"}),
+    "drag_effect_observed": frozenset({"drag", "observe_pointer"}),
+    "hover_effect_observed": frozenset({"hover", "move_pointer", "observe_pointer"}),
+}
+
+FILE_PATH_ASSERTIONS = frozenset({
+    "file_exists", "file_not_exists", "file_hash_equals",
+    "file_unchanged", "directory_unchanged",
+})
+
 SELECTOR_ALLOWED_KEYS = frozenset({
     "role", "name", "automation_id", "text", "css", "control_type", "class_name",
     "index", "window_title", "rel_x", "rel_y", "region",
@@ -612,12 +695,42 @@ def validate_scenario_dict(raw: Dict[str, Any]) -> Tuple[Optional[DogfoodScenari
     if not all_steps:
         issues.append(ScenarioValidationIssue(code="empty_steps", path="$.steps", message="Scenario must define at least one step"))
     seen_step_ids = set()
+    step_action_by_id: Dict[str, str] = {}
+    step_order_by_id: Dict[str, int] = {}
+    setup_count = len(scenario.setup_steps)
     for idx, step in enumerate(all_steps):
-        if step.id in seen_step_ids:
-            issues.append(ScenarioValidationIssue(code="duplicate_step_id", path=f"$.steps[{idx}].id", message=f"Duplicate step id '{step.id}'"))
-        seen_step_ids.add(step.id)
+        step_path = f"$.setup_steps[{idx}]" if idx < setup_count else f"$.steps[{idx - setup_count}]"
+        if not isinstance(step.id, str) or not step.id.strip():
+            issues.append(ScenarioValidationIssue(code="empty_step_id", path=f"{step_path}.id", message="Step id must be a non-empty string"))
+        elif step.id in seen_step_ids:
+            issues.append(ScenarioValidationIssue(code="duplicate_step_id", path=f"{step_path}.id", message=f"Duplicate step id '{step.id}'"))
+        else:
+            seen_step_ids.add(step.id)
+            step_action_by_id[step.id] = step.action
+            step_order_by_id[step.id] = idx
         if step.action not in SUPPORTED_ACTIONS:
-            issues.append(ScenarioValidationIssue(code="unknown_action", path=f"$.steps[{idx}].action", message=f"Unknown action '{step.action}'"))
+            issues.append(ScenarioValidationIssue(code="unknown_action", path=f"{step_path}.action", message=f"Unknown action '{step.action}'"))
+        else:
+            # Provider capability compatibility
+            prov = scenario.execution.provider
+            if prov == "cli" and (step.action in DESKTOP_ONLY_ACTIONS or step.action in HTTP_ONLY_ACTIONS):
+                issues.append(ScenarioValidationIssue(
+                    code="provider_action_incompatible",
+                    path=f"{step_path}.action",
+                    message=f"Action '{step.action}' is incompatible with interaction provider '{prov}'",
+                ))
+            elif prov == "http" and step.action in DESKTOP_ONLY_ACTIONS:
+                issues.append(ScenarioValidationIssue(
+                    code="provider_action_incompatible",
+                    path=f"{step_path}.action",
+                    message=f"Action '{step.action}' is incompatible with interaction provider '{prov}'",
+                ))
+            elif prov == "desktop" and step.action in HTTP_ONLY_ACTIONS and scenario.target.kind == "desktop_application":
+                issues.append(ScenarioValidationIssue(
+                    code="provider_action_incompatible",
+                    path=f"{step_path}.action",
+                    message=f"Action '{step.action}' is incompatible with desktop_application provider 'desktop' (use target.kind='hybrid_application' or provider='http')",
+                ))
         if step.timeout_seconds is not None and not (0.1 <= step.timeout_seconds <= MAX_STEP_TIMEOUT_SECONDS):
             issues.append(ScenarioValidationIssue(code="invalid_step_timeout", path=f"$.steps[{idx}].timeout_seconds", message=f"Step timeout_seconds out of range"))
         if step.action in {"activate_control", "enter_text", "select_option", "read_control_state"}:
@@ -698,19 +811,135 @@ def validate_scenario_dict(raw: Dict[str, Any]) -> Tuple[Optional[DogfoodScenari
 
     seen_assertion_ids = set()
     for idx, assertion in enumerate(scenario.assertions):
-        if assertion.id in seen_assertion_ids:
-            issues.append(ScenarioValidationIssue(code="duplicate_assertion_id", path=f"$.assertions[{idx}].id", message=f"Duplicate assertion id '{assertion.id}'"))
+        apath = f"$.assertions[{idx}]"
+        if not isinstance(assertion.id, str) or not assertion.id.strip():
+            issues.append(ScenarioValidationIssue(code="empty_assertion_id", path=f"{apath}.id", message="Assertion id must be a non-empty string"))
+        elif assertion.id in seen_assertion_ids:
+            issues.append(ScenarioValidationIssue(code="duplicate_assertion_id", path=f"{apath}.id", message=f"Duplicate assertion id '{assertion.id}'"))
         seen_assertion_ids.add(assertion.id)
-        if assertion.type not in SUPPORTED_ASSERTIONS:
-            issues.append(ScenarioValidationIssue(code="unknown_assertion", path=f"$.assertions[{idx}].type", message=f"Unknown assertion type '{assertion.type}'"))
-        if assertion.type == "exit_code_equals" and not isinstance(assertion.expected, int):
-            issues.append(ScenarioValidationIssue(code="invalid_expected_type", path=f"$.assertions[{idx}].expected", message="exit_code_equals requires an integer expected value"))
-        if assertion.type == "json_field_equals" and not (assertion.params.get("field") or assertion.params.get("json_path")):
-            issues.append(ScenarioValidationIssue(code="missing_field_param", path=f"$.assertions[{idx}].params.field", message="json_field_equals requires params.field"))
-        if assertion.type == "database_record_exists":
-            q = str(assertion.params.get("query", "")).strip().lower()
+
+        atype = assertion.type
+        if atype not in SUPPORTED_ASSERTIONS:
+            issues.append(ScenarioValidationIssue(code="unknown_assertion", path=f"{apath}.type", message=f"Unknown assertion type '{atype}'"))
+            continue
+
+        params = assertion.params or {}
+        ref_step_id = assertion.target or params.get("step_id")
+        if ref_step_id is not None and not isinstance(ref_step_id, str):
+            ref_step_id = str(ref_step_id)
+
+        # 1. Required single-step references & action-type compatibility
+        if atype in ASSERTION_REQUIRED_STEP_ACTIONS:
+            allowed_actions = ASSERTION_REQUIRED_STEP_ACTIONS[atype]
+            if not ref_step_id or not ref_step_id.strip():
+                issues.append(ScenarioValidationIssue(
+                    code="missing_step_reference",
+                    path=f"{apath}.target",
+                    message=f"Assertion '{atype}' requires target or params.step_id referencing a step with action in {sorted(allowed_actions)}",
+                ))
+            elif ref_step_id not in step_action_by_id:
+                issues.append(ScenarioValidationIssue(
+                    code="unknown_step_reference",
+                    path=f"{apath}.target",
+                    message=f"Assertion '{atype}' references unknown step_id '{ref_step_id}'",
+                ))
+            else:
+                actual_action = step_action_by_id[ref_step_id]
+                if actual_action not in allowed_actions:
+                    issues.append(ScenarioValidationIssue(
+                        code="incompatible_step_action_type",
+                        path=f"{apath}.target",
+                        message=f"Assertion '{atype}' references step '{ref_step_id}' with action '{actual_action}', expected one of {sorted(allowed_actions)}",
+                    ))
+
+        # 2. Required pair-step references (visual_changed / visual_unchanged) + ordering
+        if atype in ASSERTION_PAIR_STEP_ACTIONS:
+            allowed_actions = ASSERTION_PAIR_STEP_ACTIONS[atype]
+            before_id = params.get("before_step")
+            after_id = params.get("after_step") or assertion.target
+            for label, sid in (("before_step", before_id), ("after_step", after_id)):
+                if not isinstance(sid, str) or not sid.strip():
+                    issues.append(ScenarioValidationIssue(
+                        code="missing_step_reference",
+                        path=f"{apath}.params.{label}",
+                        message=f"Assertion '{atype}' requires '{label}' referencing a screenshot-producing step",
+                    ))
+                elif sid not in step_action_by_id:
+                    issues.append(ScenarioValidationIssue(
+                        code="unknown_step_reference",
+                        path=f"{apath}.params.{label}",
+                        message=f"Assertion '{atype}' {label} references unknown step_id '{sid}'",
+                    ))
+                elif step_action_by_id[sid] not in allowed_actions:
+                    issues.append(ScenarioValidationIssue(
+                        code="incompatible_step_action_type",
+                        path=f"{apath}.params.{label}",
+                        message=f"Assertion '{atype}' {label} references step '{sid}' with action '{step_action_by_id[sid]}', expected one of {sorted(allowed_actions)}",
+                    ))
+            if (
+                isinstance(before_id, str) and isinstance(after_id, str)
+                and before_id in step_order_by_id and after_id in step_order_by_id
+                and step_order_by_id[before_id] >= step_order_by_id[after_id]
+            ):
+                issues.append(ScenarioValidationIssue(
+                    code="invalid_step_reference_order",
+                    path=f"{apath}.params",
+                    message=f"Assertion '{atype}' requires before_step '{before_id}' (index {step_order_by_id[before_id]}) to precede after_step '{after_id}' (index {step_order_by_id[after_id]})",
+                ))
+
+        # 3. Optional step references: if provided, must exist and match compatible action
+        if atype in ASSERTION_OPTIONAL_STEP_ACTIONS:
+            allowed_actions = ASSERTION_OPTIONAL_STEP_ACTIONS[atype]
+            if ref_step_id and ref_step_id.strip():
+                if ref_step_id not in step_action_by_id:
+                    issues.append(ScenarioValidationIssue(
+                        code="unknown_step_reference",
+                        path=f"{apath}.target",
+                        message=f"Assertion '{atype}' references unknown step_id '{ref_step_id}'",
+                    ))
+                else:
+                    actual_action = step_action_by_id[ref_step_id]
+                    if actual_action not in allowed_actions:
+                        issues.append(ScenarioValidationIssue(
+                            code="incompatible_step_action_type",
+                            path=f"{apath}.target",
+                            message=f"Assertion '{atype}' references step '{ref_step_id}' with action '{actual_action}', expected one of {sorted(allowed_actions)}",
+                        ))
+
+        # 4. Explicit params.step_id on JSON assertions must exist
+        if atype in {"json_field_equals", "json_schema_matches"}:
+            explicit_sid = params.get("step_id")
+            if explicit_sid is not None and (not isinstance(explicit_sid, str) or explicit_sid not in step_action_by_id):
+                issues.append(ScenarioValidationIssue(
+                    code="unknown_step_reference",
+                    path=f"{apath}.params.step_id",
+                    message=f"Assertion '{atype}' references unknown step_id '{explicit_sid}'",
+                ))
+
+        # 5. Required assertion parameters & expected-value types
+        if atype == "exit_code_equals" and (isinstance(assertion.expected, bool) or not isinstance(assertion.expected, int)):
+            issues.append(ScenarioValidationIssue(code="invalid_expected_type", path=f"{apath}.expected", message="exit_code_equals requires an integer expected value"))
+        if atype == "http_status_equals" and (isinstance(assertion.expected, bool) or not isinstance(assertion.expected, int)):
+            issues.append(ScenarioValidationIssue(code="invalid_expected_type", path=f"{apath}.expected", message="http_status_equals requires an integer expected status code"))
+        if atype == "json_field_equals" and not (params.get("field") or params.get("json_path")):
+            issues.append(ScenarioValidationIssue(code="missing_field_param", path=f"{apath}.params.field", message="json_field_equals requires params.field"))
+        if atype == "template_matches" and not (isinstance(params.get("template_path"), str) and params.get("template_path", "").strip()):
+            issues.append(ScenarioValidationIssue(code="missing_required_param", path=f"{apath}.params.template_path", message="template_matches requires non-empty params.template_path"))
+        if atype in FILE_PATH_ASSERTIONS:
+            fp = assertion.target or params.get("path")
+            if not isinstance(fp, str) or not fp.strip():
+                issues.append(ScenarioValidationIssue(code="missing_required_param", path=f"{apath}.target", message=f"{atype} requires target or params.path"))
+        if atype == "file_hash_equals" and (not isinstance(assertion.expected, str) or not assertion.expected.strip()):
+            issues.append(ScenarioValidationIssue(code="missing_expected_value", path=f"{apath}.expected", message="file_hash_equals requires a non-empty expected hash string"))
+        if atype == "control_exists":
+            has_ref = bool(ref_step_id and ref_step_id.strip())
+            has_sel = assertion.selector is not None and not assertion.selector.is_empty()
+            if not has_ref and not has_sel:
+                issues.append(ScenarioValidationIssue(code="missing_required_param", path=f"{apath}", message="control_exists requires a step reference (target/params.step_id) or a non-empty selector"))
+        if atype == "database_record_exists":
+            q = str(params.get("query", "")).strip().lower()
             if not q.startswith("select "):
-                issues.append(ScenarioValidationIssue(code="invalid_sql_query", path=f"$.assertions[{idx}].params.query", message="database_record_exists requires a SELECT query"))
+                issues.append(ScenarioValidationIssue(code="invalid_sql_query", path=f"{apath}.params.query", message="database_record_exists requires a SELECT query"))
 
     valid = len(issues) == 0
     return (scenario if valid else None, ScenarioValidationResult(valid=valid, scenario_id=scenario.id, scenario_hash=scenario.compute_hash() if valid else None, issues=issues))

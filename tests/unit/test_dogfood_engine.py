@@ -142,10 +142,11 @@ def test_provider_capability_mismatch_and_unsupported_action(tmp_path: Path):
         steps=[{"id": "s1", "action": "capture_screenshot"}],
         assertions=[{"id": "a1", "type": "window_exists"}],
     )
-    svc.register_scenario(s_bad)
-    svc.approve_scenario("test.cli.desktop_action", approved_by="tester")
-    r = svc.run_scenario("test.cli.desktop_action")
-    assert r.verdict == DogfoodVerdict.BLOCKED
+    val = svc.validate_scenario_data(s_bad)
+    assert not val.valid
+    assert any(i.code == "provider_action_incompatible" for i in val.issues)
+    with pytest.raises(ValueError, match="incompatible with interaction provider"):
+        svc.register_scenario(s_bad)
 
 
 def test_timeout_cancellation_and_descendant_cleanup(tmp_path: Path):
