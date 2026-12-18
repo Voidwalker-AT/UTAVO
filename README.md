@@ -36,7 +36,7 @@ UTAVO analyzes software projects, structures module-aware verification plans, ex
 
 ## Installation
 
-### Scoop (Recommended ? Windows x64 Synchronized CLI + Desktop)
+### Scoop (Recommended - Windows x64 Synchronized CLI + Desktop)
 
 Provisions an app-owned Python `3.12+` virtual environment with the `dogfood` extra alongside `utavo-desktop.exe` (ULVO remains optional):
 
@@ -108,13 +108,13 @@ See [docs/QUICK_START.md](docs/QUICK_START.md) for a complete walkthrough.
 ## Installation & Distribution Status
 
 - **Supported Platform**: Windows 10/11 x64 (`x86_64`) with Python `3.12+` (64-bit). UTAVO runs **standalone without ULVO** using native local/project environments (`.venv`, Poetry, Conda, or explicit `--python`), with [ULVO v1.4.1+](https://github.com/Voidwalker-AT/ULVO) as an optional preferred execution provider. **Windows x86 (32-bit) is unsupported.**
-- **Windows x64 Installer & Portable ZIP (`v1.4.0`)**: Built with Inno Setup 6 (`UTAVO-v1.4.0-windows-x64-setup.exe`, unsigned per-user installer) and complete portable archive (`UTAVO-v1.3.0-windows-x64-portable.zip` containing `utavo-desktop.exe`, `WebView2Loader.dll`, and `utavo.cmd`), plus Python wheel (`utavo-1.3.0-py3-none-any.whl`), sdist (`utavo-1.3.0.tar.gz`), and `SHA256SUMS.txt`.
-- **Desktop Backend Identity & Compatibility (`v1.3.0`)**: `utavo-desktop.exe` enforces semver compatibility (`>=1.1.3, <2.0.0`), rejects older/incompatible `utavo` binaries on `PATH` with actionable recovery instructions, pins the verified backend executable by SHA-256 identity in Tauri state so health checks and executions use the exact same binary, and exposes full backend identity diagnostics in Settings.
+- **Windows x64 Installer & Portable ZIP (`v1.4.0`)**: Built with Inno Setup 6 (`UTAVO-v1.4.0-windows-x64-setup.exe`, unsigned per-user installer) and desktop portable archive (`UTAVO-v1.4.0-windows-x64-portable.zip` containing `utavo-desktop.exe` and `WebView2Loader.dll`), plus Python wheel (`utavo-1.4.0-py3-none-any.whl`), sdist (`utavo-1.4.0.tar.gz`), and `SHA256SUMS.txt`.
+- **Desktop Backend Identity & Compatibility (`v1.4.0`)**: `utavo-desktop.exe` enforces semver compatibility (`>=1.1.3, <2.0.0`), rejects older/incompatible `utavo` binaries on `PATH` with actionable recovery instructions, pins the verified backend executable by SHA-256 identity in Tauri state so health checks and executions use the exact same binary, and exposes full backend identity diagnostics in Settings.
 - **Package Managers (Current Status)**:
   - **GitHub Releases**: Published at `https://github.com/Voidwalker-AT/UTAVO/releases` with verified `SHA256SUMS.txt`.
-  - **Scoop**: Published in `Voidwalker-AT/scoop-bucket` (`scoop bucket add voidwalker https://github.com/Voidwalker-AT/scoop-bucket && scoop install utavo`).
+  - **Scoop**: Published in `Voidwalker-AT/scoop-bucket` (`scoop bucket add ulvo-utavo https://github.com/Voidwalker-AT/scoop-bucket && scoop install ulvo-utavo/utavo`).
   - **WinGet (`VoidwalkerAT.UTAVO`)**: Submitted to `microsoft/winget-pkgs` (PR `#503311`, pending upstream review/CLA).
-  - **PyPI (`utavo`)**: Wheel and sdist metadata are validated locally; not yet published to PyPI (`pip install utavo` is not yet live — install from the GitHub Release `.whl`).
+  - **PyPI (`utavo`)**: Wheel and sdist metadata are validated locally; not yet published to PyPI (`pip install utavo` is not yet live - install from the GitHub Release `.whl`).
 
 See [docs/INSTALLATION.md](docs/INSTALLATION.md) for full install, upgrade, and uninstall instructions.
 
