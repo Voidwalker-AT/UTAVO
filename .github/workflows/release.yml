@@ -62,14 +62,93 @@ jobs:
           Pop-Location
           Copy-Item "apps/utavo-desktop/src-tauri/target/release/utavo-desktop.exe" "dist/utavo-desktop.exe"
 
-      - name: Generate immutable SHA256SUMS manifest
+      - name: Verify UTAVO v1.4.1 installer packaging contract
         shell: pwsh
         run: |
-          Get-ChildItem dist -File | Where-Object { $_.Extension -in ".whl",".gz",".exe" } | Sort-Object Name | ForEach-Object {
+          python -m pip install --quiet pytest
+          python -m pytest tests/unit/test_v141_installer_packaging.py -v
+
+      - name: Stage portable ZIP, Inno Setup x64 installer, and SHA256SUMS
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path pyproject.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $whl = (Get-ChildItem dist -Filter "utavo-${ver}-*.whl" | Select-Object -First 1)
+          if (-not $whl) { throw "Expected wheel utavo-${ver}-*.whl not found in dist/" }
+          $whlSha = (Get-FileHash $whl.FullName -Algorithm SHA256).Hash.ToLower()
+
+          New-Item -ItemType Directory -Force -Path dist/stage/payload | Out-Null
+          New-Item -ItemType Directory -Force -Path dist/portable_stage | Out-Null
+
+          Copy-Item "dist/utavo-desktop.exe" "dist/stage/"
+          Copy-Item "dist/utavo-desktop.exe" "dist/portable_stage/"
+          if (Test-Path "apps/utavo-desktop/src-tauri/target/release/WebView2Loader.dll") {
+            Copy-Item "apps/utavo-desktop/src-tauri/target/release/WebView2Loader.dll" "dist/stage/"
+            Copy-Item "apps/utavo-desktop/src-tauri/target/release/WebView2Loader.dll" "dist/portable_stage/"
+          }
+          foreach ($doc in @("README.md", "LICENSE", "TERMS_OF_USE.md", "PRIVACY_POLICY.md", "TELEMETRY.md", "THIRD_PARTY_NOTICES.md")) {
+            if (Test-Path $doc) {
+              Copy-Item $doc "dist/stage/"
+              Copy-Item $doc "dist/portable_stage/"
+            }
+          }
+          Set-Content -Encoding Ascii "dist/portable_stage/utavo.cmd" '@"%~dp0.venv\Scripts\python.exe" -m utavo %*'
+          Compress-Archive -Path "dist/portable_stage/*" -DestinationPath "dist/UTAVO-v${ver}-windows-x64-portable.zip" -Force
+
+          Copy-Item $whl.FullName "dist/stage/payload/$($whl.Name)"
+          Set-Content -Encoding Ascii "dist/stage/payload/wheel.sha256" $whlSha
+
+          if (-not (Test-Path "installer/utavo_installer.iss")) {
+            throw "Missing authoritative Inno Setup script: installer/utavo_installer.iss"
+          }
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not $iscc) { throw "Inno Setup 6 compiler (ISCC.exe) is required" }
+          & $iscc "/DAppVersion=$ver" "installer/utavo_installer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed with exit code $LASTEXITCODE" }
+
+          $setupExe = "dist/UTAVO-v${ver}-windows-x64-setup.exe"
+          if (-not (Test-Path $setupExe)) { throw "Expected installer not produced: $setupExe" }
+
+          Remove-Item -Force -ErrorAction SilentlyContinue "dist/utavo-desktop.exe"
+          Get-ChildItem dist -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name | ForEach-Object {
             $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$h  $($_.Name)"
           } | Set-Content -Encoding utf8 dist/SHA256SUMS.txt
           Get-Content dist/SHA256SUMS.txt
+
+      - name: Silent Windows installer install, CLI + Dogfood smoke & uninstall verification
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path pyproject.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $setup = (Get-ChildItem dist -Filter "UTAVO-v${ver}-windows-x64-setup.exe" | Select-Object -First 1)
+          if (-not $setup) { throw "UTAVO setup.exe missing in dist/" }
+          $instDir = Join-Path "${{ runner.temp }}" "utavo_ci_setup_smoke"
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=`"$instDir`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) {
+            if (Test-Path (Join-Path $instDir "install-backend.log")) { Get-Content (Join-Path $instDir "install-backend.log") }
+            throw "UTAVO silent install failed with exit code $($p.ExitCode)"
+          }
+          foreach ($f in @("utavo-desktop.exe", "utavo.exe", "utavo.cmd", "unins000.exe", "install-backend-status.json")) {
+            if (-not (Test-Path (Join-Path $instDir $f))) { throw "Installed file missing: $f" }
+          }
+          $st = Get-Content (Join-Path $instDir "install-backend-status.json") -Raw | ConvertFrom-Json
+          if ($st.status -ne "ok") { throw "Backend provisioning status not ok: $($st | ConvertTo-Json -Compress)" }
+          $utavoExe = Join-Path $instDir "utavo.exe"
+          $vOut = (& $utavoExe --version | Out-String).Trim()
+          if ($vOut -notmatch [regex]::Escape($ver)) { throw "Installed utavo.exe version mismatch: $vOut" }
+          & $utavoExe doctor --json | Out-Null
+          $caps = (& $utavoExe dogfood capabilities --json | Out-String) | ConvertFrom-Json
+          $desk = $caps.providers | Where-Object { $_.provider -eq "desktop" } | Select-Object -First 1
+          if (-not $desk -or $desk.details.visual_observation_available -ne $true) {
+            throw "Installed UTAVO Dogfood visual observation unavailable!"
+          }
+          $u = Start-Process -FilePath (Join-Path $instDir "unins000.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "UTAVO silent uninstall failed with exit code $($u.ExitCode)" }
+          for ($i = 0; $i -lt 10 -and (Test-Path (Join-Path $instDir "utavo-desktop.exe")); $i++) { Start-Sleep -Milliseconds 500 }
+          if (Test-Path (Join-Path $instDir "utavo-desktop.exe")) { throw "utavo-desktop.exe remained after silent uninstall" }
+          if (Test-Path (Join-Path $instDir ".venv")) { throw ".venv remained after silent uninstall" }
 
       - name: Upload authoritative built artifacts
         uses: actions/upload-artifact@v4
@@ -78,7 +157,8 @@ jobs:
           path: |
             dist/*.whl
             dist/*.tar.gz
-            dist/utavo-desktop.exe
+            dist/UTAVO-*-windows-x64-portable.zip
+            dist/UTAVO-*-windows-x64-setup.exe
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -489,7 +569,7 @@ jobs:
 
   publish-github-release:
     needs: [build-artifacts, standalone-verify, ulvo-verify, linux-native-cli-verify]
-    if: startsWith(github.ref, 'refs/tags/v') && vars.ENABLE_GITHUB_RELEASE == 'true'
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     environment: ${{ contains(github.ref_name, '-') && 'prerelease' || 'production' }}
     permissions:
@@ -517,7 +597,8 @@ jobs:
           files: |
             dist/*.whl
             dist/*.tar.gz
-            dist/utavo-desktop.exe
+            dist/UTAVO-*-windows-x64-portable.zip
+            dist/UTAVO-*-windows-x64-setup.exe
             dist/SHA256SUMS.txt
 
   publish-pypi:

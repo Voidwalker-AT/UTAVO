@@ -1,6 +1,6 @@
 # UTAVO
 
-[![Release](https://img.shields.io/badge/release-v1.3.0-blue.svg)](https://github.com/Voidwalker-AT/UTAVO/releases)
+[![Release](https://img.shields.io/badge/release-v1.4.1-blue.svg)](https://github.com/Voidwalker-AT/UTAVO/releases/tag/v1.4.1)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](docs/INSTALLATION.md)
 [![Python](https://img.shields.io/badge/python-3.12%2B-3776AB.svg)](pyproject.toml)
@@ -38,30 +38,48 @@ UTAVO analyzes software projects, structures module-aware verification plans, ex
 
 ## Installation
 
-### Python Wheel (Windows & Linux x64)
+### Windows Installer (Recommended ? Full Desktop + CLI + Dogfood, No Scoop or Git Required)
 
-Install directly from the verified GitHub Release wheel (PyPI publication is currently out of scope):
+Download and run the standalone per-user Windows x64 installer from [GitHub Releases (`v1.4.1`)](https://github.com/Voidwalker-AT/UTAVO/releases/tag/v1.4.1):
 
-```bash
-pip install https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.2.2/utavo-1.2.2-py3-none-any.whl
-```
+- **Direct Download**: [`UTAVO-v1.4.1-windows-x64-setup.exe`](https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.4.1/UTAVO-v1.4.1-windows-x64-setup.exe)
+- **Checksums**: [`SHA256SUMS.txt`](https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.4.1/SHA256SUMS.txt)
+
+The installer provisions `utavo-desktop.exe` (UTAVO Workbench), an app-owned Python `3.12+` virtual environment (`.venv`) containing the hash-verified `utavo-1.4.1` CLI and `[dogfood]` dependencies (automatically bootstrapping an isolated private Python `3.12.10` runtime if Python `3.12+` is not installed), sibling `utavo.exe` + `utavo.cmd`, Start Menu shortcuts, optional Desktop icon, and deduplicated user `PATH` integration without requiring administrator privileges. Upgrading and uninstalling preserve your existing SQLite database at `%LOCALAPPDATA%\UTAVO\utavo.db`.
+
+> **Unsigned Installer Notice**: `UTAVO-v1.4.1-windows-x64-setup.exe` is an unsigned open-source installer. Windows SmartScreen may show a prompt on first run; verify the SHA-256 hash against `SHA256SUMS.txt` before proceeding.
 
 ### Scoop (Windows x64 CLI + Desktop)
 
 ```powershell
-scoop bucket add ulvo-utavo https://github.com/Voidwalker-AT/scoop-bucket
-scoop install ulvo-utavo/utavo
+scoop bucket add voidwalker-at https://github.com/Voidwalker-AT/scoop-bucket
+scoop install voidwalker-at/utavo
 ```
 
-### Windows Installer & Portable ZIP
+### Python Wheel (Windows & Linux x64 CLI)
 
-Download from [GitHub Releases](https://github.com/Voidwalker-AT/UTAVO/releases/tag/v1.2.2) and verify against `SHA256SUMS.txt`:
+Install directly from the verified GitHub Release wheel (PyPI publication is currently out of scope):
 
-- **Installer (per-user, unsigned)**: `UTAVO-v1.2.2-windows-x64-setup.exe`
-- **Portable Archive**: `UTAVO-v1.2.2-windows-x64-portable.zip` (`utavo-desktop.exe`, `WebView2Loader.dll`, `utavo.cmd`)
-- **Python Distribution**: `utavo-1.2.2-py3-none-any.whl` and `utavo-1.2.2.tar.gz`
+```bash
+# Recommended isolated install with uv tool (includes Dogfood dependencies)
+uv tool install "utavo[dogfood] @ https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.4.1/utavo-1.4.1-py3-none-any.whl"
 
-> **WinGet**: Submission PR [`microsoft/winget-pkgs#503311`](https://github.com/microsoft/winget-pkgs/pull/503311) has passed automated validation and is awaiting community review.
+# Or inside a standard Python 3.12+ virtual environment
+python -m venv .venv
+.venv/Scripts/python -m pip install "utavo[dogfood] @ https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.4.1/utavo-1.4.1-py3-none-any.whl"
+```
+
+### Portable ZIP & Distribution Files
+
+Download from [GitHub Releases (`v1.4.1`)](https://github.com/Voidwalker-AT/UTAVO/releases/tag/v1.4.1) and verify against `SHA256SUMS.txt`:
+
+- **Portable Archive**: [`UTAVO-v1.4.1-windows-x64-portable.zip`](https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.4.1/UTAVO-v1.4.1-windows-x64-portable.zip)
+- **Python Distribution**: [`utavo-1.4.1-py3-none-any.whl`](https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.4.1/utavo-1.4.1-py3-none-any.whl) and [`utavo-1.4.1.tar.gz`](https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.4.1/utavo-1.4.1.tar.gz)
+
+### WinGet & Chocolatey Status
+
+- **WinGet (`VoidwalkerAT.UTAVO`)**: Submission PR [`microsoft/winget-pkgs#503311`](https://github.com/microsoft/winget-pkgs/pull/503311) tracks the `v1.4.1` `setup.exe` manifest (full Desktop + CLI + Dogfood) and is pending upstream community review/merge.
+- **Chocolatey**: A thin package definition wrapping `UTAVO-v1.4.1-windows-x64-setup.exe` is prepared; public publication on Chocolatey Community Repository requires operator submission.
 
 ---
 
@@ -97,8 +115,8 @@ See [docs/QUICK_START.md](docs/QUICK_START.md) for a complete walkthrough.
 ## Installation & Distribution Status
 
 - **Supported Platform**: Windows 10/11 x64 (`x86_64`) with Python `3.12+` (64-bit). UTAVO runs **standalone without ULVO** using native local/project environments (`.venv`, Poetry, Conda, or explicit `--python`), with [ULVO v1.4.1+](https://github.com/Voidwalker-AT/ULVO) as an optional preferred execution provider. **Windows x86 (32-bit) is unsupported.**
-- **Windows x64 Installer & Portable ZIP (`v1.3.0`)**: Built with Inno Setup 6 (`UTAVO-v1.3.0-windows-x64-setup.exe`, unsigned per-user installer) and complete portable archive (`UTAVO-v1.3.0-windows-x64-portable.zip` containing `utavo-desktop.exe`, `WebView2Loader.dll`, and `utavo.cmd`), plus Python wheel (`utavo-1.3.0-py3-none-any.whl`), sdist (`utavo-1.3.0.tar.gz`), and `SHA256SUMS.txt`.
-- **Desktop Backend Identity & Compatibility (`v1.3.0`)**: `utavo-desktop.exe` enforces semver compatibility (`>=1.1.3, <2.0.0`), rejects older/incompatible `utavo` binaries on `PATH` with actionable recovery instructions, pins the verified backend executable by SHA-256 identity in Tauri state so health checks and executions use the exact same binary, and exposes full backend identity diagnostics in Settings.
+- **Windows x64 Installer & Portable ZIP (`v1.4.1`)**: Built with Inno Setup 6 (`UTAVO-v1.4.1-windows-x64-setup.exe`, unsigned per-user installer provisioning Desktop + app-owned Python `.venv` + `[dogfood]` dependencies) and portable archive (`UTAVO-v1.4.1-windows-x64-portable.zip`), plus Python wheel (`utavo-1.4.1-py3-none-any.whl`), sdist (`utavo-1.4.1.tar.gz`), and `SHA256SUMS.txt`.
+- **Desktop Backend Identity & Compatibility (`v1.4.1`)**: `utavo-desktop.exe` enforces semver compatibility (`>=1.1.3, <2.0.0`), rejects older/incompatible `utavo` binaries on `PATH` with actionable recovery instructions, pins the verified backend executable by SHA-256 identity in Tauri state so health checks and executions use the exact same binary, and exposes full backend identity diagnostics in Settings.
 - **Package Managers (Current Status)**:
   - **GitHub Releases**: Published at `https://github.com/Voidwalker-AT/UTAVO/releases` with verified `SHA256SUMS.txt`.
   - **Scoop**: Published in `Voidwalker-AT/scoop-bucket` (`scoop bucket add voidwalker https://github.com/Voidwalker-AT/scoop-bucket && scoop install utavo`).
