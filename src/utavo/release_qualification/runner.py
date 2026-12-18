@@ -43,6 +43,66 @@ def _terminate_process_tree(pid: int) -> None:
             pass
 
 
+
+def _decode_provider_bytes(raw: bytes) -> str:
+    if not raw:
+        return ""
+    if b"\x00" in raw:
+        try:
+            return raw.decode("utf-16-le", errors="ignore")
+        except Exception:
+            pass
+    return raw.decode("utf-8", errors="replace")
+
+
+def classify_environment_failure(
+    *,
+    adapter: str,
+    actual_cmd: List[str],
+    exit_code: int,
+    stdout_bytes: bytes = b"",
+    stderr_bytes: bytes = b"",
+    spawn_error: Optional[Exception] = None,
+    timed_out: bool = False,
+    cancelled: bool = False,
+) -> Dict[str, Any]:
+    """Classify whether a stage failure is an execution-environment startup failure vs target-application failure."""
+    if spawn_error is not None:
+        if isinstance(spawn_error, FileNotFoundError):
+            return {"failure_domain": "ENVIRONMENT", "environment_error_code": "executable_not_found", "detail": str(spawn_error)}
+        return {"failure_domain": "ENVIRONMENT", "environment_error_code": "runtime_startup_failure", "detail": str(spawn_error)}
+
+    combined = (_decode_provider_bytes(stdout_bytes) + "\n" + _decode_provider_bytes(stderr_bytes)).strip()
+    low = combined.lower()
+    exe0 = Path(actual_cmd[0]).name.lower() if actual_cmd else ""
+
+    if adapter == "wsl_command" or exe0 in ("wsl", "wsl.exe"):
+        if "mountdisk/error_path_not_found" in low or "failed to attach disk" in low or ".vhdx" in low:
+            return {"failure_domain": "ENVIRONMENT", "environment_error_code": "wsl_disk_missing", "detail": combined[:400]}
+        if "wsl_e_distro_not_found" in low or "no distribution with the supplied name" in low or "has no installed distributions" in low:
+            return {"failure_domain": "ENVIRONMENT", "environment_error_code": "wsl_distro_missing", "detail": combined[:400]}
+        if "wsl/service/" in low or "hcs_e_" in low or "catastrophic failure" in low:
+            return {"failure_domain": "ENVIRONMENT", "environment_error_code": "wsl_runtime_startup_failure", "detail": combined[:400]}
+        if (timed_out or cancelled) and not combined:
+            return {"failure_domain": "ENVIRONMENT", "environment_error_code": "environment_init_interrupted", "detail": "WSL initialization interrupted before target output"}
+
+    if exe0 in ("docker", "docker.exe") or "docker" in adapter:
+        if (
+            "dockerdesktoplinuxengine" in low
+            or "cannot connect to the docker daemon" in low
+            or "failed to connect to the docker api" in low
+            or "error during connect" in low
+        ):
+            return {"failure_domain": "ENVIRONMENT", "environment_error_code": "docker_daemon_unavailable", "detail": combined[:400]}
+        if (timed_out or cancelled) and not combined:
+            return {"failure_domain": "ENVIRONMENT", "environment_error_code": "environment_init_interrupted", "detail": "Container runtime initialization interrupted before target output"}
+
+    if exit_code != 0 and ("runtime_startup_failure" in low or "failed to initialize runtime" in low):
+        return {"failure_domain": "ENVIRONMENT", "environment_error_code": "runtime_startup_failure", "detail": combined[:400]}
+
+    return {"failure_domain": "TARGET_APPLICATION", "environment_error_code": None, "detail": None}
+
+
 class ReleasePipelineService:
     """Operational release qualification service reusing UTAVO's SQLite database and process/deadline primitives."""
 
@@ -241,6 +301,7 @@ class ReleasePipelineService:
         budget = DeadlineBudget(total_seconds=float(plan.total_timeout_seconds), label="release_pipeline")
         stage_receipts: List[Dict[str, Any]] = []
         failed_or_cancelled = False
+        env_blocked_run = False
         cancelled = False
         spawned_pids: List[int] = []
 
@@ -313,41 +374,60 @@ class ReleasePipelineService:
                 create_time = None
                 exit_code = -1
 
+                spawn_error: Optional[Exception] = None
                 with stdout_path.open("wb") as fout, stderr_path.open("wb") as ferr:
-                    proc = subprocess.Popen(
-                        actual_cmd,
-                        cwd=st.working_dir,
-                        stdout=fout,
-                        stderr=ferr,
-                    )
-                    pid = proc.pid
-                    spawned_pids.append(pid)
-                    liveness = _probe_pid_info(pid)
-                    create_time = liveness.get("create_time")
-                    self.store.upsert_stage_run(run_id=rid, stage_id=st.id, status="RUNNING", pid=pid, process_create_time=create_time, started_at=st_start_iso)
-                    self._emit_event(ev_dir, run_id=rid, stage_id=st.id, event_type="PROCESS_OBSERVED", payload={"pid": pid, "create_time": create_time})
-
-                    deadline_at = time.monotonic() + stage_timeout
-                    while proc.poll() is None:
-                        if ce.is_set() or self.store.is_cancel_requested(rid):
-                            stage_cancelled = True
-                            cancelled = True
-                            _terminate_process_tree(pid)
-                            break
-                        if time.monotonic() >= deadline_at:
-                            timed_out = True
-                            _terminate_process_tree(pid)
-                            break
-                        time.sleep(0.05)
                     try:
-                        exit_code = proc.wait(timeout=5.0)
-                    except subprocess.TimeoutExpired:
-                        _terminate_process_tree(pid)
-                        exit_code = -9
+                        proc = subprocess.Popen(
+                            actual_cmd,
+                            cwd=st.working_dir,
+                            stdout=fout,
+                            stderr=ferr,
+                        )
+                    except OSError as exc:
+                        spawn_error = exc
+                        ferr.write(f"SPAWN_ERROR: {exc}\n".encode("utf-8"))
+                        proc = None
+                    if proc is not None:
+                        pid = proc.pid
+                        spawned_pids.append(pid)
+                        liveness = _probe_pid_info(pid)
+                        create_time = liveness.get("create_time")
+                        self.store.upsert_stage_run(run_id=rid, stage_id=st.id, status="RUNNING", pid=pid, process_create_time=create_time, started_at=st_start_iso)
+                        self._emit_event(ev_dir, run_id=rid, stage_id=st.id, event_type="PROCESS_OBSERVED", payload={"pid": pid, "create_time": create_time})
+
+                        deadline_at = time.monotonic() + stage_timeout
+                        while proc.poll() is None:
+                            if ce.is_set() or self.store.is_cancel_requested(rid):
+                                stage_cancelled = True
+                                cancelled = True
+                                _terminate_process_tree(pid)
+                                break
+                            if time.monotonic() >= deadline_at:
+                                timed_out = True
+                                _terminate_process_tree(pid)
+                                break
+                            time.sleep(0.05)
+                        try:
+                            exit_code = proc.wait(timeout=5.0)
+                        except subprocess.TimeoutExpired:
+                            _terminate_process_tree(pid)
+                            exit_code = -9
 
                 st_end_iso = _utc_now()
-                stdout_text = stdout_path.read_text(encoding="utf-8", errors="replace")
-                stderr_text = stderr_path.read_text(encoding="utf-8", errors="replace")
+                stdout_raw = stdout_path.read_bytes()
+                stderr_raw = stderr_path.read_bytes()
+                stdout_text = _decode_provider_bytes(stdout_raw)
+                stderr_text = _decode_provider_bytes(stderr_raw)
+                env_cls = classify_environment_failure(
+                    adapter=st.adapter,
+                    actual_cmd=actual_cmd,
+                    exit_code=exit_code,
+                    stdout_bytes=stdout_raw,
+                    stderr_bytes=stderr_raw,
+                    spawn_error=spawn_error,
+                    timed_out=timed_out,
+                    cancelled=stage_cancelled,
+                )
 
                 self._emit_event(ev_dir, run_id=rid, stage_id=st.id, event_type="COMMAND_COMPLETED", payload={"pid": pid, "exit_code": exit_code, "timed_out": timed_out, "cancelled": stage_cancelled})
 
@@ -395,7 +475,11 @@ class ReleasePipelineService:
                 )
                 assertions_ok = all(a["passed"] for a in assertions)
 
-                if stage_cancelled:
+                if env_cls["failure_domain"] == "ENVIRONMENT":
+                    st_status = "BLOCKED_ENVIRONMENT"
+                    env_blocked_run = True
+                    self._emit_event(ev_dir, run_id=rid, stage_id=st.id, event_type="ENVIRONMENT_BLOCKED", payload=env_cls)
+                elif stage_cancelled:
                     st_status = "CANCELLED"
                 elif timed_out or not assertions_ok or not artifact_ok:
                     st_status = "FAILED"
@@ -410,6 +494,8 @@ class ReleasePipelineService:
                     "stage_id": st.id,
                     "kind": st.kind,
                     "status": st_status,
+                    "failure_domain": env_cls["failure_domain"] if st_status != "PASSED" else None,
+                    "environment_error_code": env_cls["environment_error_code"],
                     "requested_command": st.command,
                     "actual_command": actual_cmd,
                     "resolved_executable": resolved_exe,
@@ -451,7 +537,7 @@ class ReleasePipelineService:
             }
             self._emit_event(ev_dir, run_id=rid, event_type="CLEANUP_CONFIRMED", payload=cleanup_receipt)
 
-            final_status = "CANCELLED" if cancelled else ("FAILED" if (failed_or_cancelled or residual_pids) else "PASSED")
+            final_status = "BLOCKED_ENVIRONMENT" if (env_blocked_run and not cancelled and not residual_pids) else ("CANCELLED" if cancelled else ("FAILED" if (failed_or_cancelled or residual_pids) else "PASSED"))
             finished_at = _utc_now()
 
             run_receipt = {

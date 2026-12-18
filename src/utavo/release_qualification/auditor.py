@@ -111,6 +111,9 @@ def audit_release_run_from_disk(evidence_dir: Path) -> Dict[str, Any]:
 
     behavior_ok = True
     env_ok = True
+    env_blocked = False
+    target_stage_failed = False
+    target_stage_executed = False
     cleanup_ok = True
 
     for sid in planned_stages:
@@ -138,11 +141,19 @@ def audit_release_run_from_disk(evidence_dir: Path) -> Dict[str, Any]:
                 if ap.exists() and art.get("sha256"):
                     if compute_file_sha256(ap).lower() != str(art["sha256"]).lower():
                         violations.append({"code": "incorrect_artifact_hash", "message": f"Stage file {sid}.json artifact {ap.name} SHA-256 mismatch on disk"})
-        if st.get("status") == "BLOCKED":
-            behavior_ok = False
+        if st.get("status") == "BLOCKED_ENVIRONMENT" or st.get("failure_domain") == "ENVIRONMENT":
+            env_blocked = True
+            env_ok = False
             continue
+        if st.get("status") == "BLOCKED":
+            if not env_blocked:
+                behavior_ok = False
+            continue
+        if st.get("adapter") != "builtin":
+            target_stage_executed = True
         if st.get("status") != "PASSED":
             behavior_ok = False
+            target_stage_failed = True
         # Contradictory process identity
         pid = st.get("pid")
         if st.get("status") in ("PASSED", "FAILED") and (pid is None or int(pid) <= 0):
@@ -195,10 +206,18 @@ def audit_release_run_from_disk(evidence_dir: Path) -> Dict[str, Any]:
         violations.append({"code": "fabricated_success_status", "message": "Run marked PASSED despite stage/assertion failure"})
 
     evidence_verdict = "VERIFIED_PASS" if not violations else "VERIFIED_FAIL"
-    behavior_verdict = "VERIFIED_PASS" if (behavior_ok and not violations and receipt.get("status") == "PASSED") else "VERIFIED_FAIL"
-    env_verdict = "VERIFIED_PASS" if env_ok else "VERIFIED_FAIL"
+    env_verdict = "BLOCKED_ENVIRONMENT" if env_blocked else ("VERIFIED_PASS" if env_ok else "VERIFIED_FAIL")
+    if env_blocked and not target_stage_failed:
+        behavior_verdict = "NOT_EXECUTED" if not target_stage_executed else "INCONCLUSIVE"
+    else:
+        behavior_verdict = "VERIFIED_PASS" if (behavior_ok and not violations and receipt.get("status") == "PASSED") else "VERIFIED_FAIL"
     cleanup_verdict = "VERIFIED_PASS" if cleanup_ok else "VERIFIED_FAIL"
-    overall = "VERIFIED_PASS" if all(v == "VERIFIED_PASS" for v in (behavior_verdict, env_verdict, evidence_verdict, cleanup_verdict)) else "VERIFIED_FAIL"
+    if env_blocked and not target_stage_failed and evidence_verdict == "VERIFIED_PASS" and cleanup_verdict == "VERIFIED_PASS":
+        overall = "BLOCKED_ENVIRONMENT"
+    elif all(v == "VERIFIED_PASS" for v in (behavior_verdict, env_verdict, evidence_verdict, cleanup_verdict)):
+        overall = "VERIFIED_PASS"
+    else:
+        overall = "VERIFIED_FAIL"
 
     return {
         "audit_verdict": overall,
