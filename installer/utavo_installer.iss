@@ -3,7 +3,7 @@
 ; and Dogfood dependencies. Preserves historical AppId and user SQLite databases.
 
 #ifndef AppVersion
-  #define AppVersion "1.4.1"
+  #define AppVersion "1.5.0"
 #endif
 
 #define AppName "UTAVO"
