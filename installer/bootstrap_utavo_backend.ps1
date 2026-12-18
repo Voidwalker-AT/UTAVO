@@ -52,6 +52,22 @@ function Write-Status {
     $obj | ConvertTo-Json -Depth 4 | Set-Content -Path $StatusPath -Encoding UTF8
 }
 
+function Get-Sha256Hex {
+    param([string]$FilePath)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $fs = [System.IO.File]::OpenRead($FilePath)
+        try {
+            $bytes = $sha.ComputeHash($fs)
+            return ([System.BitConverter]::ToString($bytes).Replace("-", "").ToLowerInvariant())
+        } finally {
+            $fs.Dispose()
+        }
+    } finally {
+        $sha.Dispose()
+    }
+}
+
 function Test-CompatiblePython {
     param([string]$Candidate)
     if (-not $Candidate -or -not (Test-Path $Candidate)) { return $false }
@@ -129,7 +145,7 @@ function Resolve-PythonRuntime {
     Write-Log "No compatible Python 3.12+ x64 found; downloading official Python 3.12.10 x64 runtime..."
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     Invoke-WebRequest -Uri $pyUrl -OutFile $installerExe -UseBasicParsing
-    $actualSha = (Get-FileHash -Path $installerExe -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actualSha = (Get-Sha256Hex -FilePath $installerExe)
     if ($actualSha -ne $pyExpectedSha) {
         Remove-Item -Force -ErrorAction SilentlyContinue $installerExe
         throw "Official Python 3.12.10 installer SHA-256 mismatch: expected $pyExpectedSha, got $actualSha"
@@ -173,7 +189,7 @@ try {
     if (-not (Test-Path $WheelPath)) {
         throw "Bundled UTAVO wheel not found: $WheelPath"
     }
-    $actualWheelSha = (Get-FileHash -Path $WheelPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actualWheelSha = (Get-Sha256Hex -FilePath $WheelPath)
     Write-Log "Bundled wheel SHA-256: $actualWheelSha"
 
     if ($Sha256File -and (Test-Path $Sha256File)) {

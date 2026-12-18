@@ -219,7 +219,7 @@ begin
               ' -ExpectedVersion "{#AppVersion}"';
 
     WizardForm.StatusLabel.Caption := 'Provisioning UTAVO Python CLI and Dogfood runtime...';
-    if not Exec('powershell.exe', Params, AppDir, SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+    if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params, AppDir, SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
     begin
       BackendProvisionFailed := True;
       Log('UTAVO backend provisioning failed with exit code ' + IntToStr(ResultCode));
