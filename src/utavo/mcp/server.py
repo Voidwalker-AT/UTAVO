@@ -810,6 +810,28 @@ def _tool_definitions() -> List[Dict[str, Any]]:
             "annotations": {"readOnlyHint": False, "destructiveHint": False},
         },
         {
+            "name": "release_validate_profile",
+            "description": "Validate a UTAVO ReleaseQualificationProfile JSON definition and its stage DAG (read-only).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": {"type": "object", "description": "ReleaseQualificationProfile JSON object."}
+                },
+                "required": ["profile"],
+            },
+        },
+        {
+            "name": "release_inspect_workflows",
+            "description": "Inspect .github/workflows/*.yml|yaml read-only without executing untrusted YAML or exposing secret values.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_root": {"type": "string", "description": "Path to repository root."}
+                },
+                "required": ["repo_root"],
+            },
+        },
+        {
             "name": "dogfood_audit_run",
             "description": "Independently audit persisted Flight Recorder evidence completeness and verdict consistency for a dogfood run.",
             "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"], "additionalProperties": False},
@@ -1193,6 +1215,10 @@ class UtavoMcpServer:
             return gw.dogfood_list_active_runs()
         if name == "dogfood_reattach_run":
             return gw.dogfood_reattach_run(str(a["run_id"]))
+        if name == "release_validate_profile":
+            return gw.release_validate_profile(dict(a["profile"]))
+        if name == "release_inspect_workflows":
+            return gw.release_inspect_workflows(str(a["repo_root"]))
         if name == "dogfood_reconcile_run":
             return gw.dogfood_reconcile_run(str(a["run_id"]))
         return gw._err(name, GatewayErrorCode.UNSUPPORTED_OPERATION, f"Unhandled tool: {name!r}")

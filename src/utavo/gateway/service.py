@@ -2054,3 +2054,19 @@ class AgentGateway:
         from .. import __version__
         from ..telemetry import export_manual_bundle
         return self._ok("export_diagnostic_bundle_preview", export_manual_bundle(__version__))
+
+    def release_validate_profile(self, profile: Dict[str, Any]) -> GatewayResponse:
+        from ..release_qualification import validate_release_profile
+        parsed, report = validate_release_profile(dict(profile))
+        data = dict(report)
+        if parsed is not None:
+            data["profile"] = parsed.model_dump(mode="json")
+        return self._ok("release_validate_profile", data)
+
+    def release_inspect_workflows(self, repo_root: str) -> GatewayResponse:
+        from pathlib import Path as _Path
+        from ..release_qualification import inspect_repository_workflows
+        root = _Path(repo_root)
+        if not root.exists():
+            return self._err("release_inspect_workflows", GatewayErrorCode.NOT_FOUND, f"Repository root not found: {repo_root}")
+        return self._ok("release_inspect_workflows", inspect_repository_workflows(root))

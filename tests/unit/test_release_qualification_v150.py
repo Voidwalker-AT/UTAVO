@@ -338,3 +338,45 @@ def test_r14_clean_pipeline_run_passes():
     assert res["verdict"] == "VERIFIED_PASS"
     assert res["passed"] is True
     assert res["violation_count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Phase R12: CLI + MCP + AgentGateway interface parity
+# ---------------------------------------------------------------------------
+
+def test_r12_cli_mcp_gateway_parity(tmp_path: Path):
+    import json as _json
+    from typer.testing import CliRunner
+    from utavo.cli.main import app
+    from utavo.gateway.service import AgentGateway
+    from utavo.mcp.server import UtavoMcpServer
+    from utavo.persistence.database import Database
+
+    db = Database(tmp_path / "parity.db")
+    gw = AgentGateway(db)
+    mcp = UtavoMcpServer(gw, allow_execution=False)
+
+    # 1. MCP tool manifest lists both read-only release qualification tools
+    tool_names = {t["name"] for t in mcp.list_tools()}
+    assert "release_validate_profile" in tool_names
+    assert "release_inspect_workflows" in tool_names
+
+    # 2. MCP read-only calls succeed without --allow-execution
+    prof = build_standard_windows_x64_profile("UTAVO", revision="v1.5.0-rc1")
+    mcp_val = mcp.call_tool("release_validate_profile", {"profile": prof})
+    assert mcp_val.get("isError") is not True
+    repo_root = Path(__file__).resolve().parents[2]
+    mcp_wf = mcp.call_tool("release_inspect_workflows", {"repo_root": str(repo_root)})
+    assert mcp_wf.get("isError") is not True
+
+    # 3. CLI commands succeed with isolated --db-path
+    prof_file = tmp_path / "profile.json"
+    prof_file.write_text(_json.dumps(prof), encoding="utf-8")
+    runner = CliRunner()
+    res_val = runner.invoke(app, ["--db-path", str(tmp_path / "parity.db"), "release-qual", "validate-profile", str(prof_file)])
+    assert res_val.exit_code == 0, res_val.output
+    assert '"valid": true' in res_val.output
+
+    res_wf = runner.invoke(app, ["--db-path", str(tmp_path / "parity.db"), "release-qual", "inspect-workflows", str(repo_root)])
+    assert res_wf.exit_code == 0, res_wf.output
+    assert '"workflows_found"' in res_wf.output
