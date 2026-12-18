@@ -91,6 +91,10 @@ def audit_release_run_from_disk(evidence_dir: Path) -> Dict[str, Any]:
                 violations.append({"code": "invalid_timestamp_ordering", "message": f"Non-monotonic timeline event at seq={ev.get('seq')}"})
             prev_ts = ev_ts
             sid = ev.get("stage_id") or ""
+            if ev.get("event_type") == "RUN_STARTED":
+                ev_ph = (ev.get("payload") or {}).get("plan_hash")
+                if ev_ph and receipt.get("plan_hash") and ev_ph != receipt.get("plan_hash"):
+                    violations.append({"code": "plan_hash_mismatch", "message": "run_receipt.json plan_hash does not match RUN_STARTED timeline event"})
             if ev.get("event_type") == "COMMAND_DISPATCHED":
                 dispatched.add(sid)
             elif ev.get("event_type") in ("COMMAND_COMPLETED", "STAGE_CANCELLED", "STAGE_FAILED", "RUN_RECONCILED"):
@@ -117,6 +121,23 @@ def audit_release_run_from_disk(evidence_dir: Path) -> Dict[str, Any]:
         stage_file = evidence_dir / "stages" / f"{sid}.json"
         if not stage_file.exists():
             violations.append({"code": "missing_stage_receipt", "message": f"Raw stage receipt file stages/{sid}.json missing"})
+        else:
+            try:
+                raw_st = json.loads(stage_file.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as exc:
+                violations.append({"code": "corrupt_stage_receipt", "message": f"Corrupt stages/{sid}.json: {exc}"})
+                raw_st = {}
+            for lk in ("stdout_log", "stderr_log"):
+                lp = raw_st.get(lk) or st.get(lk)
+                if lp:
+                    local_log = evidence_dir / "logs" / Path(str(lp)).name
+                    if not local_log.exists():
+                        violations.append({"code": "missing_stage_log", "message": f"Stage {sid!r} log {local_log.name} missing from evidence_dir/logs"})
+            for art in raw_st.get("artifacts") or []:
+                ap = Path(art["path"])
+                if ap.exists() and art.get("sha256"):
+                    if compute_file_sha256(ap).lower() != str(art["sha256"]).lower():
+                        violations.append({"code": "incorrect_artifact_hash", "message": f"Stage file {sid}.json artifact {ap.name} SHA-256 mismatch on disk"})
         if st.get("status") == "BLOCKED":
             behavior_ok = False
             continue
