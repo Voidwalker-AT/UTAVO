@@ -105,6 +105,21 @@ def test_capability_discovery_matches_mcp_tool_surface(tmp_path: Path) -> None:
         'list_security_profiles',
         'list_workbench_runs',
         'register_project',
+        'release_approve_plan',
+        'release_audit_run',
+        'release_cancel_run',
+        'release_export_evidence',
+        'release_get_timeline',
+        'release_inspect_workflows',
+        'release_list_active_runs',
+        'release_preflight_plan',
+        'release_reattach_run',
+        'release_reconcile_run',
+        'release_resolve_plan',
+        'release_run_plan',
+        'release_run_status',
+        'release_show_plan',
+        'release_validate_profile',
         'resolve_retest_plan',
         'resolve_scoped_plan',
         'resolve_verification_plan',
@@ -118,7 +133,7 @@ def test_capability_discovery_matches_mcp_tool_surface(tmp_path: Path) -> None:
         'validate_test_pack',
         'verify_agent_claim',
     }
-    assert len(expected_all_58) == 62
+    assert len(expected_all_58) == 77
     assert gw_ops == expected_all_58, f"Baseline mismatch: extra={gw_ops - expected_all_58}, missing={expected_all_58 - gw_ops}"
 
     # Read-only MCP mode must not acquire execution authority for Dogfood mutating/execution ops
