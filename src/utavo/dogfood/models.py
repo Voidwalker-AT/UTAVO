@@ -602,6 +602,9 @@ class DogfoodRun(BaseModel):
     reconciliation_required: bool = False
     reconciliation_summary: Optional[Dict[str, Any]] = None
     preflight_report: Optional[Dict[str, Any]] = None
+    launch_diagnostics: Optional[Dict[str, Any]] = None
+    application_provenance: Optional[Dict[str, Any]] = None
+    four_dimension_verdict: Optional[Dict[str, Any]] = None
 
 
 class ScenarioValidationIssue(BaseModel):

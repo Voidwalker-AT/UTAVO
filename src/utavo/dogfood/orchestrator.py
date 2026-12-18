@@ -29,7 +29,12 @@ from .models import (
     validate_scenario_dict,
 )
 from .providers import DogfoodInteractionProvider, create_interaction_provider
+from .deadline import DeadlineBudget, LaunchDiagnostics
+from .preflight import run_execution_preflight
+from .provenance import ProcessIdentityRecord, compute_file_sha256, verify_application_provenance
 from .recorder import FlightRecorder, MATERIAL_GUI_ACTIONS
+from .verdicts import compute_four_dimension_verdict
+from .windows_pointer import StopController
 from .safety import evaluate_scenario_safety, sha256_file
 
 MAX_SELF_DOGFOOD_DEPTH = 1
@@ -72,6 +77,8 @@ class DogfoodOrchestrator:
         cancel_event: Optional[threading.Event] = None,
     ) -> DogfoodRun:
         t_start = time.monotonic()
+        budget = DeadlineBudget(max(0.5, float(scenario.execution.timeout_seconds)), label=scenario.id)
+        stop_ctrl = StopController(on_stop=lambda: provider.cancel() if hasattr(provider, "cancel") else None)
         run_id = run_id or f"dfrun-{uuid.uuid4().hex[:12]}"
         evidence_dir = get_run_evidence_dir(self.db_path, run_id)
         cancel_ev = cancel_event or threading.Event()
@@ -199,6 +206,15 @@ class DogfoodOrchestrator:
         # 4. Preflight (provider + target/scenario-specific capability preflight U-05)
         ok_pre, pre_msg = provider.preflight(scenario)
         cap_pre = provider.preflight_scenario_capabilities(scenario)
+        exec_pre = run_execution_preflight(
+            scenario,
+            surface="orchestrator",
+            working_dir=disposable_dir,
+            evidence_dir=evidence_dir,
+            protected_paths=self.protected_paths,
+        ).model_dump()
+        cap_pre = dict(cap_pre) if isinstance(cap_pre, dict) else {}
+        cap_pre["execution_preflight"] = exec_pre
         run.preflight_report = cap_pre
         if ok_pre and not cap_pre.get("allowed", True):
             ok_pre = False
@@ -233,6 +249,7 @@ class DogfoodOrchestrator:
                         run.cancel_requested_at = req_at or utc_now_iso()
                         if not cancel_ev.is_set():
                             cancel_ev.set()
+                            stop_ctrl.trigger_stop("durable_cancel")
                             try:
                                 provider.cancel()
                             except Exception:
@@ -624,9 +641,40 @@ class DogfoodOrchestrator:
         run.duration_ms = (time.monotonic() - t_start) * 1000.0
         recorder.emit("RUN_COMPLETED", details={"verdict": run.verdict.value, "lifecycle_state": run.lifecycle_state.value, "cleanup_state": run.cleanup_state.value, "duration_ms": round(run.duration_ms, 2)})
         recorder.finalize(run)
+        # Populate launch diagnostics & application provenance (v1.5.0)
+        b_pid = getattr(getattr(provider, "_binding", None), "pid", None)
+        b_hwnd = getattr(getattr(provider, "_binding", None), "hwnd", None)
+        b_exe = getattr(getattr(provider, "_binding", None), "executable_path", None) or scenario.target.executable
+        run.launch_diagnostics = budget.to_launch_diagnostics(
+            launcher_pid=b_pid,
+            window_owner_pid=b_pid,
+            discovered_hwnds=[b_hwnd] if isinstance(b_hwnd, int) and b_hwnd > 0 else [],
+        ).model_dump(mode="json")
+        if b_pid or scenario.target.executable:
+            rec = ProcessIdentityRecord(
+                pid=int(b_pid or 0),
+                executable_path=str(b_exe) if b_exe else None,
+                executable_sha256=compute_file_sha256(Path(b_exe)) if b_exe and Path(b_exe).is_file() else None,
+            )
+            run.application_provenance = verify_application_provenance(
+                expected_executable=scenario.target.executable,
+                expected_sha256=scenario.target.executable_sha256,
+                launcher=rec if b_pid else None,
+                window_owner=rec if b_hwnd else None,
+                hwnd=b_hwnd,
+                session_mode=scenario.execution.session_mode,
+            ).model_dump(mode="json")
         persist_run_evidence(evidence_dir, scenario, run, before_snapshots, {"cleanup": run.cleanup_receipt.model_dump(mode="json")})
         # Independent evidence audit persisted alongside run
         run.evidence_audit = audit_run_evidence(evidence_dir)
+        fdv = compute_four_dimension_verdict(
+            run,
+            audit_report=run.evidence_audit,
+            preflight_report=exec_pre,
+            provenance=run.application_provenance if b_pid else None,
+            session_mode=scenario.execution.session_mode,
+        )
+        run.four_dimension_verdict = fdv.model_dump(mode="json")
         store.update_lifecycle(
             run_id,
             lifecycle_state=run.lifecycle_state,
