@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..dogfood.deadline import DeadlineBudget
-from .store import DurableReleaseStore, _probe_pid_info
+from .store import _list_process_descendants, DurableReleaseStore, _probe_pid_info
 from ..persistence.database import Database
 from .auditor import audit_release_run_from_disk, compute_file_sha256, export_run_evidence_zip, inspect_binary_architecture
 from .plan import (
@@ -33,14 +33,133 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _terminate_process_tree(pid: int) -> None:
+def _terminate_single_pid(pid: int) -> bool:
     if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
+        import ctypes
+        from ctypes import wintypes
+        PROCESS_TERMINATE = 0x0001
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel32.TerminateProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        h = kernel32.OpenProcess(PROCESS_TERMINATE, False, int(pid))
+        if not h:
+            return False
+        try:
+            return bool(kernel32.TerminateProcess(h, 1))
+        finally:
+            kernel32.CloseHandle(h)
     else:
         try:
             os.kill(pid, 9)
+            return True
         except OSError:
-            pass
+            return False
+
+
+def terminate_verified_process_tree(
+    pid: int,
+    *,
+    expected_create_time: Optional[float] = None,
+    expected_exe: Optional[str] = None,
+    expected_ppid: Optional[int] = None,
+    run_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Safely terminate a mission-owned process tree ONLY after verifying identity and liveness.
+
+    Zero-dependency: uses Win32 Toolhelp32 + TerminateProcess on Windows and os.kill on POSIX.
+    Never kills an unverified PID, never kills on PID reuse/exe mismatch, and never treats UNKNOWN as EXITED.
+    """
+    probe = _probe_pid_info(
+        pid,
+        expected_create_time=expected_create_time,
+        expected_exe=expected_exe,
+        expected_ppid=expected_ppid,
+    )
+    if probe["state"] == "EXITED":
+        return {
+            "pid": pid,
+            "run_id": run_id,
+            "status": "ALREADY_EXITED",
+            "terminated": False,
+            "killed_pids": [],
+            "residual_pids": [],
+            "verified": True,
+            "probe": probe,
+        }
+    if probe["liveness_unknown"] or probe["state"] == "UNKNOWN":
+        return {
+            "pid": pid,
+            "run_id": run_id,
+            "status": "REFUSED_LIVENESS_UNKNOWN",
+            "terminated": False,
+            "killed_pids": [],
+            "residual_pids": [pid],
+            "verified": False,
+            "probe": probe,
+        }
+    if probe["pid_reused"] or probe["exe_mismatch"]:
+        return {
+            "pid": pid,
+            "run_id": run_id,
+            "status": "REFUSED_IDENTITY_MISMATCH",
+            "terminated": False,
+            "killed_pids": [],
+            "residual_pids": [],
+            "verified": False,
+            "probe": probe,
+        }
+
+    descendants = _list_process_descendants(pid)
+    targets = descendants + [pid]
+    killed_pids: List[int] = []
+    for tpid in targets:
+        if _terminate_single_pid(tpid):
+            killed_pids.append(tpid)
+
+    # Brief wait for kernel process teardown
+    deadline = time.monotonic() + 2.0
+    residual: List[int] = []
+    while True:
+        residual = []
+        for cpid in targets:
+            post = _probe_pid_info(cpid, expected_create_time=expected_create_time if cpid == pid else None)
+            if (post["state"] == "ALIVE" and not post["pid_reused"]) or post["state"] == "UNKNOWN":
+                residual.append(cpid)
+        if not residual or time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+
+    return {
+        "pid": pid,
+        "run_id": run_id,
+        "status": "TERMINATED_VERIFIED" if not residual else "TERMINATION_INCOMPLETE",
+        "terminated": True,
+        "killed_pids": sorted(set(killed_pids)),
+        "residual_pids": residual,
+        "verified": len(residual) == 0,
+        "probe": probe,
+    }
+
+
+def _terminate_process_tree(
+    pid: int,
+    *,
+    expected_create_time: Optional[float] = None,
+    expected_exe: Optional[str] = None,
+    expected_ppid: Optional[int] = None,
+    run_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    return terminate_verified_process_tree(
+        pid,
+        expected_create_time=expected_create_time,
+        expected_exe=expected_exe,
+        expected_ppid=expected_ppid,
+        run_id=run_id,
+    )
 
 
 
@@ -196,8 +315,32 @@ class ReleasePipelineService:
         ev = self._active_cancel_events.get(run_id)
         if ev is not None:
             ev.set()
+            ok = False
+            try:
+                ok = self.store.request_cancel(run_id)
+            except Exception:
+                pass
+            return {
+                "run_id": run_id,
+                "cancel_requested": True,
+                "already_terminal": False,
+                "status": "RUNNING",
+            }
+        existing = self.store.get_run(run_id)
+        if existing is not None and existing.get("status") not in ("PENDING", "RUNNING", "RECONCILIATION_REQUIRED"):
+            return {
+                "run_id": run_id,
+                "cancel_requested": False,
+                "already_terminal": True,
+                "status": existing.get("status"),
+            }
         ok = self.store.request_cancel(run_id)
-        return {"run_id": run_id, "cancel_requested": ok or (ev is not None)}
+        return {
+            "run_id": run_id,
+            "cancel_requested": ok,
+            "already_terminal": False,
+            "status": existing.get("status") if existing else "UNKNOWN",
+        }
 
     def _emit_event(self, evidence_dir: Path, *, run_id: str, event_type: str, payload: Dict[str, Any], stage_id: Optional[str] = None) -> Dict[str, Any]:
         ev = self.store.append_event(run_id=run_id, event_type=event_type, payload=payload, stage_id=stage_id)
@@ -304,6 +447,7 @@ class ReleasePipelineService:
         env_blocked_run = False
         cancelled = False
         spawned_pids: List[int] = []
+        spawned_records: List[Dict[str, Any]] = []
 
         try:
             self._emit_event(ev_dir, run_id=rid, event_type="RUN_STARTED", payload={"plan_id": plan.plan_id, "plan_hash": plan.plan_hash, "target_revision": plan.target_revision, "execution_environment": plan.execution_environment})
@@ -392,25 +536,38 @@ class ReleasePipelineService:
                         spawned_pids.append(pid)
                         liveness = _probe_pid_info(pid)
                         create_time = liveness.get("create_time")
+                        proc_exe = liveness.get("exe")
+                        proc_ppid = os.getpid()
+                        spawned_records.append({
+                            "pid": pid,
+                            "create_time": create_time,
+                            "exe": proc_exe,
+                            "ppid": proc_ppid,
+                            "stage_id": st.id,
+                            "run_id": rid,
+                        })
                         self.store.upsert_stage_run(run_id=rid, stage_id=st.id, status="RUNNING", pid=pid, process_create_time=create_time, started_at=st_start_iso)
-                        self._emit_event(ev_dir, run_id=rid, stage_id=st.id, event_type="PROCESS_OBSERVED", payload={"pid": pid, "create_time": create_time})
+                        self._emit_event(ev_dir, run_id=rid, stage_id=st.id, event_type="PROCESS_OBSERVED", payload={"pid": pid, "create_time": create_time, "exe": proc_exe, "ppid": proc_ppid})
 
                         deadline_at = time.monotonic() + stage_timeout
                         while proc.poll() is None:
                             if ce.is_set() or self.store.is_cancel_requested(rid):
                                 stage_cancelled = True
                                 cancelled = True
-                                _terminate_process_tree(pid)
+                                term_res = terminate_verified_process_tree(pid, expected_create_time=create_time, expected_exe=proc_exe, expected_ppid=proc_ppid, run_id=rid)
+                                self._emit_event(ev_dir, run_id=rid, stage_id=st.id, event_type="PROCESS_TERMINATED", payload=term_res)
                                 break
                             if time.monotonic() >= deadline_at:
                                 timed_out = True
-                                _terminate_process_tree(pid)
+                                term_res = terminate_verified_process_tree(pid, expected_create_time=create_time, expected_exe=proc_exe, expected_ppid=proc_ppid, run_id=rid)
+                                self._emit_event(ev_dir, run_id=rid, stage_id=st.id, event_type="PROCESS_TERMINATED", payload=term_res)
                                 break
                             time.sleep(0.05)
                         try:
                             exit_code = proc.wait(timeout=5.0)
                         except subprocess.TimeoutExpired:
-                            _terminate_process_tree(pid)
+                            term_res = terminate_verified_process_tree(pid, expected_create_time=create_time, expected_exe=proc_exe, expected_ppid=proc_ppid, run_id=rid)
+                            self._emit_event(ev_dir, run_id=rid, stage_id=st.id, event_type="PROCESS_TERMINATED", payload=term_res)
                             exit_code = -9
 
                 st_end_iso = _utc_now()
@@ -518,15 +675,28 @@ class ReleasePipelineService:
                 self.store.upsert_stage_run(run_id=rid, stage_id=st.id, status=st_status, pid=pid, process_create_time=create_time, exit_code=exit_code, receipt=rec, started_at=st_start_iso, finished_at=st_end_iso)
                 (ev_dir / "stages" / f"{st.id}.json").write_text(json.dumps(rec, indent=2), encoding="utf-8")
 
-            # Cleanup verification: confirm zero residual owned processes
+            # Cleanup verification: confirm zero residual mission-owned processes using verified identity
             residual_pids: List[int] = []
-            for spid in spawned_pids:
-                lv = _probe_pid_info(spid)
-                if lv.get("alive"):
-                    _terminate_process_tree(spid)
-                    time.sleep(0.1)
-                    if _probe_pid_info(spid).get("alive"):
+            cleanup_details: List[Dict[str, Any]] = []
+            for srec in spawned_records:
+                spid = srec["pid"]
+                lv = _probe_pid_info(spid, expected_create_time=srec.get("create_time"), expected_exe=srec.get("exe"), expected_ppid=srec.get("ppid"))
+                if lv.get("state") == "UNKNOWN":
+                    residual_pids.append(spid)
+                    cleanup_details.append({"pid": spid, "status": "LIVENESS_UNKNOWN"})
+                elif lv.get("alive") and not lv.get("pid_reused") and not lv.get("exe_mismatch"):
+                    tres = terminate_verified_process_tree(
+                        spid,
+                        expected_create_time=srec.get("create_time"),
+                        expected_exe=srec.get("exe"),
+                        expected_ppid=srec.get("ppid"),
+                        run_id=rid,
+                    )
+                    cleanup_details.append(tres)
+                    if not tres.get("verified"):
                         residual_pids.append(spid)
+                else:
+                    cleanup_details.append({"pid": spid, "status": "EXITED_OR_REUSED", "pid_reused": lv.get("pid_reused", False)})
 
             cleanup_receipt = {
                 "recorded": True,

@@ -15,23 +15,184 @@ from .plan import ApprovalRecord, PlanState, ResolvedExecutionPlan
 ACTIVE_STATUSES = ("PENDING", "RUNNING")
 
 
-def _probe_pid_info(pid: int, expected_create_time: Optional[float] = None) -> Dict[str, Any]:
-    raw = probe_process_liveness(pid)
-    status_str = raw if isinstance(raw, str) else str(raw)
-    alive = status_str.upper() in ("ALIVE", "RUNNING", "TRUE")
-    ctime: Optional[float] = None
+def _win32_probe_process(pid: int) -> Dict[str, Any]:
+    """Zero-dependency Win32 ctypes probe for liveness, creation time, executable path, and parent PID."""
+    import ctypes
+    from ctypes import wintypes
+
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    ERROR_ACCESS_DENIED = 5
+    ERROR_INVALID_PARAMETER = 87
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not handle:
+        err = ctypes.get_last_error()
+        if err == ERROR_ACCESS_DENIED:
+            return {"state": "UNKNOWN", "create_time": None, "exe": None, "ppid": None, "raw_status": "ACCESS_DENIED"}
+        if err == ERROR_INVALID_PARAMETER:
+            return {"state": "EXITED", "create_time": None, "exe": None, "ppid": None, "raw_status": "EXITED"}
+        return {"state": "UNKNOWN", "create_time": None, "exe": None, "ppid": None, "raw_status": f"WIN32_ERR_{err}"}
+
     try:
-        import psutil
-        p = psutil.Process(pid)
-        alive = p.is_running() and p.status() != psutil.STATUS_ZOMBIE
-        ctime = float(p.create_time())
-    except Exception:
-        pass
+        exit_code = wintypes.DWORD(0)
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return {"state": "UNKNOWN", "create_time": None, "exe": None, "ppid": None, "raw_status": "GET_EXIT_CODE_FAILED"}
+        if exit_code.value != STILL_ACTIVE:
+            return {"state": "EXITED", "create_time": None, "exe": None, "ppid": None, "raw_status": f"EXITED_{exit_code.value}"}
+
+        class FILETIME(ctypes.Structure):
+            _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+        ct, et, kt, ut = FILETIME(), FILETIME(), FILETIME(), FILETIME()
+        ctime: Optional[float] = None
+        if kernel32.GetProcessTimes(handle, ctypes.byref(ct), ctypes.byref(et), ctypes.byref(kt), ctypes.byref(ut)):
+            ft = (ct.dwHighDateTime << 32) | ct.dwLowDateTime
+            # Convert Windows FILETIME (100-ns ticks since 1601-01-01) to Unix epoch seconds
+            ctime = (ft - 116444736000000000) / 10_000_000.0
+
+        exe_path: Optional[str] = None
+        buf_len = wintypes.DWORD(1024)
+        buf = ctypes.create_unicode_buffer(buf_len.value)
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(buf_len)):
+            exe_path = buf.value
+
+        return {"state": "ALIVE", "create_time": ctime, "exe": exe_path, "ppid": None, "raw_status": "ALIVE"}
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _list_process_descendants(root_pid: int) -> List[int]:
+    """Return descendant PIDs of root_pid (bottom-up order) using zero-dependency Win32 Toolhelp32 or /proc."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        TH32CS_SNAPPROCESS = 0x00000002
+        INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if snap == INVALID_HANDLE_VALUE or not snap:
+            return []
+        children_map: Dict[int, List[int]] = {}
+        try:
+            pe = PROCESSENTRY32W()
+            pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            if kernel32.Process32FirstW(snap, ctypes.byref(pe)):
+                while True:
+                    children_map.setdefault(int(pe.th32ParentProcessID), []).append(int(pe.th32ProcessID))
+                    if not kernel32.Process32NextW(snap, ctypes.byref(pe)):
+                        break
+        finally:
+            kernel32.CloseHandle(snap)
+
+        # BFS from root_pid then reverse for bottom-up termination
+        ordered: List[int] = []
+        queue = list(children_map.get(int(root_pid), []))
+        seen = {int(root_pid)}
+        while queue:
+            cur = queue.pop(0)
+            if cur in seen:
+                continue
+            seen.add(cur)
+            ordered.append(cur)
+            queue.extend(children_map.get(cur, []))
+        return list(reversed(ordered))
+    return []
+
+
+def _probe_pid_info(
+    pid: int,
+    expected_create_time: Optional[float] = None,
+    expected_exe: Optional[str] = None,
+    expected_ppid: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Probe process liveness and identity without ever treating UNKNOWN as EXITED."""
+    if os.name == "nt":
+        w = _win32_probe_process(pid)
+        state = w["state"]
+        ctime = w["create_time"]
+        exe_path = w["exe"]
+        ppid = w["ppid"]
+        status_str = w["raw_status"]
+    else:
+        raw = probe_process_liveness(pid)
+        status_str = raw if isinstance(raw, str) else str(raw)
+        upper = status_str.upper()
+        if upper in ("ALIVE", "RUNNING", "TRUE"):
+            state = "ALIVE"
+        elif upper in ("DEAD", "EXITED", "NOT_FOUND", "FALSE"):
+            state = "EXITED"
+        else:
+            state = "UNKNOWN"
+        ctime = None
+        exe_path = None
+        ppid = None
+        proc_dir = Path(f"/proc/{pid}")
+        if state == "ALIVE" and proc_dir.exists():
+            try:
+                ctime = float(proc_dir.stat().st_ctime)
+            except OSError:
+                pass
+            try:
+                exe_path = os.readlink(str(proc_dir / "exe"))
+            except OSError:
+                pass
+
+    alive = state == "ALIVE"
+    liveness_unknown = state == "UNKNOWN"
     pid_reused = False
     if alive and expected_create_time is not None and ctime is not None:
         if abs(ctime - float(expected_create_time)) > 2.0:
             pid_reused = True
-    return {"pid": pid, "alive": alive, "create_time": ctime, "pid_reused": pid_reused, "raw_status": status_str}
+
+    exe_mismatch = False
+    if alive and expected_exe and exe_path:
+        norm_exp = os.path.normcase(os.path.abspath(expected_exe))
+        norm_act = os.path.normcase(os.path.abspath(exe_path))
+        if norm_exp != norm_act and os.path.normcase(os.path.basename(norm_exp)) != os.path.normcase(os.path.basename(norm_act)):
+            exe_mismatch = True
+
+    ppid_mismatch = False
+    if alive and expected_ppid is not None and ppid is not None and int(ppid) != int(expected_ppid):
+        ppid_mismatch = True
+
+    identity_verified = alive and (not pid_reused) and (not exe_mismatch)
+    return {
+        "pid": pid,
+        "state": state,
+        "alive": alive,
+        "liveness_unknown": liveness_unknown,
+        "create_time": ctime,
+        "exe": exe_path,
+        "ppid": ppid,
+        "pid_reused": pid_reused,
+        "exe_mismatch": exe_mismatch,
+        "ppid_mismatch": ppid_mismatch,
+        "identity_verified": identity_verified,
+        "raw_status": status_str,
+    }
 
 
 def _utc_now() -> str:
@@ -380,6 +541,27 @@ class DurableReleaseStore:
                 "replayed_side_effects": False,
             }
         liveness = run.get("worker_liveness") or {}
+        if liveness.get("liveness_unknown") or liveness.get("state") == "UNKNOWN":
+            self.update_run(
+                run_id,
+                status="RECONCILIATION_REQUIRED",
+                cleanup_status="LIVENESS_UNKNOWN",
+                finished=False,
+            )
+            self.append_event(
+                run_id=run_id,
+                event_type="RUN_RECONCILE_DEFERRED_UNKNOWN_LIVENESS",
+                payload={"worker_liveness": liveness, "replayed_side_effects": False},
+            )
+            return {
+                "run_id": run_id,
+                "status": "RECONCILIATION_REQUIRED",
+                "action": "LIVENESS_UNKNOWN_MANUAL_CHECK_REQUIRED",
+                "reason": "worker_liveness_unknown_not_treated_as_exited",
+                "worker_liveness": liveness,
+                "liveness_unknown": True,
+                "replayed_side_effects": False,
+            }
         if liveness.get("alive") and not liveness.get("pid_reused"):
             return {
                 "run_id": run_id,
