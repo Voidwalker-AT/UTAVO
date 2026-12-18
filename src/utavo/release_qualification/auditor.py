@@ -81,7 +81,11 @@ def audit_release_run_from_disk(evidence_dir: Path) -> Dict[str, Any]:
         for line in timeline_path.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
-            ev = json.loads(line)
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError as exc:
+                violations.append({"code": "corrupt_timeline_jsonl", "message": f"Corrupt timeline JSONL: {exc}"})
+                continue
             ev_ts = _parse_iso(ev.get("timestamp"))
             if prev_ts is not None and ev_ts is not None and ev_ts < prev_ts - 0.001:
                 violations.append({"code": "invalid_timestamp_ordering", "message": f"Non-monotonic timeline event at seq={ev.get('seq')}"})
