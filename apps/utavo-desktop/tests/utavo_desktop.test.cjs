@@ -14,3 +14,25 @@ test("UTAVO Desktop shares engineering design system and exposes all 5 views wit
   assert.match(app, /cancel_utavo_task/);
   assert.doesNotMatch(app, /MOCK_DATA|fakeResults/);
 });
+
+test("UTAVO Desktop exposes Release Qualification Workbench wired to real release-qual CLI without mocks", () => {
+  const app = fs.readFileSync(path.join(__dirname, "..", "src", "App.tsx"), "utf8");
+  const panel = fs.readFileSync(path.join(__dirname, "..", "src", "ReleaseQualificationPanel.tsx"), "utf8");
+  assert.match(app, /ReleaseQualificationPanel/);
+  assert.match(app, /Release Qualification/);
+  assert.match(panel, /release-qual/);
+  assert.match(panel, /inspect-workflows/);
+  assert.match(panel, /validate-profile/);
+  assert.match(panel, /resolve-plan/);
+  assert.match(panel, /preflight/);
+  assert.match(panel, /approve-plan/);
+  assert.match(panel, /reattach/);
+  assert.match(panel, /reconcile/);
+  assert.match(panel, /export-evidence/);
+  assert.match(panel, /Behavior Verdict/);
+  assert.match(panel, /Environment Verdict/);
+  assert.match(panel, /Evidence Verdict/);
+  assert.match(panel, /Cleanup Verdict/);
+  assert.match(panel, /External Certification Status/);
+  assert.doesNotMatch(panel, /MOCK_DATA|fakeResults/);
+});

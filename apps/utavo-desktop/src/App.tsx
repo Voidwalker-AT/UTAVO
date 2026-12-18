@@ -2,11 +2,13 @@ import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { DogfoodPanel } from "./DogfoodPanel";
+import { ReleaseQualificationPanel } from "./ReleaseQualificationPanel";
 
 type TabId =
   | "overview"
   | "workbench"
   | "dogfood"
+  | "release"
   | "intelligence"
   | "planning"
   | "security"
@@ -328,6 +330,7 @@ export default function App() {
             ["overview", "Overview & Health"],
             ["workbench", "Modular Workbench"],
             ["dogfood", "Dogfood Workbench"],
+            ["release", "Release Qualification"],
             ["intelligence", "Project Intelligence"],
             ["planning", "Qualification Planning"],
             ["security", "Security & Resilience"],
@@ -397,6 +400,7 @@ export default function App() {
         )}
 
         {tab === "dogfood" && <DogfoodPanel busy={busy} onCancel={handleCancel} />}
+        {tab === "release" && <ReleaseQualificationPanel busy={busy} onCancel={handleCancel} />}
 
         {tab === "workbench" && (
           <section className="eng-panel">
