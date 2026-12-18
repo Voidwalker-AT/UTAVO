@@ -180,7 +180,7 @@ def run_execution_preflight(
         if ulvo_available_fn is not None:
             ulvo_ok = bool(ulvo_available_fn())
         else:
-            ulvo_ok = bool(shutil.which("ulvo"))
+            ulvo_ok = bool(shutil.which("ulvo") or (Path.home() / "scoop" / "shims" / "ulvo.exe").is_file())
         if ulvo_ok:
             checks.append(PreflightCheckResult(check_id="ulvo_runtime", status="PASS", blocking=True, message="ULVO runtime available"))
         else:
