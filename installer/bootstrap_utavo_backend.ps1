@@ -17,7 +17,7 @@ param(
     [string]$WheelPath,
 
     [string]$Sha256File = "",
-    [string]$ExpectedVersion = "1.4.1",
+    [string]$ExpectedVersion = "1.5.0",
     [string]$PythonExe = "",
     [switch]$SkipNetworkPythonDownload,
     [string]$LogPath = ""
@@ -192,13 +192,26 @@ try {
     $actualWheelSha = (Get-Sha256Hex -FilePath $WheelPath)
     Write-Log "Bundled wheel SHA-256: $actualWheelSha"
 
-    if ($Sha256File -and (Test-Path $Sha256File)) {
-        $expectedWheelSha = (Get-Content -Path $Sha256File -Raw).Trim().Split()[0].ToLowerInvariant()
-        if ($actualWheelSha -ne $expectedWheelSha) {
-            throw "Bundled wheel SHA-256 verification failed: expected $expectedWheelSha, got $actualWheelSha"
-        }
-        Write-Log "Bundled wheel SHA-256 matches manifest."
+    # Fail-closed SHA-256 verification: missing, empty, malformed, or mismatched manifests MUST abort
+    if ([string]::IsNullOrWhiteSpace($Sha256File)) {
+        throw "Bundled wheel SHA-256 manifest path is required (fail-closed verification)."
     }
+    if (-not (Test-Path -LiteralPath $Sha256File -PathType Leaf)) {
+        throw "Bundled wheel SHA-256 manifest not found: $Sha256File"
+    }
+    $rawShaContent = Get-Content -LiteralPath $Sha256File -Raw -ErrorAction Stop
+    if ([string]::IsNullOrWhiteSpace($rawShaContent)) {
+        throw "Bundled wheel SHA-256 manifest is empty or malformed: $Sha256File"
+    }
+    $shaTokens = $rawShaContent.Trim() -split "\s+"
+    $expectedWheelSha = $shaTokens[0].ToLowerInvariant()
+    if ($expectedWheelSha -notmatch "^[0-9a-f]{64}$") {
+        throw "Bundled wheel SHA-256 manifest is malformed (expected 64-character hex digest): $Sha256File"
+    }
+    if ($actualWheelSha -ne $expectedWheelSha) {
+        throw "Bundled wheel SHA-256 verification failed: expected $expectedWheelSha, got $actualWheelSha"
+    }
+    Write-Log "Bundled wheel SHA-256 matches manifest (fail-closed verified)."
 
     $pythonUsed = Resolve-PythonRuntime
 
