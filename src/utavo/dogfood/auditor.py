@@ -478,6 +478,74 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
                 ptr_ok = False
     checks["pointer_provenance"] = ("COMPLETE" if ptr_ok else "INVALID") if ptr_steps_seen > 0 else "NOT_APPLICABLE"
 
+    # 7b. UTAVO v1.5.0 anti-fabrication & consistency checks
+    v150_ok = True
+    # (a) Cleanup receipt consistency: cleanup_succeeded=True cannot coexist with residual_pids/residual_paths
+    cr_meta = run_meta.get("cleanup_receipt") if isinstance(run_meta, dict) else None
+    if isinstance(cr_meta, dict):
+        if cr_meta.get("succeeded") is True and (cr_meta.get("residual_pids") or cr_meta.get("residual_paths")):
+            _add_issue(
+                "cleanup_receipt_inconsistent",
+                "error",
+                "cleanup_receipt claims succeeded=True while residual_pids or residual_paths are non-empty",
+                "run.json",
+            )
+            v150_ok = False
+    # (b) 4-dimension verdict contradiction check
+    fdv = run_meta.get("four_dimension_verdict") if isinstance(run_meta, dict) else None
+    if isinstance(fdv, dict):
+        dim_vals = [fdv.get("behavior"), fdv.get("environment"), fdv.get("evidence"), fdv.get("cleanup")]
+        if fdv.get("overall_qualification_status") == "VERIFIED_PASS" and any(v != "VERIFIED_PASS" for v in dim_vals):
+            _add_issue(
+                "verdict_dimension_contradiction",
+                "error",
+                f"overall_qualification_status=VERIFIED_PASS contradicts dimension verdicts {dim_vals}",
+                "run.json",
+            )
+            v150_ok = False
+    # (c) Provenance mismatch on PASSED run
+    prov_meta = run_meta.get("application_provenance") if isinstance(run_meta, dict) else None
+    if isinstance(prov_meta, dict) and verdict == "PASSED" and prov_meta.get("provenance_valid") is False:
+        _add_issue(
+            "provenance_mismatch_on_pass",
+            "error",
+            f"Run verdict is PASSED while application_provenance.provenance_valid is False ({prov_meta.get('mismatch_reasons')})",
+            "run.json",
+        )
+        v150_ok = False
+    # (d) Action journal integrity: unacknowledged DISPATCHED action on PASSED run
+    aj_path = evidence_dir / "action_journal.json"
+    if aj_path.is_file():
+        aj_data, _ = _load_json(aj_path)
+        if isinstance(aj_data, list) and verdict == "PASSED":
+            unresolved = [e for e in aj_data if isinstance(e, dict) and str(e.get("state", "")).upper() in ("DISPATCHED", "UNKNOWN")]
+            if unresolved:
+                _add_issue(
+                    "unacknowledged_dispatched_action",
+                    "error",
+                    f"PASSED run has {len(unresolved)} unresolved DISPATCHED/UNKNOWN action journal entries",
+                    "action_journal.json",
+                )
+                v150_ok = False
+    # (e) Step timestamp monotonicity check
+    step_list = run_meta.get("step_results") if isinstance(run_meta, dict) else None
+    if isinstance(step_list, list) and len(step_list) >= 2:
+        prev_ts = None
+        for sr in step_list:
+            ts = sr.get("started_at") if isinstance(sr, dict) else None
+            if isinstance(ts, str) and ts:
+                if prev_ts is not None and ts < prev_ts:
+                    _add_issue(
+                        "non_monotonic_step_timestamps",
+                        "error",
+                        f"Step {sr.get('step_id')} started_at={ts} precedes previous step started_at={prev_ts}",
+                        "run.json",
+                    )
+                    v150_ok = False
+                    break
+                prev_ts = ts
+    checks["v150_integrity"] = "COMPLETE" if v150_ok else "INVALID"
+
     # 8. Human-readable report
     checks["human_report"] = "COMPLETE" if (evidence_dir / "report.md").is_file() else "MISSING"
     if checks["human_report"] == "MISSING":

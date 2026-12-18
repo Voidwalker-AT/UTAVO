@@ -113,6 +113,41 @@ def is_process_alive_with_identity(pid: Optional[int], expected_creation_time: O
         return False
 
 
+
+
+def probe_process_liveness(
+    pid: Optional[int],
+    expected_creation_time: Optional[str] = None,
+    *,
+    creation_time_fn: Optional[Any] = None,
+    pid_exists_fn: Optional[Any] = None,
+) -> str:
+    """PID-reuse-safe liveness probe returning ALIVE, EXITED, or UNKNOWN."""
+    if pid is None or pid <= 0:
+        return "EXITED"
+    try:
+        if pid_exists_fn is not None:
+            exists = bool(pid_exists_fn(pid))
+        else:
+            import psutil
+            exists = bool(psutil.pid_exists(pid))
+    except Exception:
+        return "UNKNOWN"
+    if not exists:
+        return "EXITED"
+    if expected_creation_time:
+        try:
+            actual_ct = creation_time_fn(pid) if creation_time_fn is not None else get_process_creation_time(pid)
+        except Exception:
+            return "UNKNOWN"
+        if actual_ct is None:
+            return "UNKNOWN"
+        if str(actual_ct) != str(expected_creation_time):
+            # PID has been recycled by a different process
+            return "EXITED"
+    return "ALIVE"
+
+
 def _query_ulvo_session_state(
     session_id: str,
     *,
@@ -781,3 +816,56 @@ class DurableDogfoodStore:
                 pass
 
         return {"run_id": run_id, "reconciled": True, **report}
+
+
+    def build_reconnect_plan(
+        self,
+        run_id: str,
+        *,
+        creation_time_fn: Optional[Any] = None,
+        pid_exists_fn: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Inspect durable lifecycle, action journal, and PID-safe liveness without ever auto-replaying."""
+        status = self.get_run_status(run_id)
+        if not status:
+            return {
+                "found": False,
+                "run_id": run_id,
+                "liveness": "UNKNOWN",
+                "auto_replay_permitted": False,
+                "in_flight_actions": [],
+                "requires_reconciliation": False,
+            }
+        journal = self.get_action_journal(run_id)
+        in_flight = [
+            j for j in journal
+            if str(j.get("journal_state") or j.get("state") or "").upper() in ("PREPARED", "INTENT_RECORDED", "DISPATCHED", "UNKNOWN")
+        ]
+        target_pid = status.get("owned_pid") or status.get("target_pid") or status.get("worker_pid")
+        target_ct = status.get("owned_pid_creation_time") or status.get("target_creation_time") or status.get("worker_pid_creation_time")
+        liveness = probe_process_liveness(
+            target_pid,
+            target_ct,
+            creation_time_fn=creation_time_fn,
+            pid_exists_fn=pid_exists_fn,
+        )
+        lifecycle_state = str(status.get("lifecycle_state", ""))
+        is_terminal = lifecycle_state in TERMINAL_LIFECYCLE_STATES
+        requires_reconciliation = (not is_terminal) or bool(in_flight) or (
+            liveness == "ALIVE" and is_terminal
+        )
+        return {
+            "found": True,
+            "run_id": run_id,
+            "lifecycle_state": lifecycle_state,
+            "liveness": liveness,
+            "target_pid": target_pid,
+            "target_creation_time": target_ct,
+            "in_flight_actions": in_flight,
+            "action_journal_count": len(journal),
+            "auto_replay_permitted": False,
+            "requires_reconciliation": requires_reconciliation,
+            "ulvo_session_id": status.get("ulvo_session_id"),
+            "cleanup_state": status.get("cleanup_state"),
+        }
+

@@ -234,11 +234,21 @@ SUPPORTED_LAUNCH_LANES = frozenset({lane.value for lane in LaunchLane})
 
 
 class ActionJournalState(str, Enum):
+    PREPARED = "PREPARED"
     INTENT_RECORDED = "INTENT_RECORDED"
     DISPATCHED = "DISPATCHED"
+    ACKNOWLEDGED = "ACKNOWLEDGED"
+    OBSERVED = "OBSERVED"
     RECEIPT_RECORDED = "RECEIPT_RECORDED"
     CANCELLED = "CANCELLED"
     INTERRUPTED = "INTERRUPTED"
+    UNKNOWN = "UNKNOWN"
+
+
+class ProcessLivenessState(str, Enum):
+    ALIVE = "ALIVE"
+    EXITED = "EXITED"
+    UNKNOWN = "UNKNOWN"
 
 
 class CapabilityStatus(str, Enum):
@@ -612,6 +622,9 @@ class DogfoodRunComparison(BaseModel):
     run_b_id: str
     scenario_match: bool
     scenario_hash_match: bool
+    comparable: bool = True
+    comparability_status: Literal["COMPARABLE", "NOT_COMPARABLE"] = "COMPARABLE"
+    incomparability_reasons: List[str] = Field(default_factory=list)
     verdict_a: DogfoodVerdict
     verdict_b: DogfoodVerdict
     step_diffs: List[Dict[str, Any]] = Field(default_factory=list)

@@ -847,3 +847,98 @@ class WindowsPointerController:
             "cleanup_release": cleanup_info,
             "held_state_after": self.held.snapshot(),
         }
+
+
+# ---------------------------------------------------------------------------
+# UTAVO v1.5.0 Phase 6 — Input attribution, independent Stop, no-focus contract
+# ---------------------------------------------------------------------------
+from enum import Enum as _Enum
+
+
+class InputOrigin(str, _Enum):
+    PHYSICAL = "physical"
+    UTAVO = "utavo"
+    TARGET = "target"
+    UNKNOWN = "unknown"
+    ASSISTIVE = "assistive"
+
+
+def classify_input_origin(
+    *,
+    extra_info: int = 0,
+    flags: int = 0,
+    utavo_tag: int = UTAVO_INPUT_TAG,
+    injected_flag_mask: int = 0x00000001,
+    is_assistive: bool = False,
+    source_pid: Optional[int] = None,
+    target_pids: Optional[Set[int]] = None,
+) -> InputOrigin:
+    """Attribute an observed input event to physical, utavo, target, assistive, or unknown."""
+    is_injected = bool(flags & injected_flag_mask)
+    if not is_injected:
+        return InputOrigin.PHYSICAL
+    if extra_info == utavo_tag:
+        return InputOrigin.UTAVO
+    if is_assistive:
+        return InputOrigin.ASSISTIVE
+    if source_pid is not None and target_pids and source_pid in target_pids:
+        return InputOrigin.TARGET
+    return InputOrigin.UNKNOWN
+
+
+class StopController:
+    """Independent Stop-while-blocked latch that releases held inputs immediately on stop."""
+
+    def __init__(self, *, on_stop: Optional[Callable[[], Any]] = None) -> None:
+        self._event = threading.Event()
+        self._lock = threading.Lock()
+        self._reason: Optional[str] = None
+        self._on_stop = on_stop
+        self._release_result: Any = None
+
+    def trigger_stop(self, reason: str = "operator_stop") -> Dict[str, Any]:
+        with self._lock:
+            already = self._event.is_set()
+            if not already:
+                self._reason = reason
+                self._event.set()
+                if self._on_stop is not None:
+                    try:
+                        self._release_result = self._on_stop()
+                    except Exception as exc:
+                        self._release_result = {"error": str(exc)}
+        return {"stopped": True, "already_stopped": already, "reason": self._reason, "release_result": self._release_result}
+
+    @property
+    def is_stopped(self) -> bool:
+        return self._event.is_set()
+
+    @property
+    def reason(self) -> Optional[str]:
+        return self._reason
+
+    def wait_interruptible(self, timeout_seconds: float) -> bool:
+        """Wait up to timeout_seconds; returns True immediately if stop was triggered."""
+        return bool(self._event.wait(timeout=max(0.0, float(timeout_seconds))))
+
+
+def verify_no_focus_theft(
+    *,
+    foreground_before_hwnd: Optional[int],
+    foreground_after_hwnd: Optional[int],
+    foreground_after_pid: Optional[int] = None,
+    allowed_pids: Optional[Set[int]] = None,
+) -> Dict[str, Any]:
+    """Verify that a no-focus operation did not steal foreground focus."""
+    if foreground_before_hwnd is None or foreground_after_hwnd is None:
+        return {"focus_preserved": True, "violation": False, "reason": "foreground_hwnd_untracked"}
+    if foreground_before_hwnd == foreground_after_hwnd:
+        return {"focus_preserved": True, "violation": False, "reason": "foreground_hwnd_unchanged"}
+    if allowed_pids is not None and foreground_after_pid is not None and foreground_after_pid in allowed_pids:
+        return {"focus_preserved": True, "violation": False, "reason": "foreground_within_allowed_pids"}
+    return {
+        "focus_preserved": False,
+        "violation": True,
+        "reason": f"foreground_stolen: before_hwnd={foreground_before_hwnd}, after_hwnd={foreground_after_hwnd}, after_pid={foreground_after_pid}",
+    }
+

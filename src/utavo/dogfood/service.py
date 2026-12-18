@@ -397,24 +397,61 @@ class DogfoodService:
         from .auditor import audit_run_evidence
         return audit_run_evidence(Path(run.evidence_dir))
 
+    def preflight_scenario(self, scenario_id: str, *, surface: str = "cli", working_dir: Optional[Path] = None, evidence_dir: Optional[Path] = None) -> Dict[str, Any]:
+        from .preflight import run_execution_preflight
+        sc = self.get_scenario(scenario_id)
+        if not sc:
+            raise ValueError(f"Dogfood scenario not found: {scenario_id}")
+        raw = sc["scenario"] if isinstance(sc.get("scenario"), dict) else sc
+        report = run_execution_preflight(
+            raw,
+            surface=surface,
+            working_dir=working_dir,
+            evidence_dir=evidence_dir,
+            protected_paths=self.protected_paths,
+        )
+        return report.model_dump()
+
+    def get_reconnect_plan(self, run_id: str) -> Dict[str, Any]:
+        return self.durable_store.build_reconnect_plan(run_id)
+
     def compare_runs(self, run_a_id: str, run_b_id: str) -> DogfoodRunComparison:
         ra, rb = self.get_run(run_a_id), self.get_run(run_b_id)
         if not ra or not rb:
             raise ValueError(f"Run not found: {run_a_id if not ra else run_b_id}")
+        incomp: List[str] = []
+        if ra.scenario_id != rb.scenario_id:
+            incomp.append(f"scenario_id_mismatch: {ra.scenario_id} vs {rb.scenario_id}")
+        if ra.scenario_hash != rb.scenario_hash:
+            incomp.append("scenario_hash_mismatch")
+        if ra.target_product != rb.target_product:
+            incomp.append(f"target_product_mismatch: {ra.target_product} vs {rb.target_product}")
+        if ra.provider_identity.interaction_provider != rb.provider_identity.interaction_provider:
+            incomp.append(f"interaction_provider_mismatch: {ra.provider_identity.interaction_provider} vs {rb.provider_identity.interaction_provider}")
+        if ra.provider_identity.runtime_provider != rb.provider_identity.runtime_provider:
+            incomp.append(f"runtime_provider_mismatch: {ra.provider_identity.runtime_provider} vs {rb.provider_identity.runtime_provider}")
+        non_comp_verdicts = {DogfoodVerdict.BLOCKED, DogfoodVerdict.CANCELLED, DogfoodVerdict.NOT_EXECUTED}
+        if ra.verdict in non_comp_verdicts or rb.verdict in non_comp_verdicts:
+            incomp.append(f"non_comparable_verdict: {ra.verdict.value} vs {rb.verdict.value}")
+        comparable = len(incomp) == 0
         steps_a = {s.step_id: s.verdict.value for s in ra.step_results}
         steps_b = {s.step_id: s.verdict.value for s in rb.step_results}
         step_diffs = [{"step_id": sid, "run_a": steps_a.get(sid), "run_b": steps_b.get(sid)} for sid in sorted(set(steps_a) | set(steps_b)) if steps_a.get(sid) != steps_b.get(sid)]
         ass_a = {a.assertion_id: a.verdict.value for a in ra.assertion_results}
         ass_b = {a.assertion_id: a.verdict.value for a in rb.assertion_results}
         ass_diffs = [{"assertion_id": aid, "run_a": ass_a.get(aid), "run_b": ass_b.get(aid)} for aid in sorted(set(ass_a) | set(ass_b)) if ass_a.get(aid) != ass_b.get(aid)]
+        prefix = "" if comparable else "NOT_COMPARABLE: "
         return DogfoodRunComparison(
             run_a_id=run_a_id, run_b_id=run_b_id,
             scenario_match=(ra.scenario_id == rb.scenario_id),
             scenario_hash_match=(ra.scenario_hash == rb.scenario_hash),
+            comparable=comparable,
+            comparability_status="COMPARABLE" if comparable else "NOT_COMPARABLE",
+            incomparability_reasons=incomp,
             verdict_a=ra.verdict, verdict_b=rb.verdict,
             step_diffs=step_diffs, assertion_diffs=ass_diffs,
             duration_delta_ms=round(rb.duration_ms - ra.duration_ms, 2),
-            summary=f"{ra.verdict.value} -> {rb.verdict.value} ({len(step_diffs)} step diffs, {len(ass_diffs)} assertion diffs)",
+            summary=f"{prefix}{ra.verdict.value} -> {rb.verdict.value} ({len(step_diffs)} step diffs, {len(ass_diffs)} assertion diffs)",
         )
 
     def export_run(self, run_id: str, output_zip: Optional[Path] = None) -> Dict[str, Any]:
