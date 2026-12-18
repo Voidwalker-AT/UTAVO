@@ -2070,3 +2070,96 @@ class AgentGateway:
         if not root.exists():
             return self._err("release_inspect_workflows", GatewayErrorCode.NOT_FOUND, f"Repository root not found: {repo_root}")
         return self._ok("release_inspect_workflows", inspect_repository_workflows(root))
+
+    def _release_qual(self):
+        from ..release_qualification import ReleasePipelineService
+        return ReleasePipelineService(self.db)
+
+    def release_resolve_plan(
+        self,
+        profile: Dict[str, Any],
+        *,
+        working_dir: str,
+        target_revision: Optional[str] = None,
+        execution_environment: Optional[str] = None,
+        stage_overrides: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> GatewayResponse:
+        plan, report = self._release_qual().resolve_and_save_plan(
+            dict(profile),
+            working_dir=working_dir,
+            target_revision=target_revision,
+            execution_environment=execution_environment,
+            stage_overrides=stage_overrides,
+        )
+        data = dict(report)
+        if plan is not None:
+            data["plan"] = plan.model_dump(mode="json")
+        if not report.get("valid"):
+            return self._err("release_resolve_plan", GatewayErrorCode.INVALID_INPUT, str(report.get("issues")))
+        return self._ok("release_resolve_plan", data)
+
+    def release_show_plan(self, plan_id: str) -> GatewayResponse:
+        plan = self._release_qual().get_plan(plan_id)
+        if plan is None:
+            return self._err("release_show_plan", GatewayErrorCode.NOT_FOUND, f"Plan not found: {plan_id}")
+        return self._ok("release_show_plan", plan.model_dump(mode="json"))
+
+    def release_preflight_plan(self, plan_id: str) -> GatewayResponse:
+        return self._ok("release_preflight_plan", self._release_qual().preflight_plan(plan_id))
+
+    def release_approve_plan(self, plan_id: str, *, approved_by: str, notes: str = "") -> GatewayResponse:
+        try:
+            rec = self._release_qual().approve_plan(plan_id, approved_by=approved_by, notes=notes)
+            return self._ok("release_approve_plan", rec)
+        except Exception as exc:
+            return self._err("release_approve_plan", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+    def release_run_plan(self, plan_id: str) -> GatewayResponse:
+        try:
+            res = self._release_qual().execute_plan(plan_id)
+            return self._ok("release_run_plan", res)
+        except PermissionError as exc:
+            return self._err("release_run_plan", GatewayErrorCode.PERMISSION_DENIED, str(exc))
+        except Exception as exc:
+            return self._err("release_run_plan", GatewayErrorCode.INVALID_INPUT, str(exc))
+
+    def release_run_status(self, run_id: str) -> GatewayResponse:
+        run = self._release_qual().store.get_run(run_id)
+        if run is None:
+            return self._err("release_run_status", GatewayErrorCode.NOT_FOUND, f"Run not found: {run_id}")
+        return self._ok("release_run_status", run)
+
+    def release_list_active_runs(self) -> GatewayResponse:
+        items = self._release_qual().store.list_active_runs()
+        return self._ok("release_list_active_runs", {"active_runs": items, "count": len(items)})
+
+    def release_cancel_run(self, run_id: str) -> GatewayResponse:
+        return self._ok("release_cancel_run", self._release_qual().cancel_run(run_id))
+
+    def release_reattach_run(self, run_id: str) -> GatewayResponse:
+        try:
+            return self._ok("release_reattach_run", self._release_qual().store.reattach_run(run_id))
+        except Exception as exc:
+            return self._err("release_reattach_run", GatewayErrorCode.NOT_FOUND, str(exc))
+
+    def release_reconcile_run(self, run_id: str) -> GatewayResponse:
+        try:
+            return self._ok("release_reconcile_run", self._release_qual().store.reconcile_run(run_id))
+        except Exception as exc:
+            return self._err("release_reconcile_run", GatewayErrorCode.NOT_FOUND, str(exc))
+
+    def release_get_timeline(self, run_id: str) -> GatewayResponse:
+        return self._ok("release_get_timeline", {"run_id": run_id, "events": self._release_qual().store.get_timeline(run_id)})
+
+    def release_audit_run(self, run_id: str) -> GatewayResponse:
+        try:
+            return self._ok("release_audit_run", self._release_qual().audit_run(run_id))
+        except Exception as exc:
+            return self._err("release_audit_run", GatewayErrorCode.NOT_FOUND, str(exc))
+
+    def release_export_evidence(self, run_id: str, output_zip: str) -> GatewayResponse:
+        from pathlib import Path as _Path
+        try:
+            return self._ok("release_export_evidence", self._release_qual().export_evidence(run_id, _Path(output_zip)))
+        except Exception as exc:
+            return self._err("release_export_evidence", GatewayErrorCode.INVALID_INPUT, str(exc))

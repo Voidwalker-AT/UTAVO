@@ -34,6 +34,12 @@ _EXECUTION_TOOLS = {
     "dogfood_run_scenario",
     "dogfood_cancel_run",
     "dogfood_reconcile_run",
+    "release_resolve_plan",
+    "release_approve_plan",
+    "release_run_plan",
+    "release_cancel_run",
+    "release_reconcile_run",
+    "release_export_evidence",
 }
 
 
@@ -831,6 +837,19 @@ def _tool_definitions() -> List[Dict[str, Any]]:
                 "required": ["repo_root"],
             },
         },
+        {"name": "release_resolve_plan", "description": "Resolve and persist an executable ReleaseQualificationPlan (requires --allow-execution).", "inputSchema": {"type": "object", "properties": {"profile": {"type": "object"}, "working_dir": {"type": "string"}, "target_revision": {"type": "string"}, "execution_environment": {"type": "string"}, "stage_overrides": {"type": "object"}}, "required": ["profile", "working_dir"]}},
+        {"name": "release_show_plan", "description": "Inspect a persisted ResolvedExecutionPlan (read-only).", "inputSchema": {"type": "object", "properties": {"plan_id": {"type": "string"}}, "required": ["plan_id"]}},
+        {"name": "release_preflight_plan", "description": "Run read-only environment preflight for a resolved release qualification plan.", "inputSchema": {"type": "object", "properties": {"plan_id": {"type": "string"}}, "required": ["plan_id"]}},
+        {"name": "release_approve_plan", "description": "Cryptographically approve a resolved release plan bound to its exact hash (requires --allow-execution).", "inputSchema": {"type": "object", "properties": {"plan_id": {"type": "string"}, "approved_by": {"type": "string"}, "notes": {"type": "string"}}, "required": ["plan_id", "approved_by"]}},
+        {"name": "release_run_plan", "description": "Execute an explicitly approved release qualification plan (requires --allow-execution).", "inputSchema": {"type": "object", "properties": {"plan_id": {"type": "string"}}, "required": ["plan_id"]}},
+        {"name": "release_run_status", "description": "Inspect durable status and worker liveness of a release pipeline run (read-only).", "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"]}},
+        {"name": "release_list_active_runs", "description": "List currently active or reconciliation-required release pipeline runs (read-only).", "inputSchema": {"type": "object", "properties": {}}},
+        {"name": "release_cancel_run", "description": "Cancel an active release pipeline run and terminate owned processes (requires --allow-execution).", "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"]}},
+        {"name": "release_reattach_run", "description": "Reattach read-only to a persisted release pipeline run without replaying side effects.", "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"]}},
+        {"name": "release_reconcile_run", "description": "Conservatively reconcile an interrupted release pipeline run without auto-replay (requires --allow-execution).", "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"]}},
+        {"name": "release_get_timeline", "description": "Retrieve Pipeline Flight Recorder events for a release pipeline run (read-only).", "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"]}},
+        {"name": "release_audit_run", "description": "Independently audit release pipeline evidence from disk (read-only).", "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"]}},
+        {"name": "release_export_evidence", "description": "Create a compact verified release pipeline evidence ZIP with SHA256SUMS.txt (requires --allow-execution).", "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}, "output_zip": {"type": "string"}}, "required": ["run_id", "output_zip"]}},
         {
             "name": "dogfood_audit_run",
             "description": "Independently audit persisted Flight Recorder evidence completeness and verdict consistency for a dogfood run.",
@@ -1219,6 +1238,32 @@ class UtavoMcpServer:
             return gw.release_validate_profile(dict(a["profile"]))
         if name == "release_inspect_workflows":
             return gw.release_inspect_workflows(str(a["repo_root"]))
+        if name == "release_resolve_plan":
+            return gw.release_resolve_plan(dict(a["profile"]), working_dir=str(a["working_dir"]), target_revision=a.get("target_revision"), execution_environment=a.get("execution_environment"), stage_overrides=a.get("stage_overrides"))
+        if name == "release_show_plan":
+            return gw.release_show_plan(str(a["plan_id"]))
+        if name == "release_preflight_plan":
+            return gw.release_preflight_plan(str(a["plan_id"]))
+        if name == "release_approve_plan":
+            return gw.release_approve_plan(str(a["plan_id"]), approved_by=str(a["approved_by"]), notes=str(a.get("notes", "")))
+        if name == "release_run_plan":
+            return gw.release_run_plan(str(a["plan_id"]))
+        if name == "release_run_status":
+            return gw.release_run_status(str(a["run_id"]))
+        if name == "release_list_active_runs":
+            return gw.release_list_active_runs()
+        if name == "release_cancel_run":
+            return gw.release_cancel_run(str(a["run_id"]))
+        if name == "release_reattach_run":
+            return gw.release_reattach_run(str(a["run_id"]))
+        if name == "release_reconcile_run":
+            return gw.release_reconcile_run(str(a["run_id"]))
+        if name == "release_get_timeline":
+            return gw.release_get_timeline(str(a["run_id"]))
+        if name == "release_audit_run":
+            return gw.release_audit_run(str(a["run_id"]))
+        if name == "release_export_evidence":
+            return gw.release_export_evidence(str(a["run_id"]), str(a["output_zip"]))
         if name == "dogfood_reconcile_run":
             return gw.dogfood_reconcile_run(str(a["run_id"]))
         return gw._err(name, GatewayErrorCode.UNSUPPORTED_OPERATION, f"Unhandled tool: {name!r}")
