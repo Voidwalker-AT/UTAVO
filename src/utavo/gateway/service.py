@@ -2119,7 +2119,8 @@ class AgentGateway:
             res = self._release_qual().execute_plan(plan_id)
             return self._ok("release_run_plan", res)
         except PermissionError as exc:
-            return self._err("release_run_plan", GatewayErrorCode.PERMISSION_DENIED, str(exc))
+            code = GatewayErrorCode.PLAN_MISMATCH if "plan_hash_changed" in str(exc) else GatewayErrorCode.APPROVAL_REQUIRED
+            return self._err("release_run_plan", code, str(exc))
         except Exception as exc:
             return self._err("release_run_plan", GatewayErrorCode.INVALID_INPUT, str(exc))
 
