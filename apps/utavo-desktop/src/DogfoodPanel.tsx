@@ -36,7 +36,7 @@ export const DogfoodPanel: React.FC<Props> = ({ busy, onCancel }) => {
   const [showBuilder, setShowBuilder] = useState(false);
   const [formId, setFormId] = useState("DESKTOP-WORKFLOW-01");
   const [formName, setFormName] = useState("Desktop Application Qualification");
-  const [formProduct, setFormProduct] = useState("WorkCtl");
+  const [formProduct, setFormProduct] = useState("");
   const [formExe, setFormExe] = useState("");
   const [formArgs, setFormArgs] = useState("");
   const [formProvider, setFormProvider] = useState("desktop");
@@ -281,7 +281,7 @@ export const DogfoodPanel: React.FC<Props> = ({ busy, onCancel }) => {
           <h3 style={{ margin: "0 0 8px 0" }}>Register / Validate External Scenario or Draft Desktop Workflow</h3>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
             <input
-              placeholder="Path to scenario JSON file (e.g. qualification_packs/workctl/WORKCTL-D-TERMINAL-EXEC-01.json)"
+              placeholder="Path to scenario JSON file (e.g. qualification_packs/<target>/scenario.json)"
               value={formScenarioFile}
               onChange={(e) => setFormScenarioFile(e.target.value)}
               style={{ flex: 1, minWidth: 320 }}

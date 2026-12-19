@@ -1,4 +1,4 @@
-﻿"""Live Windows synthetic Freefall-style multi-window, overlay, async state & negative-control qualification tests."""
+"""Live Windows synthetic Freefall-style multi-window, overlay, async state & negative-control qualification tests."""
 from __future__ import annotations
 
 import json
@@ -31,10 +31,10 @@ WS_EX_TOPMOST = 0x00000008
 WS_EX_TOOLWINDOW = 0x00000080
 
 root = tk.Tk()
-root.title("UTAVO Freefall-Style Main Target")
+root.title("UTAVO Desktop Interaction Fixture")
 root.geometry("560x360+100+100")
 
-lbl = tk.Label(root, text="UTAVO Freefall-Style Main Target Ready", font=("Segoe UI", 13))
+lbl = tk.Label(root, text="UTAVO Desktop Interaction Fixture Ready", font=("Segoe UI", 13))
 lbl.pack(pady=16)
 
 state = {"phase": "booting", "overlay_open": False, "killed": False, "esc_count": 0}
@@ -90,7 +90,7 @@ root.mainloop()
 
 
 def _write_app(tmp_path: Path) -> Path:
-    p = tmp_path / "freefall_style_app.py"
+    p = tmp_path / "desktop_interaction_fixture.py"
     p.write_text(SYNTH_OVERLAY_APP, encoding="utf-8")
     return p
 
@@ -108,14 +108,14 @@ def test_freefall_style_non_activating_overlay_async_state_dry_run_and_killswitc
     raw = {
         "schema_version": 1,
         "id": "FF-STYLE-GOOD-01",
-        "name": "Freefall-Style Non-Activating Overlay, Async State, Dry-Run & Kill-Switch",
+        "name": "Desktop Non-Activating Overlay, Async State, Dry-Run & Kill-Switch",
         "target": {
             "kind": "desktop_application",
-            "product": "FreefallStyleSynth",
+            "product": "DesktopInteractionFixture",
             "executable": sys.executable,
             "executable_sha256": sha256_file(Path(sys.executable)),
             "args": [str(app), "good", str(state_file), str(watch_dir)],
-            "window_title_contains": "UTAVO Freefall-Style Main Target",
+            "window_title_contains": "UTAVO Desktop Interaction Fixture",
         },
         "execution": {"provider": "desktop", "desktop_backend": "uia", "timeout_seconds": 120.0, "step_timeout_seconds": 25.0},
         "scope": {
@@ -133,7 +133,7 @@ def test_freefall_style_non_activating_overlay_async_state_dry_run_and_killswitc
         ],
         "assertions": [
             {"id": "a_overlay", "type": "overlay_window_present", "target": "obs_win", "params": {"title_contains": "UTAVO Guide Overlay", "require_noactivate": True, "require_topmost": True}},
-            {"id": "a_focus", "type": "focus_preserved", "target": "obs_win", "params": {"expected_foreground_title_contains": "UTAVO Freefall-Style Main Target", "forbid_foreground_title_contains": "UTAVO Guide Overlay"}},
+            {"id": "a_focus", "type": "focus_preserved", "target": "obs_win", "params": {"expected_foreground_title_contains": "UTAVO Desktop Interaction Fixture", "forbid_foreground_title_contains": "UTAVO Guide Overlay"}},
             {"id": "a_topo", "type": "window_topology_matches", "target": "obs_win", "params": {"min_target_windows": 2, "require_dpi_positive": True, "forbid_foreign_foreground": True}},
             {"id": "a_dryrun", "type": "directory_unchanged", "target": str(watch_dir)},
             {"id": "a_clean", "type": "no_residual_owned_session"},
@@ -161,11 +161,11 @@ def test_freefall_style_negative_controls_focus_steal_silent_mutation_and_missin
         "name": "Negative Control: Focus-Stealing Overlay",
         "target": {
             "kind": "desktop_application",
-            "product": "FreefallStyleSynth",
+            "product": "DesktopInteractionFixture",
             "executable": sys.executable,
             "executable_sha256": sha256_file(Path(sys.executable)),
             "args": [str(app), "steal_focus", str(s1), str(w1)],
-            "window_title_contains": "UTAVO Freefall-Style Main Target",
+            "window_title_contains": "UTAVO Desktop Interaction Fixture",
         },
         "execution": {"provider": "desktop", "desktop_backend": "uia", "timeout_seconds": 90.0},
         "scope": {"authority_level": "DISPOSABLE_STATE_MUTATION", "disposable_state_required": True, "network": "disabled"},
@@ -195,11 +195,11 @@ def test_freefall_style_negative_controls_focus_steal_silent_mutation_and_missin
         "name": "Negative Control: Silent Dry-Run Mutation",
         "target": {
             "kind": "desktop_application",
-            "product": "FreefallStyleSynth",
+            "product": "DesktopInteractionFixture",
             "executable": sys.executable,
             "executable_sha256": sha256_file(Path(sys.executable)),
             "args": [str(app), "silent_mutate", str(s2), str(w2)],
-            "window_title_contains": "UTAVO Freefall-Style Main Target",
+            "window_title_contains": "UTAVO Desktop Interaction Fixture",
         },
         "execution": {"provider": "desktop", "desktop_backend": "uia", "timeout_seconds": 90.0},
         "scope": {"authority_level": "DISPOSABLE_STATE_MUTATION", "disposable_state_required": True, "network": "disabled", "allowed_paths": [str(w2)]},
@@ -227,11 +227,11 @@ def test_freefall_style_negative_controls_focus_steal_silent_mutation_and_missin
         "name": "Negative Control: Missing Overlay",
         "target": {
             "kind": "desktop_application",
-            "product": "FreefallStyleSynth",
+            "product": "DesktopInteractionFixture",
             "executable": sys.executable,
             "executable_sha256": sha256_file(Path(sys.executable)),
             "args": [str(app), "no_overlay", str(s3), str(w3)],
-            "window_title_contains": "UTAVO Freefall-Style Main Target",
+            "window_title_contains": "UTAVO Desktop Interaction Fixture",
         },
         "execution": {"provider": "desktop", "desktop_backend": "uia", "timeout_seconds": 90.0},
         "scope": {"authority_level": "DISPOSABLE_STATE_MUTATION", "disposable_state_required": True, "network": "disabled"},

@@ -181,10 +181,15 @@ def test_07_and_08_real_worker_kill_and_conservative_reconciliation(tmp_path: Pa
         deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline:
             st = svc.get_run_status(run_id)
-            if st and st["lifecycle_state"] == "RUNNING":
+            if (
+                st
+                and st["lifecycle_state"] == "RUNNING"
+                and any(a.get("journal_state") != "RECEIPT_RECORDED" for a in st.get("action_journal", []))
+            ):
                 break
-            time.sleep(0.1)
+            time.sleep(0.05)
         assert st is not None and st["worker_alive"] is True
+        assert any(a.get("journal_state") != "RECEIPT_RECORDED" for a in st.get("action_journal", [])), f"Worker never journaled dispatched step before kill: {st}" 
         proc.kill()
         proc.wait(timeout=5)
     finally:

@@ -95,10 +95,10 @@ dragging_knob = {"active": False}
 # Scroll viewport text
 scroll_lbl = canvas.create_text(260, 200, text="SCROLL:0", fill="#80cbc4", font=("Consolas", 14, "bold"))
 
-# Text entry for drag-selection at bottom (client y ~ 340)
+# Text entry for drag-selection at deterministic client coordinates (y=322..352, center y=337)
 entry = tk.Entry(root, width=42, font=("Consolas", 13))
 entry.insert(0, "SELECT_THIS_TOKEN_12345")
-entry.pack(padx=10, pady=8)
+entry.place(x=40, y=322, width=440, height=30)
 
 menu = tk.Menu(root, tearoff=0)
 menu.add_command(label="Fixture Action", command=lambda: None)
@@ -256,7 +256,7 @@ def test_desktop_pointer_16_positive_controls_live(tmp_path: Path) -> None:
             # 8. Drag changes slider knob state
             DogfoodStep(id="drag_slider", action="drag", params={"x": 68, "y": 136, "end_x": 240, "end_y": 136, "coordinate_space": "client_relative", "steps": 8, "step_delay_ms": 8, "capture_before_after": True}),
             # 9. Text selection through dragging
-            DogfoodStep(id="drag_text", action="drag", params={"x": 70, "y": 335, "end_x": 260, "end_y": 335, "coordinate_space": "client_relative", "steps": 6, "step_delay_ms": 8}),
+            DogfoodStep(id="drag_text", action="drag", params={"x": 70, "y": 337, "end_x": 260, "end_y": 337, "coordinate_space": "client_relative", "steps": 8, "step_delay_ms": 10}),
             # 3. Right click opens context menu
             DogfoodStep(id="rclick1", action="right_click", params={"x": 380, "y": 200, "coordinate_space": "client_relative"}),
             # Dismiss menu by clicking neutral spot inside target

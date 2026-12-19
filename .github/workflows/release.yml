@@ -62,11 +62,14 @@ jobs:
           Pop-Location
           Copy-Item "apps/utavo-desktop/src-tauri/target/release/utavo-desktop.exe" "dist/utavo-desktop.exe"
 
-      - name: Verify UTAVO v1.4.1 installer packaging contract
+      - name: Verify UTAVO installer packaging contract (blocking)
         shell: pwsh
         run: |
           python -m pip install --quiet pytest
-          python -m pytest tests/unit/test_v141_installer_packaging.py -v
+          python -m pytest tests/unit/test_v141_installer_packaging.py -v --junitxml=packaging-junit.xml
+          $pytestRc = $LASTEXITCODE
+          python scripts/verify_ci_junit_gate.py --junit packaging-junit.xml --pytest-exit-code $pytestRc --min-tests 1 --min-passed 1
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Stage portable ZIP, Inno Setup x64 installer, and SHA256SUMS
         shell: pwsh
@@ -222,6 +225,9 @@ jobs:
             throw "Expected visual_observation_available=false on base wheel install without visual extras: $capsRaw"
           }
           & "$envA\Scripts\pytest.exe" tests/unit/test_v110_standalone_providers.py tests/unit/test_v113_verdict_correctness.py tests/unit/test_v115_xpass_and_verdict_matrix.py tests/unit/test_operational_workbench_v11.py tests/unit/test_beta3_phase3_defect_closure.py -v --junitxml=standalone-junit.xml
+          $pytestRc = $LASTEXITCODE
+          python scripts/verify_ci_junit_gate.py --junit standalone-junit.xml --pytest-exit-code $pytestRc --min-tests 30 --min-passed 30
+          if ($LASTEXITCODE -ne 0) { throw "Standalone pytest verification gate failed (pytest_rc=$pytestRc)" }
 
           python -m venv $envB
           & "$envB\Scripts\python.exe" -m pip install --quiet pytest
@@ -267,7 +273,14 @@ jobs:
             if ($persisted.status -ne $c.expect) { throw "Persisted status mismatch for $($c.name)" }
           }
           Write-Host "ALL 8 STANDALONE MATRIX CASES PASSED"
-          exit 0
+
+      - name: Upload standalone JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: utavo-standalone-verify-junit
+          path: standalone-junit.xml
+          if-no-files-found: warn
 
   ulvo-verify:
     name: ULVO-Integrated Verification (Exact Built Wheel)
@@ -305,19 +318,19 @@ jobs:
             if ($actual -ne $expected) { throw "SHA-256 mismatch for $($parts[1]): expected $expected, got $actual" }
           }
 
-      - name: Provision verified ULVO v1.6.3 runtime & verify environment prerequisites
+      - name: Provision verified ULVO v1.6.4 production runtime & verify prerequisites
         shell: pwsh
         run: |
           $uvCmd = Get-Command uv -ErrorAction Stop
           Write-Host "uv executable: $($uvCmd.Source)"
           & uv --version
-          $ulvoZip = Join-Path $env:RUNNER_TEMP "ULVO-v1.6.3-windows-x64-portable.zip"
-          $ulvoDir = Join-Path $env:RUNNER_TEMP "ulvo-v1.6.3"
+          $ulvoZip = Join-Path $env:RUNNER_TEMP "ULVO-v1.6.4-windows-x64-portable.zip"
+          $ulvoDir = Join-Path $env:RUNNER_TEMP "ulvo-v1.6.4"
           $vaultDir = Join-Path $env:RUNNER_TEMP "ulvo-vault"
-          Invoke-WebRequest -Uri "https://github.com/Voidwalker-AT/ULVO/releases/download/v1.6.3/ULVO-v1.6.3-windows-x64-portable.zip" -OutFile $ulvoZip
+          Invoke-WebRequest -Uri "https://github.com/Voidwalker-AT/ULVO/releases/download/v1.6.4/ULVO-v1.6.4-windows-x64-portable.zip" -OutFile $ulvoZip
           $actual = (Get-FileHash $ulvoZip -Algorithm SHA256).Hash.ToLower()
-          if ($actual -ne "2e98fd84e111fbf50c2d9b254573d5fc9bc327184598f0388d4fe40fb40c2857") {
-            throw "ULVO v1.6.3 portable ZIP SHA-256 mismatch: $actual"
+          if ($actual -ne "a58743b57c00d1c8f1302f3cd2766bf3fb4042b38d38e4d862e90d81d77feda2") {
+            throw "ULVO v1.6.4 portable ZIP SHA-256 mismatch: $actual"
           }
           Expand-Archive -Path $ulvoZip -DestinationPath $ulvoDir -Force
           New-Item -ItemType Directory -Force -Path $vaultDir | Out-Null
@@ -335,8 +348,14 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value "ULVO_VAULT_ROOT=$vaultDir"
           $ulvoVer = (& $ulvoExe --version | Out-String).Trim()
           Write-Host "Verified ULVO version: $ulvoVer"
-          if ($ulvoVer -notmatch "1\.6\.3") {
-            throw "Expected ULVO 1.6.3, got: $ulvoVer"
+          if ($ulvoVer -notmatch "1\.6\.4") {
+            throw "Expected ULVO 1.6.4, got: $ulvoVer"
+          }
+          $ulvoAgentExe = Join-Path $ulvoDir "ulvo-agent.exe"
+          if (Test-Path $ulvoAgentExe) {
+            $agentVer = (& $ulvoAgentExe --version | Out-String).Trim()
+            Write-Host "Verified ulvo-agent version: $agentVer"
+            if ($agentVer -notmatch "1\.6\.4") { throw "Expected ulvo-agent 1.6.4, got: $agentVer" }
           }
 
       - name: Install exact verified wheel non-editably & run complete regression + native/ULVO matrix
@@ -361,7 +380,17 @@ jobs:
           $env:UTAVO_DB_PATH = Join-Path $ciDbDir "utavo.db"
           $env:UTAVO_DISALLOW_DEFAULT_DB = "1"
           & "verify_env\Scripts\pytest.exe" -o pythonpath=tests -v --junitxml=dist/utavo-junit.xml
+          $pytestRc = $LASTEXITCODE
+          python scripts/verify_ci_junit_gate.py --junit dist/utavo-junit.xml --pytest-exit-code $pytestRc --min-tests 450 --min-passed 450
+          $gateRc = $LASTEXITCODE
+          if ($pytestRc -ne 0 -or $gateRc -ne 0) {
+            throw "ULVO-integrated pytest verification FAILED (pytest_rc=$pytestRc, gate_rc=$gateRc)"
+          }
 
+      - name: Run 16-case Native + ULVO v1.6.4 fixture verdict matrix (blocking)
+        if: success()
+        shell: pwsh
+        run: |
           $mroot = Join-Path $env:RUNNER_TEMP "utavo_ci_ulvo_matrix"
           $proj = Join-Path $mroot "target_proj"
           New-Item -ItemType Directory -Force -Path (Join-Path $proj "tests"), (Join-Path $proj ".ulvo") | Out-Null
@@ -410,9 +439,9 @@ jobs:
             }
           }
           Write-Host "ALL 16 NATIVE + ULVO MATRIX CASES PASSED"
-          exit 0
 
       - name: Upload ULVO-integrated JUnit report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: utavo-ulvo-verify-junit
@@ -472,6 +501,8 @@ jobs:
             tests/unit/test_v120_linux_venv_interpreter_symlink.py \
             tests/unit/test_posix_descendant_cleanup.py \
             -v --junitxml=dist/linux-native-junit.xml
+          PYTEST_RC=$?
+          python scripts/verify_ci_junit_gate.py --junit dist/linux-native-junit.xml --pytest-exit-code "$PYTEST_RC" --min-tests 50 --min-passed 50
 
           # Build standard non-copied Linux target .venv (symlinked python) with target-only package
           python -m venv "$PROJ/.venv"
@@ -561,6 +592,7 @@ jobs:
           "$ENV_A/bin/python" -m pip uninstall -y utavo
 
       - name: Upload Linux native CLI JUnit report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: utavo-linux-native-junit
@@ -601,26 +633,3 @@ jobs:
             dist/UTAVO-*-windows-x64-setup.exe
             dist/SHA256SUMS.txt
 
-  publish-pypi:
-    needs: [build-artifacts, standalone-verify, ulvo-verify]
-    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') && vars.ENABLE_PYPI_PUBLISH == 'true'
-    runs-on: ubuntu-latest
-    environment: pypi
-    permissions:
-      id-token: write
-    steps:
-      - name: Download exact verified wheel, sdist & SHA256SUMS (never rebuild)
-        uses: actions/download-artifact@v4
-        with:
-          name: utavo-built-artifacts
-          path: dist
-
-      - name: Re-verify wheel & sdist SHA-256 before PyPI publish
-        run: |
-          cd dist
-          grep -E '\.(whl|tar\.gz)$' SHA256SUMS.txt | sha256sum -c -
-          rm -f utavo-desktop.exe SHA256SUMS.txt
-
-      - uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: dist
