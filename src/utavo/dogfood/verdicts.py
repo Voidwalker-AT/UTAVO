@@ -100,14 +100,45 @@ def compute_four_dimension_verdict(
             reasons.append(f"behavior: {len(failed_steps)} step(s) failed")
         elif run.verdict == DogfoodVerdict.PASSED:
             smoke_only_types = frozenset({"screenshot_valid", "no_residual_owned_session", "cleanup_confirmed", "window_present", "process_running"})
+            non_smoke_asserts = [a for a in meaningful_asserts if getattr(a, "type", "") not in smoke_only_types]
             if (
                 session_mode == "qualification"
                 and qualification_scope == "operational"
+                and claimed_capabilities is not None
+                and len(claimed_capabilities) == 0
+            ):
+                beh_v = DimensionVerdict.INCONCLUSIVE
+                reasons.append("behavior: operational qualification requires non-empty claimed_capabilities")
+            elif (
+                session_mode == "qualification"
+                and qualification_scope == "operational"
                 and claimed_capabilities
-                and all(getattr(a, "type", "") in smoke_only_types for a in meaningful_asserts)
+                and not non_smoke_asserts
             ):
                 beh_v = DimensionVerdict.INCONCLUSIVE
                 reasons.append("behavior: operational qualification with claimed capabilities requires independent behavioral assertions beyond launch/screenshot/cleanup smoke")
+            elif (
+                session_mode == "qualification"
+                and qualification_scope == "operational"
+                and claimed_capabilities
+            ):
+                # Capability-specific evidence check: if any assertion declares a capability tag,
+                # or multiple capabilities are claimed, verify every claimed capability has a passing non-smoke assertion.
+                tagged_caps = {
+                    str(getattr(a, "capability", "") or (getattr(a, "detail", None) or {}).get("capability", "")).strip()
+                    for a in non_smoke_asserts
+                    if getattr(a, "verdict", None) == DogfoodVerdict.PASSED
+                }
+                tagged_caps.discard("")
+                if tagged_caps or len(claimed_capabilities) > 1:
+                    missing_caps = [c for c in claimed_capabilities if c not in tagged_caps]
+                    if missing_caps:
+                        beh_v = DimensionVerdict.INCONCLUSIVE
+                        reasons.append(f"behavior: claimed capability/capabilities lack capability-specific passing non-smoke evidence: {missing_caps}")
+                    else:
+                        beh_v = DimensionVerdict.VERIFIED_PASS
+                else:
+                    beh_v = DimensionVerdict.VERIFIED_PASS
             else:
                 beh_v = DimensionVerdict.VERIFIED_PASS
         else:

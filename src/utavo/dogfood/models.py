@@ -31,7 +31,7 @@ def is_valid_sha256(value: Optional[str]) -> bool:
 SUPPORTED_ACTIONS = frozenset({
     "run_command", "launch_process", "wait_for_exit", "terminate_process",
     "launch_application", "attach_application", "restart_application",
-    "discover_windows", "inspect_window", "observe_windows", "observe_pointer", "enumerate_controls", "find_control",
+    "discover_windows", "discover_hidden_windows", "activate_application", "inspect_window", "observe_windows", "observe_pointer", "enumerate_controls", "find_control",
     "move_pointer", "right_click", "double_click", "mouse_down", "mouse_up", "drag", "hover",
     "read_control_state", "activate_control", "click", "focus",
     "enter_text", "type_text", "send_keys", "scroll", "select", "select_option",
@@ -44,7 +44,7 @@ SUPPORTED_ACTIONS = frozenset({
 
 DESKTOP_ONLY_ACTIONS = frozenset({
     "launch_application", "attach_application", "restart_application",
-    "discover_windows", "inspect_window", "observe_windows", "observe_pointer",
+    "discover_windows", "discover_hidden_windows", "activate_application", "inspect_window", "observe_windows", "observe_pointer",
     "move_pointer", "right_click", "double_click", "mouse_down", "mouse_up", "drag", "hover", "enumerate_controls", "find_control",
     "read_control_state", "activate_control", "click", "focus",
     "enter_text", "type_text", "send_keys", "scroll", "select", "select_option",
@@ -59,7 +59,7 @@ MUTATING_ACTIONS = frozenset({
     "write_disposable_file", "activate_control", "click",
     "move_pointer", "right_click", "double_click", "mouse_down", "mouse_up", "drag", "hover", "enter_text", "type_text",
     "send_keys", "scroll", "select", "select_option", "navigate_view",
-    "clipboard_write", "resize_window", "minimize_window", "restore_window",
+    "clipboard_write", "resize_window", "minimize_window", "restore_window", "activate_application",
     "restart_application", "http_request",
 })
 
@@ -289,6 +289,12 @@ class DogfoodTarget(BaseModel):
     env: Dict[str, str] = Field(default_factory=dict)
     window_title_contains: Optional[str] = None
     base_url: Optional[str] = None
+    activation_mode: Literal["auto", "launch_arg", "window_show", "hotkey", "command", "none"] = "auto"
+    activation_args: List[str] = Field(default_factory=list)
+    activation_hotkey: Optional[str] = None
+    activation_command: List[str] = Field(default_factory=list)
+    activation_window_title_contains: Optional[str] = None
+    activation_timeout_seconds: float = 10.0
 
 
 class DogfoodExecutionConfig(BaseModel):
@@ -490,6 +496,8 @@ class StepResult(BaseModel):
 
 
 class AssertionResult(BaseModel):
+    capability: Optional[str] = None
+    evidence_receipt_id: Optional[str] = None
     assertion_id: str
     type: str
     channel: str
@@ -554,6 +562,9 @@ class CleanupReceipt(BaseModel):
     succeeded: bool = True
     owned_pids_terminated: List[int] = Field(default_factory=list)
     residual_pids: List[int] = Field(default_factory=list)
+    unverified_pids: List[int] = Field(default_factory=list)
+    pid_reused_skipped: List[int] = Field(default_factory=list)
+    owned_tree_snapshot: List[Dict[str, Any]] = Field(default_factory=list)
     disposable_paths_removed: List[str] = Field(default_factory=list)
     residual_paths: List[str] = Field(default_factory=list)
     cleanup_mechanism: str = "none"

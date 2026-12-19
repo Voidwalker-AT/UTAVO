@@ -702,8 +702,39 @@ class DurableDogfoodStore:
                 "lifecycle_state": state,
             }
 
+        from .process_tree import OwnedProcessIdentity, verify_process_liveness
+
         now = utc_now_iso()
-        residual_pids = [int(p) for p in status.get("owned_pids", []) if is_process_alive_with_identity(int(p))]
+        stored_idents_raw = (status.get("reconciliation_report") or {}).get("owned_process_identities") or []
+        ident_by_pid: Dict[int, OwnedProcessIdentity] = {}
+        for item in stored_idents_raw:
+            if isinstance(item, dict) and item.get("pid"):
+                pid_i = int(item["pid"])
+                ident_by_pid[pid_i] = OwnedProcessIdentity(
+                    pid=pid_i,
+                    creation_time=item.get("creation_time"),
+                    executable_path=item.get("executable_path"),
+                    parent_pid=item.get("parent_pid"),
+                    role=str(item.get("role", "owned")),
+                )
+        for p in status.get("owned_pids", []):
+            pid_i = int(p)
+            if pid_i > 0 and pid_i not in ident_by_pid:
+                ident_by_pid[pid_i] = OwnedProcessIdentity(pid=pid_i, role="legacy_pid_only")
+
+        residual_pids: List[int] = []
+        unverified_pids: List[int] = []
+        pid_reused_skipped: List[int] = []
+        process_liveness_states: Dict[str, str] = {}
+        for pid_i, ident in sorted(ident_by_pid.items()):
+            lv = verify_process_liveness(ident.pid, expected_creation_time=ident.creation_time)
+            process_liveness_states[str(pid_i)] = lv
+            if lv == "ALIVE_VERIFIED":
+                residual_pids.append(pid_i)
+            elif lv == "PID_REUSED":
+                pid_reused_skipped.append(pid_i)
+            elif lv in {"UNKNOWN_ACCESS_DENIED", "UNKNOWN"}:
+                unverified_pids.append(pid_i)
         ulvo_sid = status.get("ulvo_session_id")
         ulvo_check: Optional[Dict[str, Any]] = None
         ulvo_still_present = False
@@ -732,7 +763,7 @@ class DurableDogfoodStore:
                     (ActionJournalState.INTERRUPTED.value, now, run_id),
                 )
 
-        has_unconfirmed_cleanup = bool(residual_pids or ulvo_still_present)
+        has_unconfirmed_cleanup = bool(residual_pids or unverified_pids or ulvo_still_present)
         new_lifecycle = (
             RunLifecycleState.RECONCILIATION_REQUIRED
             if has_unconfirmed_cleanup
@@ -755,6 +786,20 @@ class DurableDogfoodStore:
             "worker_alive": False,
             "unfinished_actions": unfinished_actions,
             "residual_pids": residual_pids,
+            "unverified_pids": unverified_pids,
+            "pid_reused_skipped": pid_reused_skipped,
+            "process_liveness_states": process_liveness_states,
+            "owned_process_identities": [
+                {
+                    "pid": ident.pid,
+                    "creation_time": ident.creation_time,
+                    "executable_path": ident.executable_path,
+                    "parent_pid": ident.parent_pid,
+                    "role": ident.role,
+                }
+                for pid_i, ident in sorted(ident_by_pid.items())
+                if pid_i in residual_pids or pid_i in unverified_pids
+            ],
             "ulvo_session_id": ulvo_sid,
             "ulvo_session_check": ulvo_check,
         }

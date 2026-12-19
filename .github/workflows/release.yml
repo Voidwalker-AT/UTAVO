@@ -99,7 +99,19 @@ jobs:
               Copy-Item $doc "dist/portable_stage/"
             }
           }
-          Set-Content -Encoding Ascii "dist/portable_stage/utavo.cmd" '@"%~dp0.venv\Scripts\python.exe" -m utavo %*'
+          @(
+            "UTAVO v${ver} - Portable Desktop Shell (Windows x64)"
+            "==================================================="
+            ""
+            "Distribution Contract:"
+            "- This portable archive contains the standalone UTAVO Qualification Workbench desktop shell (utavo-desktop.exe) and documentation."
+            "- It does NOT bundle an embedded Python .venv or utavo.cmd CLI wrapper."
+            "- To connect a UTAVO Python backend:"
+            "  1. Install the wheel (pip install utavo-${ver}-py3-none-any.whl) or install via UTAVO-v${ver}-windows-x64-setup.exe, OR"
+            "  2. Set UTAVO_BIN (or configure the backend path in Workbench Settings) to your utavo.exe / Python environment."
+            "- For a full self-bootstrapping CLI + Workbench installation, use UTAVO-v${ver}-windows-x64-setup.exe."
+          ) | Set-Content -Encoding utf8 "dist/portable_stage/PORTABLE_README.txt"
+          if (Test-Path "dist/portable_stage/utavo.cmd") { Remove-Item -Force "dist/portable_stage/utavo.cmd" }
           Compress-Archive -Path "dist/portable_stage/*" -DestinationPath "dist/UTAVO-v${ver}-windows-x64-portable.zip" -Force
 
           Copy-Item $whl.FullName "dist/stage/payload/$($whl.Name)"

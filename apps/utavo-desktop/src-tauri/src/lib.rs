@@ -3,7 +3,10 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Instant;
 use tauri::State;
 
@@ -95,10 +98,110 @@ fn sha256_file_hex(path: &Path) -> Option<String> {
     Some(sha256_bytes(&buf))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum RunProcessStatus {
+    Running,
+    StopRequested,
+    ExitConfirmed,
+    CleanupConfirmed,
+    CleanupUnconfirmed,
+}
+
+#[derive(Debug, Clone)]
+struct TrackedRun {
+    run_id: u64,
+    pid: u32,
+    status: RunProcessStatus,
+    cancel_requested: bool,
+}
+
+#[derive(Default, Clone)]
+struct RunRegistry {
+    next_id: Arc<AtomicU64>,
+    runs: Arc<Mutex<HashMap<u64, TrackedRun>>>,
+}
+
+impl RunRegistry {
+    fn register(&self, pid: u32) -> u64 {
+        let run_id = self.next_id.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Ok(mut g) = self.runs.lock() {
+            g.insert(
+                run_id,
+                TrackedRun {
+                    run_id,
+                    pid,
+                    status: RunProcessStatus::Running,
+                    cancel_requested: false,
+                },
+            );
+        }
+        run_id
+    }
+
+    fn mark_exited(&self, run_id: u64) -> (bool, RunProcessStatus) {
+        if let Ok(mut g) = self.runs.lock() {
+            if let Some(entry) = g.remove(&run_id) {
+                let final_status = if entry.cancel_requested {
+                    RunProcessStatus::CleanupConfirmed
+                } else {
+                    RunProcessStatus::ExitConfirmed
+                };
+                return (entry.cancel_requested, final_status);
+            }
+        }
+        (false, RunProcessStatus::ExitConfirmed)
+    }
+
+    fn snapshot_targets(&self, run_id: Option<u64>) -> Vec<(u64, u32)> {
+        if let Ok(mut g) = self.runs.lock() {
+            let ids: Vec<u64> = match run_id {
+                Some(id) if g.contains_key(&id) => vec![id],
+                Some(_) => vec![],
+                None => g.keys().copied().collect(),
+            };
+            let mut out = Vec::with_capacity(ids.len());
+            for id in ids {
+                if let Some(entry) = g.get_mut(&id) {
+                    entry.cancel_requested = true;
+                    entry.status = RunProcessStatus::StopRequested;
+                    out.push((entry.run_id, entry.pid));
+                }
+            }
+            return out;
+        }
+        vec![]
+    }
+
+    fn finalize_stop_outcome(&self, run_id: u64, confirmed: bool) {
+        if let Ok(mut g) = self.runs.lock() {
+            if confirmed {
+                g.remove(&run_id);
+            } else if let Some(entry) = g.get_mut(&run_id) {
+                entry.status = RunProcessStatus::CleanupUnconfirmed;
+            }
+        }
+    }
+
+    fn active_count(&self) -> usize {
+        self.runs.lock().map(|g| g.len()).unwrap_or(0)
+    }
+}
+
 #[derive(Default)]
 struct UtavoShellState {
-    active_pid: Arc<Mutex<Option<u32>>>,
+    registry: RunRegistry,
     pinned_backend: Arc<Mutex<Option<ResolvedBackend>>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StopTaskResult {
+    stopped: bool,
+    status: String,
+    targeted_pids: Vec<u32>,
+    confirmed_exited_pids: Vec<u32>,
+    unconfirmed_pids: Vec<u32>,
+    errors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,7 +213,145 @@ struct GatewayResult {
     stderr: String,
     truncated: bool,
     cancelled: bool,
+    run_id: u64,
+    process_status: RunProcessStatus,
     parsed_json: Option<serde_json::Value>,
+}
+
+/// Bounded streaming pipe reader: caps retained RAM at `max_bytes` while draining the pipe
+/// completely so the child process can never block on a full OS pipe buffer.
+fn read_bounded_stream<R: Read + Send + 'static>(
+    mut reader: R,
+    max_bytes: usize,
+) -> thread::JoinHandle<(Vec<u8>, bool, usize)> {
+    thread::spawn(move || {
+        let mut kept: Vec<u8> = Vec::with_capacity(max_bytes.min(8192));
+        let mut chunk = [0u8; 4096];
+        let mut truncated = false;
+        let mut total_bytes: usize = 0;
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    total_bytes = total_bytes.saturating_add(n);
+                    if kept.len() < max_bytes {
+                        let room = max_bytes - kept.len();
+                        let take = room.min(n);
+                        kept.extend_from_slice(&chunk[..take]);
+                        if take < n {
+                            truncated = true;
+                        }
+                    } else {
+                        truncated = true;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        (kept, truncated, total_bytes)
+    })
+}
+
+fn terminate_pid_tree_with_probe(pid: u32) -> (bool, Option<String>) {
+    #[cfg(target_os = "windows")]
+    {
+        let mut kcmd = Command::new("taskkill");
+        configure_no_console(&mut kcmd);
+        match kcmd.args(["/PID", &pid.to_string(), "/T", "/F"]).output() {
+            Ok(out) => {
+                let code = out.status.code().unwrap_or(-1);
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if out.status.success() {
+                    return (true, None);
+                }
+                // taskkill exit code 128 ("not found") means process already exited.
+                let combined = format!("{stdout} {stderr}").to_lowercase();
+                if code == 128 || combined.contains("not found") || combined.contains("not running") {
+                    return (true, None);
+                }
+                (
+                    false,
+                    Some(format!(
+                        "taskkill failed for PID {pid} (exit={code}): {}",
+                        if !stderr.is_empty() { stderr } else { stdout }
+                    )),
+                )
+            }
+            Err(e) => (false, Some(format!("failed to invoke taskkill for PID {pid}: {e}"))),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        match Command::new("kill").args(["-TERM", &pid.to_string()]).output() {
+            Ok(out) => {
+                if out.status.success() {
+                    (true, None)
+                } else {
+                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    if stderr.to_lowercase().contains("no such process") {
+                        (true, None)
+                    } else {
+                        (false, Some(format!("kill failed for PID {pid}: {stderr}")))
+                    }
+                }
+            }
+            Err(e) => (false, Some(format!("failed to invoke kill for PID {pid}: {e}"))),
+        }
+    }
+}
+
+fn stop_runs_with_terminator<F>(
+    registry: &RunRegistry,
+    run_id: Option<u64>,
+    terminator: F,
+) -> StopTaskResult
+where
+    F: Fn(u32) -> (bool, Option<String>),
+{
+    let targets = registry.snapshot_targets(run_id);
+    if targets.is_empty() {
+        return StopTaskResult {
+            stopped: false,
+            status: "NO_ACTIVE_RUN".to_string(),
+            targeted_pids: vec![],
+            confirmed_exited_pids: vec![],
+            unconfirmed_pids: vec![],
+            errors: vec![],
+        };
+    }
+    let mut targeted_pids = Vec::with_capacity(targets.len());
+    let mut confirmed_exited_pids = Vec::new();
+    let mut unconfirmed_pids = Vec::new();
+    let mut errors = Vec::new();
+
+    for (rid, pid) in targets {
+        targeted_pids.push(pid);
+        let (ok, err) = terminator(pid);
+        registry.finalize_stop_outcome(rid, ok);
+        if ok {
+            confirmed_exited_pids.push(pid);
+        } else {
+            unconfirmed_pids.push(pid);
+            if let Some(e) = err {
+                errors.push(e);
+            }
+        }
+    }
+
+    let all_confirmed = unconfirmed_pids.is_empty() && !confirmed_exited_pids.is_empty();
+    StopTaskResult {
+        stopped: all_confirmed,
+        status: if all_confirmed {
+            "CLEANUP_CONFIRMED".to_string()
+        } else {
+            "CLEANUP_UNCONFIRMED".to_string()
+        },
+        targeted_pids,
+        confirmed_exited_pids,
+        unconfirmed_pids,
+        errors,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -625,7 +866,7 @@ async fn run_utavo_cli(
     if args.is_empty() {
         return Err("UTAVO CLI args cannot be empty.".to_string());
     }
-    let pid_slot = state.active_pid.clone();
+    let registry = state.registry.clone();
     let pinned_slot = state.pinned_backend.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let start = Instant::now();
@@ -634,28 +875,45 @@ async fn run_utavo_cli(
         full_args.extend(args);
         let mut cmd = Command::new(&backend.exe);
         configure_no_console(&mut cmd);
-        let child = cmd
+        let mut child = cmd
             .args(&full_args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("Failed to spawn UTAVO backend ({}): {e}", backend.exe.display()))?;
         let pid = child.id();
-        if let Ok(mut g) = pid_slot.lock() {
-            *g = Some(pid);
-        }
-        let out = child.wait_with_output().map_err(|e| format!("Wait error: {e}"))?;
-        let cancelled = if let Ok(mut g) = pid_slot.lock() {
-            let was_none = g.is_none();
-            *g = None;
-            was_none
+        let run_id = registry.register(pid);
+
+        let stdout_handle = child
+            .stdout
+            .take()
+            .map(|r| read_bounded_stream(r, MAX_OUTPUT_BYTES));
+        let stderr_handle = child
+            .stderr
+            .take()
+            .map(|r| read_bounded_stream(r, MAX_OUTPUT_BYTES));
+
+        let status = child.wait().map_err(|e| {
+            let _ = registry.mark_exited(run_id);
+            format!("Wait error: {e}")
+        })?;
+        let (cancelled, process_status) = registry.mark_exited(run_id);
+
+        let (out_bytes, t1, _) = stdout_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_else(|| (Vec::new(), false, 0));
+        let (err_bytes, t2, _) = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_else(|| (Vec::new(), false, 0));
+
+        let stdout = String::from_utf8_lossy(&out_bytes).to_string();
+        let stderr = String::from_utf8_lossy(&err_bytes).to_string();
+        let parsed_json = if !t1 {
+            serde_json::from_str::<serde_json::Value>(&stdout).ok()
         } else {
-            false
+            None
         };
-        let (stdout, t1) = bound_utf8(&out.stdout);
-        let (stderr, t2) = bound_utf8(&out.stderr);
-        let parsed_json = serde_json::from_str::<serde_json::Value>(&stdout).ok();
-        let code = out.status.code().unwrap_or(-1);
+        let code = status.code().unwrap_or(-1);
         Ok(GatewayResult {
             ok: code == 0 && !cancelled,
             exit_code: code,
@@ -664,6 +922,8 @@ async fn run_utavo_cli(
             stderr,
             truncated: t1 || t2,
             cancelled,
+            run_id,
+            process_status,
             parsed_json,
         })
     })
@@ -672,44 +932,26 @@ async fn run_utavo_cli(
 }
 
 #[tauri::command]
-fn cancel_utavo_task(state: State<'_, UtavoShellState>) -> Result<bool, String> {
-    let mut g = state.active_pid.lock().map_err(|e| e.to_string())?;
-    if let Some(pid) = g.take() {
-        #[cfg(target_os = "windows")]
-        {
-            let mut kcmd = Command::new("taskkill");
-            configure_no_console(&mut kcmd);
-            let _ = kcmd.args(["/PID", &pid.to_string(), "/T", "/F"]).output();
-        }
-        #[cfg(not(target_os = "windows"))]
-        let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).output();
-        return Ok(true);
-    }
-    Ok(false)
+fn cancel_utavo_task(
+    state: State<'_, UtavoShellState>,
+    run_id: Option<u64>,
+) -> Result<StopTaskResult, String> {
+    Ok(stop_runs_with_terminator(
+        &state.registry,
+        run_id,
+        terminate_pid_tree_with_probe,
+    ))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let shell_state = UtavoShellState::default();
-    let exit_pid = shell_state.active_pid.clone();
+    let exit_registry = shell_state.registry.clone();
     tauri::Builder::default()
         .manage(shell_state)
         .on_window_event(move |_window, event| {
             if let tauri::WindowEvent::Destroyed = event {
-                if let Ok(mut g) = exit_pid.lock() {
-                    if let Some(pid) = g.take() {
-                        #[cfg(target_os = "windows")]
-                        {
-                            let mut kcmd = Command::new("taskkill");
-                            configure_no_console(&mut kcmd);
-                            let _ = kcmd.args(["/PID", &pid.to_string(), "/T", "/F"]).output();
-                        }
-                        #[cfg(not(target_os = "windows"))]
-                        {
-                            let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).output();
-                        }
-                    }
-                }
+                let _ = stop_runs_with_terminator(&exit_registry, None, terminate_pid_tree_with_probe);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -878,5 +1120,55 @@ mod tests {
         let (s, trunc) = bound_utf8(&data);
         assert!(trunc);
         assert_eq!(s.len(), MAX_OUTPUT_BYTES);
+    }
+
+    #[test]
+    fn test_u09_bounded_stream_caps_memory_and_drains() {
+        let payload = vec![b'A'; 262_144];
+        let cursor = std::io::Cursor::new(payload);
+        let handle = read_bounded_stream(cursor, MAX_OUTPUT_BYTES);
+        let (kept, truncated, total) = handle.join().unwrap();
+        assert_eq!(kept.len(), MAX_OUTPUT_BYTES);
+        assert!(truncated);
+        assert_eq!(total, 262_144);
+    }
+
+    #[test]
+    fn test_u09_multi_run_registry_tracks_independent_pids_without_overwrite() {
+        let reg = RunRegistry::default();
+        let r1 = reg.register(41001);
+        let r2 = reg.register(41002);
+        assert_ne!(r1, r2);
+        assert_eq!(reg.active_count(), 2);
+
+        let res1 = stop_runs_with_terminator(&reg, Some(r1), |_pid| (true, None));
+        assert!(res1.stopped);
+        assert_eq!(res1.status, "CLEANUP_CONFIRMED");
+        assert_eq!(res1.confirmed_exited_pids, vec![41001]);
+        assert_eq!(reg.active_count(), 1);
+
+        let res2 = stop_runs_with_terminator(&reg, None, |_pid| (true, None));
+        assert!(res2.stopped);
+        assert_eq!(res2.confirmed_exited_pids, vec![41002]);
+        assert_eq!(reg.active_count(), 0);
+    }
+
+    #[test]
+    fn test_u09_stop_result_truthful_on_no_active_and_failed_kill() {
+        let reg = RunRegistry::default();
+        let idle = stop_runs_with_terminator(&reg, None, |_pid| (true, None));
+        assert!(!idle.stopped);
+        assert_eq!(idle.status, "NO_ACTIVE_RUN");
+
+        let _r1 = reg.register(42001);
+        let failed = stop_runs_with_terminator(&reg, None, |pid| {
+            (false, Some(format!("access denied for PID {pid}")))
+        });
+        assert!(!failed.stopped);
+        assert_eq!(failed.status, "CLEANUP_UNCONFIRMED");
+        assert_eq!(failed.unconfirmed_pids, vec![42001]);
+        assert_eq!(failed.errors.len(), 1);
+        // Unconfirmed PID must remain tracked!
+        assert_eq!(reg.active_count(), 1);
     }
 }

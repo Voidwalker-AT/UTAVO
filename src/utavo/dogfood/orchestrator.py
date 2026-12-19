@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from .assertions import evaluate_assertion, snapshot_directory
+from .assertions import POST_CLEANUP_ASSERTION_TYPES, evaluate_assertion, snapshot_directory
 from .auditor import audit_run_evidence
 from .durable_store import DurableDogfoodStore, get_process_creation_time
 from .evidence import get_run_evidence_dir, persist_run_evidence, record_screenshot_provenance
@@ -501,6 +501,8 @@ class DogfoodOrchestrator:
 
             if aborted_verdict not in {DogfoodVerdict.CANCELLED}:
                 for assertion in scenario.assertions:
+                    if assertion.type in POST_CLEANUP_ASSERTION_TYPES:
+                        continue
                     ar = evaluate_assertion(
                         assertion,
                         scenario=scenario,
@@ -519,6 +521,7 @@ class DogfoodOrchestrator:
                             "verdict": ar.verdict.value,
                             "meaningful": ar.meaningful,
                             "message": ar.message,
+                            "phase": "pre_cleanup",
                         },
                         error_classification=None if ar.verdict == DogfoodVerdict.PASSED else ar.verdict.value,
                     )
@@ -561,6 +564,9 @@ class DogfoodOrchestrator:
                 cleanup_state=cstate,
                 owned_pids_terminated=list(clean_res.get("owned_pids_terminated") or []),
                 residual_pids=list(clean_res.get("residual_pids") or []),
+                unverified_pids=list(clean_res.get("unverified_pids") or []),
+                pid_reused_skipped=list(clean_res.get("pid_reused_skipped") or []),
+                owned_tree_snapshot=list(clean_res.get("owned_tree_snapshot") or []),
                 disposable_paths_removed=list(clean_res.get("disposable_paths_removed") or []),
                 residual_paths=list(clean_res.get("residual_paths") or []),
                 cleanup_mechanism=str(clean_res.get("cleanup_mechanism", "none")),
@@ -578,8 +584,41 @@ class DogfoodOrchestrator:
                 details={
                     "terminated_pids": run.cleanup_receipt.owned_pids_terminated,
                     "residual_pids": run.cleanup_receipt.residual_pids,
+                    "unverified_pids": run.cleanup_receipt.unverified_pids,
+                    "pid_reused_skipped": run.cleanup_receipt.pid_reused_skipped,
                 },
             )
+            if aborted_verdict not in {DogfoodVerdict.CANCELLED}:
+                post_cleanup_ran = False
+                for assertion in scenario.assertions:
+                    if assertion.type not in POST_CLEANUP_ASSERTION_TYPES:
+                        continue
+                    post_cleanup_ran = True
+                    ar = evaluate_assertion(
+                        assertion,
+                        scenario=scenario,
+                        provider=provider,
+                        step_results=run.step_results,
+                        variables=variables,
+                        disposable_dir=disposable_dir,
+                        before_snapshots=before_snapshots,
+                        cleanup_receipt=run.cleanup_receipt,
+                    )
+                    run.assertion_results.append(ar)
+                    recorder.emit(
+                        "ASSERTION_EVALUATED",
+                        details={
+                            "assertion_id": ar.assertion_id,
+                            "type": ar.type,
+                            "verdict": ar.verdict.value,
+                            "meaningful": ar.meaningful,
+                            "message": ar.message,
+                            "phase": "post_cleanup",
+                        },
+                        error_classification=None if ar.verdict == DogfoodVerdict.PASSED else ar.verdict.value,
+                    )
+                if post_cleanup_ran:
+                    recorder.record_assertions(run.assertion_results)
             with _ACTIVE_LOCK:
                 _ACTIVE_PROVIDERS.pop(run_id, None)
                 _CANCEL_FLAGS.pop(run_id, None)

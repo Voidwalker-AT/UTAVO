@@ -29,6 +29,13 @@ from .models import (
     StepResult,
     utc_now_iso,
 )
+from .process_tree import (
+    OwnedProcessIdentity,
+    collect_descendant_identities,
+    terminate_owned_process_tree,
+)
+from .process_tree import get_process_executable_path
+from .provenance import get_process_creation_time
 from .safety import (
     ProcessIdentityBinding,
     bind_process_identity,
@@ -54,6 +61,8 @@ class DogfoodInteractionProvider(ABC):
         self._cancelled = False
         self._cancel_event: Optional[threading.Event] = None
         self._managed_handles: List[ManagedProcessHandle] = []
+        self._owned_identities: Dict[int, OwnedProcessIdentity] = {}
+        self._last_cleanup_result: Optional[Dict[str, Any]] = None
         self._binding: Optional[ProcessIdentityBinding] = None
         self._last_observation: Dict[str, Any] = {}
 
@@ -140,6 +149,36 @@ class DogfoodInteractionProvider(ABC):
     def observe(self) -> Dict[str, Any]:
         return dict(self._last_observation)
 
+    def register_owned_pid(
+        self,
+        pid: int,
+        *,
+        executable_path: Optional[str] = None,
+        creation_time: Optional[str] = None,
+        parent_pid: Optional[int] = None,
+        role: str = "owned",
+    ) -> None:
+        if not pid or int(pid) <= 0:
+            return
+        p = int(pid)
+        ctime = creation_time or get_process_creation_time(p)
+        exe = executable_path or get_process_executable_path(p)
+        existing = self._owned_identities.get(p)
+        if existing is None:
+            self._owned_identities[p] = OwnedProcessIdentity(
+                pid=p,
+                creation_time=ctime,
+                executable_path=exe,
+                parent_pid=parent_pid,
+                depth=0 if role == "root" else 1,
+                role=role,
+            )
+        else:
+            if existing.creation_time is None and ctime is not None:
+                existing.creation_time = ctime
+            if existing.executable_path is None and exe is not None:
+                existing.executable_path = exe
+
     def get_owned_pids(self) -> List[int]:
         pids: List[int] = []
         for h in list(self._managed_handles):
@@ -149,6 +188,9 @@ class DogfoodInteractionProvider(ABC):
         if self._binding is not None and getattr(self._binding, "pid", None):
             if int(self._binding.pid) not in pids:
                 pids.append(int(self._binding.pid))
+        for p in self._owned_identities:
+            if p not in pids:
+                pids.append(p)
         return pids
 
     def capture_state_snapshot(self, *, recording_level: str = "standard") -> Dict[str, Any]:
@@ -179,28 +221,35 @@ class DogfoodInteractionProvider(ABC):
         self.close()
 
     def close(self) -> Dict[str, Any]:
-        terminated: List[int] = []
-        residual: List[int] = []
-        errors: List[str] = []
-        mechanisms: List[str] = []
         for h in list(self._managed_handles):
-            mechanisms.append(h.cleanup_mechanism)
-            try:
-                ok, _rc = h.terminate(timeout_s=5.0)
-                if ok:
-                    terminated.append(h.pid)
-                else:
-                    residual.append(h.pid)
-            except Exception as exc:
-                errors.append(str(exc))
-                residual.append(h.pid)
-        self._managed_handles.clear()
-        return {
-            "owned_pids_terminated": terminated,
-            "residual_pids": residual,
-            "cleanup_mechanism": ",".join(sorted(set(mechanisms))) if mechanisms else "none",
-            "errors": errors,
+            if getattr(h, "pid", None):
+                self.register_owned_pid(int(h.pid), role="root")
+        if self._binding is not None and getattr(self._binding, "pid", None):
+            self.register_owned_pid(
+                int(self._binding.pid),
+                executable_path=getattr(self._binding, "executable_path", None),
+                role="bound_target",
+            )
+        res = terminate_owned_process_tree(
+            dict(self._owned_identities),
+            managed_handles=list(self._managed_handles),
+            graceful_close_fn=None,
+            terminate_timeout_s=5.0,
+        )
+        unresolved = {int(p) for p in (res.get("residual_pids") or [])} | {int(p) for p in (res.get("unverified_pids") or [])}
+        # Only remove handles/identities that are confirmed EXITED or PID_REUSED;
+        # preserve unresolved ownership so repeated close() can retry safely.
+        self._managed_handles = [
+            h for h in self._managed_handles
+            if getattr(h, "pid", None) and int(h.pid) in unresolved
+        ]
+        self._owned_identities = {
+            pid: ident for pid, ident in self._owned_identities.items()
+            if int(pid) in unresolved
         }
+        res["retained_unresolved_pids"] = sorted(unresolved)
+        self._last_cleanup_result = res
+        return res
 
     def cleanup(self, disposable_dir: Path, remove_disposable: bool = True) -> Dict[str, Any]:
         res = self.close()
@@ -215,7 +264,16 @@ class DogfoodInteractionProvider(ABC):
                 residual_paths.append(str(disposable_dir))
         res["disposable_paths_removed"] = removed
         res["residual_paths"] = residual_paths
-        res["succeeded"] = len(res["residual_pids"]) == 0 and len(residual_paths) == 0 and len(res["errors"]) == 0
+        unverified = res.get("unverified_pids") or []
+        cstate = res.get("cleanup_state")
+        res["succeeded"] = (
+            len(res["residual_pids"]) == 0
+            and len(unverified) == 0
+            and len(residual_paths) == 0
+            and len(res["errors"]) == 0
+            and (cstate is None or cstate == "CLEANUP_CONFIRMED")
+        )
+        self._last_cleanup_result = res
         return res
 
 
@@ -282,6 +340,7 @@ class CliInteractionProvider(DogfoodInteractionProvider):
                 return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.ERROR, started_at=started, finished_at=utc_now_iso(), error="launch_process requires command")
             handle = ManagedProcessHandle(cmd, cwd=cwd, env=env)
             self._managed_handles.append(handle)
+            self.register_owned_pid(handle.pid, role="root")
             binding, _err = bind_process_identity(handle.pid)
             self._binding = binding
             obs = {"pid": handle.pid, "cleanup_mechanism": handle.cleanup_mechanism}

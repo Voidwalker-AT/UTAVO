@@ -332,6 +332,109 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
         checks["process_observations"] = "MISSING"
         _add_issue("missing_process_observations", "warning", "process_observations.json is missing", "process_observations.json")
 
+    # 6b. Input containment provenance verification (fail-closed)
+    steps_path = evidence_dir / "steps.json"
+    if steps_path.is_file():
+        _MUTATING_INPUT_ACTIONS = frozenset({
+            "type_text", "send_keys", "click", "scroll", "select",
+            "move_pointer", "right_click", "double_click", "mouse_down",
+            "mouse_up", "drag", "hover", "enter_text", "select_option",
+            "activate_control",
+        })
+        st_data, st_err = _load_json(steps_path)
+        if not st_err and isinstance(st_data, list):
+            for st in st_data:
+                if not isinstance(st, dict):
+                    continue
+                st_action = str(st.get("action", "")).lower()
+                st_verdict = str(st.get("verdict", "")).upper()
+                obs = st.get("observation")
+                if not isinstance(obs, dict):
+                    obs = {}
+                prov = obs.get("input_dispatch_provenance")
+                if prov is None:
+                    # Require mandatory provenance on desktop mutating actions when strict_input_provenance
+                    # is requested or step explicitly declares desktop provider provenance requirement
+                    if st_action in _MUTATING_INPUT_ACTIONS and st_verdict == "PASSED" and (
+                        bool(st.get("require_input_provenance")) or str(obs.get("backend", "")).lower() in {"uia", "win32", "webview2_cdp"}
+                    ):
+                        _add_issue(
+                            "missing_input_dispatch_provenance",
+                            "error",
+                            f"Step {st.get('step_id')} ({st_action}) marked PASSED without mandatory input_dispatch_provenance",
+                            "steps.json",
+                        )
+                    continue
+                if not isinstance(prov, dict):
+                    _add_issue(
+                        "malformed_input_dispatch_provenance",
+                        "error",
+                        f"Step {st.get('step_id')} has malformed input_dispatch_provenance (expected object)",
+                        "steps.json",
+                    )
+                    continue
+                auth_t = prov.get("authorized_target")
+                act_t = prov.get("actual_dispatch_target")
+                if not isinstance(auth_t, dict):
+                    _add_issue("malformed_input_dispatch_provenance", "error", f"Step {st.get('step_id')} missing authorized_target object", "steps.json")
+                    continue
+                allowed_pids = set(int(p) for p in (auth_t.get("allowed_pids") or []) if p)
+                auth_hwnd = auth_t.get("hwnd")
+                act_pid = act_t.get("pid") if isinstance(act_t, dict) else None
+                act_hwnd = act_t.get("hwnd") if isinstance(act_t, dict) else None
+                d_ts = prov.get("dispatch_timestamp_utc")
+                c_ts = prov.get("completion_timestamp_utc")
+                if d_ts and c_ts and str(c_ts) < str(d_ts):
+                    _add_issue(
+                        "invalid_provenance_timestamps",
+                        "error",
+                        f"Step {st.get('step_id')} has completion_timestamp_utc ({c_ts}) before dispatch_timestamp_utc ({d_ts})",
+                        "steps.json",
+                    )
+                if st_verdict == "PASSED":
+                    if auth_t.get("pid") and auth_t.get("creation_time") is None:
+                        _add_issue(
+                            "missing_process_creation_identity",
+                            "error",
+                            f"Step {st.get('step_id')} marked PASSED without authorized_target.creation_time",
+                            "steps.json",
+                        )
+                    if prov.get("shortcut_authority") == "UNAUTHORIZED_GLOBAL_ACTION":
+                        _add_issue(
+                            "unauthorized_global_shortcut_passed",
+                            "error",
+                            f"Step {st.get('step_id')} marked PASSED despite UNAUTHORIZED_GLOBAL_ACTION",
+                            "steps.json",
+                        )
+                    if allowed_pids and act_pid and int(act_pid) not in allowed_pids:
+                        _add_issue(
+                            "unauthorized_dispatch_target",
+                            "error",
+                            f"Step {st.get('step_id')} marked PASSED despite actual_dispatch_target pid={act_pid} not in authorized_pids={sorted(allowed_pids)}",
+                            "steps.json",
+                        )
+                    if auth_hwnd and act_hwnd and int(auth_hwnd) != int(act_hwnd):
+                        _add_issue(
+                            "unauthorized_dispatch_hwnd",
+                            "error",
+                            f"Step {st.get('step_id')} marked PASSED despite actual_dispatch_target hwnd={act_hwnd} != authorized hwnd={auth_hwnd}",
+                            "steps.json",
+                        )
+                    if prov.get("focus_loss_event"):
+                        _add_issue(
+                            "passed_despite_focus_loss",
+                            "error",
+                            f"Step {st.get('step_id')} marked PASSED despite recorded focus_loss_event=true",
+                            "steps.json",
+                        )
+                    if str(prov.get("cancellation_state", "")).upper() == "CANCELLED":
+                        _add_issue(
+                            "passed_despite_cancellation",
+                            "error",
+                            f"Step {st.get('step_id')} marked PASSED despite cancellation_state=CANCELLED",
+                            "steps.json",
+                        )
+
     # 7. Cleanup receipt
     cr_path = evidence_dir / "cleanup_receipt.json"
     if not cr_path.is_file():

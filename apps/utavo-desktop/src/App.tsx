@@ -319,7 +319,7 @@ export default function App() {
     <div className="utavo-shell">
       <aside className="utavo-sidebar">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-          <strong>UTAVO Workbench</strong>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}><svg width="22" height="22" viewBox="0 0 512 512" aria-hidden="true"><polygon points="256,26 455,141 455,371 256,486 57,371 57,141" fill="#7C3AED"/><polygon points="256,72 415,164 415,348 256,440 97,348 97,164" fill="#1E1B4B"/><polyline points="164,261 236,333 358,184" fill="none" stroke="#38BDF8" strokeWidth="52" strokeLinecap="round" strokeLinejoin="round"/></svg><strong>UTAVO Workbench</strong></span>
           <button onClick={() => setTheme(theme === "dark" ? "light" : "dark")} title="Toggle theme">
             {theme === "dark" ? "Light" : "Dark"}
           </button>

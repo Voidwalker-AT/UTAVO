@@ -211,9 +211,10 @@ def test_r6_03_semantic_qualification_scope_blocks_smoke_masquerading_as_operati
     assert fdv_smoke.overall_qualification_status == DimensionVerdict.VERIFIED_PASS
 
     op_run = smoke_run.model_copy(deep=True)
-    op_run.assertion_results.append(
-        AssertionResult(assertion_id="a3", type="json_field", channel="cli_output", verdict=DogfoodVerdict.PASSED, meaningful=True)
-    )
+    op_run.assertion_results.extend([
+        AssertionResult(assertion_id="a3", type="json_field", channel="cli_output", verdict=DogfoodVerdict.PASSED, meaningful=True, capability="backend_connected"),
+        AssertionResult(assertion_id="a4", type="json_field", channel="cli_output", verdict=DogfoodVerdict.PASSED, meaningful=True, capability="doctor_healthy"),
+    ])
     fdv_op_ok = compute_four_dimension_verdict(
         op_run,
         audit_report={"complete": True, "status": "COMPLETE"},

@@ -65,6 +65,9 @@ def main(
 ) -> None:
     """UTAVO CLI."""
     _ensure_utf8_stdio()
+    if ctx.invoked_subcommand == "logo":
+        ctx.obj = {"db_path": db_path, "db": None}
+        return
     db = Database(db_path)
     ctx.obj = {"db_path": db.db_path, "db": db}
 
@@ -300,3 +303,51 @@ def conclude_cmd(
 
 if __name__ == "__main__":
     app()
+
+
+@app.command("logo")
+def logo(
+    color: str = typer.Option(
+        "auto",
+        "--color",
+        help="Color mode: auto, always, or never",
+    ),
+    ascii_only: bool = typer.Option(
+        False,
+        "--ascii",
+        help="Force 7-bit ASCII grayscale rendering (Tier 5)",
+    ),
+    tier: str = typer.Option(
+        "auto",
+        "--tier",
+        help="Explicit rendering tier: auto, truecolor, ansi256, ansi16, unicode_mono, ascii",
+    ),
+    width: Optional[int] = typer.Option(
+        None,
+        "--width",
+        help="Override detected terminal column width",
+    ),
+    json_output: bool = typer.Option(
+        False,
+        "--json",
+        help="Emit machine-readable branding metadata as JSON without decorative ANSI output",
+    ),
+) -> None:
+    """Display the adaptive UTAVO terminal logo and version banner."""
+    from .branding import VALID_COLOR_MODES, VALID_TIERS, render_logo_banner
+
+    if color not in VALID_COLOR_MODES:
+        raise typer.BadParameter(f"Invalid --color '{color}'. Expected one of: {', '.join(VALID_COLOR_MODES)}")
+    if tier != "auto" and tier not in VALID_TIERS:
+        raise typer.BadParameter(f"Invalid --tier '{tier}'. Expected 'auto' or one of: {', '.join(VALID_TIERS)}")
+
+    rendered, meta = render_logo_banner(
+        color_mode=color,
+        force_ascii=ascii_only,
+        requested_tier=tier,
+        width=width,
+    )
+    if json_output:
+        echo_json(meta)
+        return
+    typer.echo(rendered)

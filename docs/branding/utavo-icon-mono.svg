@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="UTAVO Monochrome Icon">
+  <polygon points="256,26 455,141 455,371 256,486 57,371 57,141" fill="#F0F0F5"/>
+  <polygon points="256,72 415,164 415,348 256,440 97,348 97,164" fill="#1C1C24"/>
+  <line x1="256" y1="108" x2="256" y2="143" stroke="#DCDCE6" stroke-width="22" stroke-linecap="round"/>
+  <line x1="256" y1="379" x2="256" y2="404" stroke="#DCDCE6" stroke-width="22" stroke-linecap="round"/>
+  <polyline points="164,261 236,333 358,184" fill="none" stroke="#FFFFFF" stroke-width="52" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

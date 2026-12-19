@@ -13,56 +13,187 @@ from typing import Any, Dict, List, Optional
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
-def translate_chord_to_sendkeys(chord: str) -> str:
-    """Translate human-readable key chord (e.g. 'Ctrl+Shift+C', 'Shift+PageUp', 'Enter') to WinForms SendKeys syntax."""
-    raw = chord.strip()
+TARGET_LOCAL_INPUT = "TARGET_LOCAL_INPUT"
+DECLARED_GLOBAL_ACTIVATION = "DECLARED_GLOBAL_ACTIVATION"
+OPERATOR_AUTHORIZED_SYSTEM_ACTION = "OPERATOR_AUTHORIZED_SYSTEM_ACTION"
+UNAUTHORIZED_GLOBAL_ACTION = "UNAUTHORIZED_GLOBAL_ACTION"
+
+_FORBIDDEN_GLOBAL_TOKENS = frozenset({
+    "printscreen", "prtsc", "prtscr", "prntscrn", "sysrq", "vk_snapshot", "snapshot",
+    "win", "lwin", "rwin", "meta", "super", "windows", "apps", "sleep",
+})
+
+_FORBIDDEN_GLOBAL_CHORDS = frozenset({
+    "alt+tab", "alt+shift+tab", "alt+esc", "alt+escape",
+    "ctrl+esc", "ctrl+escape", "ctrl+alt+del", "ctrl+alt+delete",
+    "ctrl+shift+esc", "ctrl+shift+escape",
+    "win+d", "win+tab", "win+shift+s", "win+l", "win+r", "win+e", "win+m", "win+x", "win+space",
+})
+
+_CANONICAL_MODIFIERS = {
+    "ctrl": "ctrl", "control": "ctrl",
+    "alt": "alt",
+    "shift": "shift",
+    "win": "win", "lwin": "win", "rwin": "win", "meta": "win", "super": "win", "windows": "win",
+}
+
+_CANONICAL_KEY_ALIASES = {
+    "enter": "enter", "return": "enter",
+    "tab": "tab",
+    "esc": "esc", "escape": "esc",
+    "space": "space",
+    "backspace": "backspace", "bs": "backspace",
+    "delete": "delete", "del": "delete",
+    "insert": "insert", "ins": "insert",
+    "home": "home", "end": "end",
+    "pageup": "pageup", "pgup": "pageup",
+    "pagedown": "pagedown", "pgdn": "pagedown",
+    "up": "up", "down": "down", "left": "left", "right": "right",
+    "plus": "plus", "add": "add", "minus": "minus", "subtract": "subtract",
+    "=": "=", "oem_plus": "oem_plus", "oem_minus": "oem_minus", "oem_comma": "oem_comma", "oem_2": "oem_2",
+    "printscreen": "printscreen", "prtsc": "printscreen", "prtscr": "printscreen",
+    "prntscrn": "printscreen", "sysrq": "printscreen", "vk_snapshot": "printscreen", "snapshot": "printscreen",
+    "apps": "apps", "sleep": "sleep",
+}
+
+_SENDKEYS_MAP = {
+    "enter": "{ENTER}",
+    "tab": "{TAB}",
+    "esc": "{ESC}",
+    "space": " ",
+    "backspace": "{BACKSPACE}",
+    "delete": "{DELETE}",
+    "insert": "{INSERT}",
+    "home": "{HOME}",
+    "end": "{END}",
+    "pageup": "{PGUP}",
+    "pagedown": "{PGDN}",
+    "up": "{UP}",
+    "down": "{DOWN}",
+    "left": "{LEFT}",
+    "right": "{RIGHT}",
+    "plus": "{+}",
+    "add": "{ADD}",
+    "minus": "-",
+    "subtract": "{SUBTRACT}",
+    "=": "=",
+    "oem_plus": "=",
+    "oem_minus": "-",
+    "oem_comma": ",",
+    "oem_2": "/",
+}
+
+
+def parse_canonical_chord(chord: str) -> tuple[tuple[str, ...], str, str]:
+    """Strictly parse a human-readable key chord into (sorted_mods, canonical_key, raw_key).
+
+    Rejects raw/unparsed SendKeys syntax (e.g. '%{TAB 1}', '{PRTSC 1}', '^{ESC}', '^+{ESC}')
+    so equivalent expressions cannot bypass authority classification.
+    """
+    raw = (chord or "").strip()
     if not raw:
         raise ValueError("Empty key chord")
-    if raw.startswith("{") and raw.endswith("}") and "+" not in raw:
-        return raw
+    # Reject any raw SendKeys brace/grouping/prefix syntax
+    if any(ch in raw for ch in ("{", "}", "^", "%", "~", "(", ")")):
+        raise ValueError(f"Raw or ambiguous SendKeys syntax rejected: {chord!r}. Use canonical Mod+Key syntax (e.g. 'Ctrl+A', 'Enter').")
 
-    parts = [p.strip() for p in raw.split("+") if p.strip()]
-    if not parts:
-        raise ValueError(f"Invalid key chord: {chord!r}")
+    parts = [p.strip() for p in raw.split("+")]
+    if any(not p for p in parts):
+        raise ValueError(f"Malformed key chord with empty segment: {chord!r}")
 
-    mods = ""
-    key_token = parts[-1]
+    mod_order = {"ctrl": 0, "alt": 1, "shift": 2, "win": 3}
+    mods_seen: list[str] = []
     for mod in parts[:-1]:
         ml = mod.lower()
-        if ml in ("ctrl", "control"):
-            mods += "^"
-        elif ml == "shift":
-            mods += "+"
-        elif ml == "alt":
-            mods += "%"
-        else:
+        if ml not in _CANONICAL_MODIFIERS:
             raise ValueError(f"Unsupported modifier {mod!r} in chord {chord!r}")
+        mods_seen.append(_CANONICAL_MODIFIERS[ml])
+    sorted_mods = tuple(sorted(set(mods_seen), key=lambda x: mod_order[x]))
 
-    special = {
-        "enter": "{ENTER}", "return": "{ENTER}",
-        "tab": "{TAB}",
-        "esc": "{ESC}", "escape": "{ESC}",
-        "space": " ",
-        "backspace": "{BACKSPACE}", "bs": "{BS}",
-        "delete": "{DELETE}", "del": "{DEL}",
-        "insert": "{INSERT}", "ins": "{INS}",
-        "home": "{HOME}", "end": "{END}",
-        "pageup": "{PGUP}", "pgup": "{PGUP}",
-        "pagedown": "{PGDN}", "pgdn": "{PGDN}",
-        "up": "{UP}", "down": "{DOWN}", "left": "{LEFT}", "right": "{RIGHT}",
-        "plus": "{+}", "add": "{ADD}", "minus": "-", "subtract": "{SUBTRACT}",
-        "=": "=", "oem_plus": "=", "oem_minus": "-", "oem_comma": ",", "oem_2": "/",
-    }
-    kl = key_token.lower()
-    if kl in special:
-        body = special[kl]
+    raw_key = parts[-1]
+    kl = raw_key.lower()
+    if kl in _CANONICAL_KEY_ALIASES:
+        canon_key = _CANONICAL_KEY_ALIASES[kl]
+    elif kl in _CANONICAL_MODIFIERS:
+        canon_key = _CANONICAL_MODIFIERS[kl]
     elif re.fullmatch(r"f([1-9]|1[0-2])", kl):
-        body = "{" + kl.upper() + "}"
-    elif len(key_token) == 1:
-        ch = key_token.lower() if mods else key_token
+        canon_key = kl
+    elif len(raw_key) == 1 and (raw_key.isalnum() or raw_key in "=-,./;[]\'`"):
+        canon_key = raw_key.lower()
+    else:
+        raise ValueError(f"Unsupported key token {raw_key!r} in chord {chord!r}")
+
+    return sorted_mods, canon_key, raw_key
+
+
+def _normalize_chord_key(chord: str) -> str:
+    try:
+        mods, canon_key, _ = parse_canonical_chord(chord)
+    except ValueError:
+        return ""
+    return "+".join(list(mods) + [canon_key])
+
+
+def classify_shortcut_authority(
+    chord: str,
+    *,
+    declared_activation_hotkey: Optional[str] = None,
+    operator_authorized_system_actions: Optional[set[str]] = None,
+) -> tuple[str, str]:
+    """Classify a keyboard shortcut into TARGET_LOCAL_INPUT, DECLARED_GLOBAL_ACTIVATION,
+    OPERATOR_AUTHORIZED_SYSTEM_ACTION, or UNAUTHORIZED_GLOBAL_ACTION.
+
+    Enforces strict canonical parsing before classification and ensures scenario-declared
+    activation hotkeys can NEVER grant system/OS shortcut authority (e.g. PrintScreen, Alt+Tab, Win+Shift+S).
+    """
+    try:
+        mods, canon_key, _ = parse_canonical_chord(chord)
+    except ValueError as exc:
+        return UNAUTHORIZED_GLOBAL_ACTION, str(exc)
+
+    norm = "+".join(list(mods) + [canon_key])
+
+    # 1. Explicit operator-authorized system actions (from operator approval boundary only)
+    auth_sys = set()
+    for x in (operator_authorized_system_actions or set()):
+        nx = _normalize_chord_key(x)
+        if nx:
+            auth_sys.add(nx)
+    if norm in auth_sys:
+        return OPERATOR_AUTHORIZED_SYSTEM_ACTION, f"Explicitly operator-authorized system action '{norm}'"
+
+    # 2. Forbidden OS/system tokens & chords ALWAYS beat declared_activation_hotkey
+    tokens = list(mods) + [canon_key]
+    if any(t in _FORBIDDEN_GLOBAL_TOKENS for t in tokens):
+        return UNAUTHORIZED_GLOBAL_ACTION, f"Unauthorized global/system key in shortcut '{norm}'"
+    if norm in _FORBIDDEN_GLOBAL_CHORDS:
+        return UNAUTHORIZED_GLOBAL_ACTION, f"Unauthorized global/OS shortcut '{norm}'"
+
+    # 3. Non-system declared activation hotkey (e.g. Ctrl+Alt+Space)
+    if declared_activation_hotkey:
+        decl_norm = _normalize_chord_key(declared_activation_hotkey)
+        if decl_norm and norm == decl_norm:
+            return DECLARED_GLOBAL_ACTIVATION, f"Matches declared activation_hotkey '{declared_activation_hotkey}'"
+
+    return TARGET_LOCAL_INPUT, "Target-local keyboard input"
+
+
+def translate_chord_to_sendkeys(chord: str) -> str:
+    """Translate strictly validated canonical key chord to WinForms SendKeys syntax."""
+    mods_tuple, canon_key, raw_key = parse_canonical_chord(chord)
+    if "win" in mods_tuple or canon_key in _FORBIDDEN_GLOBAL_TOKENS:
+        raise ValueError(f"System/OS key chord cannot be translated via SendKeys: {chord!r}")
+    mod_prefix = {"ctrl": "^", "alt": "%", "shift": "+"}
+    mods = "".join(mod_prefix[m] for m in mods_tuple)
+    if canon_key in _SENDKEYS_MAP:
+        body = _SENDKEYS_MAP[canon_key]
+    elif re.fullmatch(r"f([1-9]|1[0-2])", canon_key):
+        body = "{" + canon_key.upper() + "}"
+    elif len(raw_key) == 1:
+        ch = raw_key.lower() if mods else raw_key
         body = ("{" + ch + "}") if ch in "+^%~(){}[]" else ch
     else:
-        raise ValueError(f"Unsupported key token {key_token!r} in chord {chord!r}")
+        raise ValueError(f"Unsupported key token {raw_key!r} in chord {chord!r}")
     return f"{mods}{body}"
 
 
@@ -345,8 +476,7 @@ function Assert-TargetForeground($hwndVal, $expectedPid, $allowActivate) {
             [uint32]$tgtPidTmp = 0
             $tgtTid = [UtavoWin32]::GetWindowThreadProcessId($ptr, [ref]$tgtPidTmp)
             $curTid = [UtavoWin32]::GetCurrentThreadId()
-            [UtavoWin32]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
-            [UtavoWin32]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+            # Fail-closed: never inject global keybd_event(VK_MENU) during focus verification
             $attFg = $false
             $attTgt = $false
             try {
@@ -370,10 +500,11 @@ function Assert-TargetForeground($hwndVal, $expectedPid, $allowActivate) {
     $fg = [UtavoWin32]::GetForegroundWindow()
     [uint32]$fgPid = 0
     if ($fg -ne [IntPtr]::Zero) { [UtavoWin32]::GetWindowThreadProcessId($fg, [ref]$fgPid) | Out-Null }
+    $fgHwndInt = [int64]$fg
     if ($expectedPid -gt 0 -and (-not $allowedPids.Contains([int]$fgPid))) {
-        return @{ ok = $false; focus_blocked = $true; foreground_pid = [int]$fgPid; error = "Focus safety violation: foreground belongs to pid=$fgPid, expected pid=$expectedPid" }
+        return @{ ok = $false; focus_blocked = $true; focus_lost = $true; foreground_hwnd = $fgHwndInt; foreground_pid = [int]$fgPid; error = "Focus safety violation: foreground belongs to pid=$fgPid (hwnd=$fgHwndInt), expected pid=$expectedPid" }
     }
-    return @{ ok = $true; foreground_pid = [int]$fgPid }
+    return @{ ok = $true; foreground_hwnd = $fgHwndInt; foreground_pid = [int]$fgPid }
 }
 
 $op = $req.op
@@ -690,31 +821,72 @@ if ($op -eq 'type_text') {
     }
     $fgRes2 = Assert-TargetForeground $winHwnd $targetPid $false
     if (-not $fgRes2.ok) { $fgRes2 | ConvertTo-Json -Compress; exit 0 }
-    if ($req.clear_first) { [System.Windows.Forms.SendKeys]::SendWait('^a'); Start-Sleep -Milliseconds 30 }
+    if ($req.clear_first) {
+        $fgClr = Assert-TargetForeground $winHwnd $targetPid $false
+        if (-not $fgClr.ok) { $fgClr | ConvertTo-Json -Compress; exit 0 }
+        [System.Windows.Forms.SendKeys]::SendWait('^a')
+        Start-Sleep -Milliseconds 30
+    }
     $txt = [string]$req.value
-    $escaped = $txt -replace '([+^%~(){}\[\]])', '{$1}'
-    [System.Windows.Forms.SendKeys]::SendWait($escaped)
-    if ($req.submit) { Start-Sleep -Milliseconds 40; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}') }
-    @{ ok = $true; method = 'FocusSendKeys'; hwnd = $winHwnd; typed_length = $txt.Length; submitted = [bool]$req.submit } | ConvertTo-Json -Compress
+    $chunkSize = if ($req.chunk_size -and [int]$req.chunk_size -gt 0) { [int]$req.chunk_size } else { 1 }
+    $charDelayMs = if ($req.char_delay_ms -and [int]$req.char_delay_ms -gt 0) { [int]$req.char_delay_ms } else { 0 }
+    $dispatched = 0
+    for ($idx = 0; $idx -lt $txt.Length; $idx += $chunkSize) {
+        $fgChunk = Assert-TargetForeground $winHwnd $targetPid $false
+        if (-not $fgChunk.ok) {
+            @{ ok = $false; focus_blocked = $true; focus_lost = $true; method = 'FocusSendKeysChunked'; hwnd = $winHwnd; dispatched_chars = $dispatched; total_chars = $txt.Length; foreground_hwnd = $fgChunk.foreground_hwnd; foreground_pid = $fgChunk.foreground_pid; error = "Focus lost during multi-character typing after $dispatched/$($txt.Length) chars: $($fgChunk.error)" } | ConvertTo-Json -Compress
+            exit 0
+        }
+        $len = [Math]::Min($chunkSize, $txt.Length - $idx)
+        $part = $txt.Substring($idx, $len)
+        $escPart = $part -replace '([+^%~(){}\[\]])', '{$1}'
+        [System.Windows.Forms.SendKeys]::SendWait($escPart)
+        $dispatched += $len
+        if ($charDelayMs -gt 0 -and ($idx + $len) -lt $txt.Length) { Start-Sleep -Milliseconds $charDelayMs }
+    }
+    if ($req.submit) {
+        Start-Sleep -Milliseconds 40
+        $fgSub = Assert-TargetForeground $winHwnd $targetPid $false
+        if (-not $fgSub.ok) {
+            @{ ok = $false; focus_blocked = $true; focus_lost = $true; method = 'FocusSendKeysChunked'; hwnd = $winHwnd; dispatched_chars = $dispatched; total_chars = $txt.Length; foreground_hwnd = $fgSub.foreground_hwnd; foreground_pid = $fgSub.foreground_pid; error = "Focus lost before submit ENTER: $($fgSub.error)" } | ConvertTo-Json -Compress
+            exit 0
+        }
+        [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    }
+    @{ ok = $true; method = 'FocusSendKeysChunked'; hwnd = $winHwnd; typed_length = $txt.Length; dispatched_chars = $dispatched; submitted = [bool]$req.submit; foreground_hwnd = $fgRes2.foreground_hwnd; foreground_pid = $fgRes2.foreground_pid } | ConvertTo-Json -Compress
     exit 0
 }
 
 if ($op -eq 'send_keys') {
-    $fgRes = Assert-TargetForeground $winHwnd $targetPid ([bool]$req.bring_to_front)
-    if (-not $fgRes.ok) { $fgRes | ConvertTo-Json -Compress; exit 0 }
-    if ($req.selector) {
-        $matches = @(Find-MatchingControls $win $req.selector)
-        if ($matches.Count -gt 0) { try { $matches[0].SetFocus() } catch {}; Start-Sleep -Milliseconds 40 }
+    $allowGlobal = [bool]$req.allow_global_activation
+    $fgHwndOut = 0
+    $fgPidOut = 0
+    if (-not $allowGlobal) {
+        $fgRes = Assert-TargetForeground $winHwnd $targetPid ([bool]$req.bring_to_front)
+        if (-not $fgRes.ok) { $fgRes | ConvertTo-Json -Compress; exit 0 }
+        if ($req.selector) {
+            $matches = @(Find-MatchingControls $win $req.selector)
+            if ($matches.Count -gt 0) { try { $matches[0].SetFocus() } catch {}; Start-Sleep -Milliseconds 40 }
+        }
+        $fgRes2 = Assert-TargetForeground $winHwnd $targetPid $false
+        if (-not $fgRes2.ok) { $fgRes2 | ConvertTo-Json -Compress; exit 0 }
+        $fgHwndOut = $fgRes2.foreground_hwnd
+        $fgPidOut = $fgRes2.foreground_pid
     }
-    $fgRes2 = Assert-TargetForeground $winHwnd $targetPid $false
-    if (-not $fgRes2.ok) { $fgRes2 | ConvertTo-Json -Compress; exit 0 }
     $sk = [string]$req.sendkeys_expr
     $rep = if ($req.repeat -and [int]$req.repeat -gt 1) { [int]$req.repeat } else { 1 }
     for ($i = 0; $i -lt $rep; $i++) {
+        if (-not $allowGlobal) {
+            $fgLoop = Assert-TargetForeground $winHwnd $targetPid $false
+            if (-not $fgLoop.ok) {
+                @{ ok = $false; focus_blocked = $true; focus_lost = $true; hwnd = $winHwnd; dispatched_repeats = $i; foreground_hwnd = $fgLoop.foreground_hwnd; foreground_pid = $fgLoop.foreground_pid; error = "Focus lost during send_keys repeat $i/${rep}: $($fgLoop.error)" } | ConvertTo-Json -Compress
+                exit 0
+            }
+        }
         [System.Windows.Forms.SendKeys]::SendWait($sk)
         if ($rep -gt 1) { Start-Sleep -Milliseconds 40 }
     }
-    @{ ok = $true; method = 'FocusSendKeys'; hwnd = $winHwnd; sendkeys = $sk; repeat = $rep } | ConvertTo-Json -Compress
+    @{ ok = $true; method = if ($allowGlobal) { 'DeclaredGlobalActivation' } else { 'FocusSendKeys' }; hwnd = $winHwnd; sendkeys = $sk; repeat = $rep; foreground_hwnd = $fgHwndOut; foreground_pid = $fgPidOut } | ConvertTo-Json -Compress
     exit 0
 }
 
@@ -757,11 +929,19 @@ if ($op -eq 'select') {
         $ex -lt $winRect.left -or $ex -gt $winRect.right -or $ey -lt $winRect.top -or $ey -gt $winRect.bottom) {
         @{ ok = $false; error = "Selection coordinates outside target window bounds" } | ConvertTo-Json -Compress; exit 0
     }
+    $fgPre = Assert-TargetForeground $winHwnd $targetPid $false
+    if (-not $fgPre.ok) { $fgPre | ConvertTo-Json -Compress; exit 0 }
     [UtavoWin32]::SetCursorPos($sx, $sy) | Out-Null; Start-Sleep -Milliseconds 30
     [UtavoWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
+    $fgMid = Assert-TargetForeground $winHwnd $targetPid $false
+    if (-not $fgMid.ok) {
+        [UtavoWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        @{ ok = $false; focus_blocked = $true; focus_lost = $true; released_buttons = $true; foreground_hwnd = $fgMid.foreground_hwnd; foreground_pid = $fgMid.foreground_pid; error = "Focus lost during drag select; released mouse button safely" } | ConvertTo-Json -Compress
+        exit 0
+    }
     [UtavoWin32]::SetCursorPos($ex, $ey) | Out-Null; Start-Sleep -Milliseconds 60
     [UtavoWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-    @{ ok = $true; method = 'MouseDragSelect'; start = @{ x = $sx; y = $sy }; end = @{ x = $ex; y = $ey } } | ConvertTo-Json -Depth 4 -Compress
+    @{ ok = $true; method = 'MouseDragSelect'; start = @{ x = $sx; y = $sy }; end = @{ x = $ex; y = $ey }; foreground_hwnd = $fgPre.foreground_hwnd; foreground_pid = $fgPre.foreground_pid } | ConvertTo-Json -Depth 4 -Compress
     exit 0
 }
 
@@ -1096,4 +1276,170 @@ def enumerate_windows_topology(
         "overlay_windows": overlay_windows,
         "foreign_windows": foreign_windows if include_foreign else [],
         "total_visible_windows": total_visible,
+    }
+
+
+def discover_owned_windows_all(
+    allowed_pids: list[int],
+    *,
+    title_contains: str = "",
+) -> Dict[str, Any]:
+    """Enumerate BOTH visible and hidden/minimized/cloaked top-level windows strictly owned by allowed_pids.
+
+    Never inspects or activates windows owned by unrelated processes.
+    """
+    if os.name != "nt":
+        return {"ok": False, "error": "Windows-only operation", "visible_windows": [], "hidden_windows": []}
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    try:
+        dwmapi = ctypes.windll.dwmapi
+    except Exception:
+        dwmapi = None
+
+    allowed_set = {int(p) for p in allowed_pids if int(p) > 0}
+    if not allowed_set:
+        return {"ok": True, "visible_windows": [], "hidden_windows": [], "allowed_pids": []}
+
+    title_filter = (title_contains or "").strip().lower()
+
+    def _get_text(hwnd: int) -> str:
+        length = user32.GetWindowTextLengthW(wintypes.HWND(hwnd))
+        if length <= 0:
+            return ""
+        buf = ctypes.create_unicode_buffer(length + 2)
+        user32.GetWindowTextW(wintypes.HWND(hwnd), buf, length + 1)
+        return buf.value
+
+    def _get_class(hwnd: int) -> str:
+        buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(wintypes.HWND(hwnd), buf, 255)
+        return buf.value
+
+    class _RECT(ctypes.Structure):
+        _fields_ = [("left", wintypes.LONG), ("top", wintypes.LONG), ("right", wintypes.LONG), ("bottom", wintypes.LONG)]
+
+    def _get_rect(hwnd: int) -> Dict[str, int]:
+        r = _RECT()
+        if user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(r)):
+            return {
+                "left": int(r.left),
+                "top": int(r.top),
+                "right": int(r.right),
+                "bottom": int(r.bottom),
+                "width": max(0, int(r.right - r.left)),
+                "height": max(0, int(r.bottom - r.top)),
+            }
+        return {"left": 0, "top": 0, "right": 0, "bottom": 0, "width": 0, "height": 0}
+
+    def _is_cloaked(hwnd: int) -> bool:
+        if dwmapi is None:
+            return False
+        cloaked = wintypes.DWORD(0)
+        try:
+            hr = dwmapi.DwmGetWindowAttribute(wintypes.HWND(hwnd), 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked))
+            return hr == 0 and int(cloaked.value) != 0
+        except Exception:
+            return False
+
+    visible_windows: list[Dict[str, Any]] = []
+    hidden_windows: list[Dict[str, Any]] = []
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def _cb(hwnd_val: int, _lparam: int) -> bool:
+        hwnd = int(hwnd_val)
+        pid_v = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid_v))
+        pid = int(pid_v.value)
+        if pid not in allowed_set:
+            return True
+        title = _get_text(hwnd)
+        cls = _get_class(hwnd)
+        if title_filter and title_filter not in title.lower():
+            return True
+        visible = bool(user32.IsWindowVisible(wintypes.HWND(hwnd)))
+        iconic = bool(user32.IsIconic(wintypes.HWND(hwnd)))
+        cloaked = _is_cloaked(hwnd)
+        rect = _get_rect(hwnd)
+        entry = {
+            "hwnd": hwnd,
+            "pid": pid,
+            "title": title,
+            "class_name": cls,
+            "visible": visible,
+            "iconic": iconic,
+            "cloaked": cloaked,
+            "rect": rect,
+        }
+        if visible and not cloaked and not iconic and rect["width"] > 0 and rect["height"] > 0:
+            visible_windows.append(entry)
+        else:
+            hidden_windows.append(entry)
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(_cb), 0)
+    return {
+        "ok": True,
+        "allowed_pids": sorted(allowed_set),
+        "visible_windows": visible_windows,
+        "hidden_windows": hidden_windows,
+        "activation_required": len(visible_windows) == 0 and len(hidden_windows) > 0,
+    }
+
+
+def activate_owned_window(
+    hwnd: int,
+    allowed_pids: list[int],
+) -> Dict[str, Any]:
+    """Safely show/restore and focus a verified owned window. Refuses any unowned HWND."""
+    if os.name != "nt":
+        return {"ok": False, "error": "Windows-only operation"}
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    allowed_set = {int(p) for p in allowed_pids if int(p) > 0}
+    if not hwnd or not user32.IsWindow(wintypes.HWND(hwnd)):
+        return {"ok": False, "error": f"Invalid window handle hwnd={hwnd}"}
+    pid_v = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid_v))
+    owner_pid = int(pid_v.value)
+    if owner_pid not in allowed_set:
+        return {
+            "ok": False,
+            "error": f"Refusing to activate unowned window hwnd={hwnd} (owner_pid={owner_pid}, allowed={sorted(allowed_set)})",
+        }
+    SW_SHOW = 5
+    SW_RESTORE = 9
+    if user32.IsIconic(wintypes.HWND(hwnd)):
+        user32.ShowWindow(wintypes.HWND(hwnd), SW_RESTORE)
+    else:
+        user32.ShowWindow(wintypes.HWND(hwnd), SW_SHOW)
+    fg_hwnd = user32.GetForegroundWindow()
+    fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
+    tgt_tid = user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), None)
+    cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+    attached_fg = False
+    attached_tgt = False
+    try:
+        if fg_tid and fg_tid != cur_tid:
+            attached_fg = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+        if tgt_tid and tgt_tid != cur_tid and tgt_tid != fg_tid:
+            attached_tgt = bool(user32.AttachThreadInput(cur_tid, tgt_tid, True))
+        user32.BringWindowToTop(wintypes.HWND(hwnd))
+        user32.SetForegroundWindow(wintypes.HWND(hwnd))
+    finally:
+        if attached_tgt:
+            user32.AttachThreadInput(cur_tid, tgt_tid, False)
+        if attached_fg:
+            user32.AttachThreadInput(cur_tid, fg_tid, False)
+    visible = bool(user32.IsWindowVisible(wintypes.HWND(hwnd)))
+    return {
+        "ok": visible,
+        "hwnd": int(hwnd),
+        "owner_pid": owner_pid,
+        "visible": visible,
+        "method": "win32_show_owned_window",
     }

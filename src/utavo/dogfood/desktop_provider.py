@@ -37,7 +37,21 @@ from .windows_pointer import (
     OperatorInterruptMonitor,
     WindowsPointerController,
 )
-from .windows_uia import enumerate_windows_topology, _run_uia_ps, probe_windows_uia, translate_chord_to_sendkeys
+from .process_tree import collect_descendant_identities
+from .provenance import get_process_creation_time
+from .windows_uia import (
+    DECLARED_GLOBAL_ACTIVATION,
+    OPERATOR_AUTHORIZED_SYSTEM_ACTION,
+    TARGET_LOCAL_INPUT,
+    UNAUTHORIZED_GLOBAL_ACTION,
+    _run_uia_ps,
+    activate_owned_window,
+    classify_shortcut_authority,
+    discover_owned_windows_all,
+    enumerate_windows_topology,
+    probe_windows_uia,
+    translate_chord_to_sendkeys,
+)
 
 
 def _capability_for_action(action: str, backend: str) -> str:
@@ -53,7 +67,7 @@ def _capability_for_action(action: str, backend: str) -> str:
         return "window_topology_observation"
     if action in {"observe_pointer", "move_pointer", "right_click", "double_click", "mouse_down", "mouse_up", "drag", "hover"}:
         return "input.pointer"
-    if action in {"focus", "resize_window", "minimize_window", "restore_window", "inspect_window", "discover_windows", "close_application", "launch_application", "attach_application", "restart_application"}:
+    if action in {"focus", "resize_window", "minimize_window", "restore_window", "inspect_window", "discover_windows", "discover_hidden_windows", "activate_application", "close_application", "launch_application", "attach_application", "restart_application"}:
         return "window.lifecycle"
     if action in {"clipboard_read", "clipboard_write"}:
         return "clipboard.synthetic"
@@ -71,6 +85,8 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
         self.active_backend: str = backend
         self._cdp: Optional[LoopbackCdpClient] = None
         self._cdp_port: Optional[int] = None
+        self._cdp_target_url: Optional[str] = None
+        self._cdp_target_id: Optional[str] = None
         self._window_hwnd: Optional[int] = None
         self._window_title: Optional[str] = None
         self._uia_probe = probe_windows_uia()
@@ -287,7 +303,127 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
         ok, err = verify_process_binding(self._binding)
         return None if ok else (err or "Process binding lost")
 
-    def _cdp_find_and_act(self, op: str, selector: Optional[DogfoodSelector], value: Optional[str] = None) -> Dict[str, Any]:
+    def _preflight_input_containment(
+        self,
+        *,
+        action: str,
+        require_foreground: bool = True,
+        shortcut_authority: Optional[str] = None,
+    ) -> tuple[bool, Optional[str], Optional[DogfoodVerdict], Dict[str, Any]]:
+        """Fail-closed pre-dispatch containment gate returning structured input_dispatch_provenance."""
+        dispatch_ts = utc_now_iso()
+        allowed = sorted({int(p) for p in (self._allowed_pids or []) if int(p) > 0} | ({int(self._binding.pid)} if self._binding else set()))
+        auth_target = {
+            "pid": int(self._binding.pid) if self._binding else None,
+            "hwnd": int(self._window_hwnd) if self._window_hwnd else None,
+            "executable": self._binding.executable_path if self._binding else None,
+            "creation_time": get_process_creation_time(int(self._binding.pid)) if self._binding else None,
+            "allowed_pids": allowed,
+        }
+        fg_hwnd = 0
+        fg_pid = 0
+        fg_ctime = None
+        hwnd_valid = True
+        hwnd_visible = True
+        hwnd_owner_pid = None
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            u = ctypes.windll.user32
+            fg_hwnd = int(u.GetForegroundWindow() or 0)
+            if fg_hwnd:
+                p_v = wintypes.DWORD(0)
+                u.GetWindowThreadProcessId(wintypes.HWND(fg_hwnd), ctypes.byref(p_v))
+                fg_pid = int(p_v.value)
+                fg_ctime = get_process_creation_time(fg_pid) if fg_pid else None
+            if self._window_hwnd:
+                hwnd_valid = bool(u.IsWindow(wintypes.HWND(int(self._window_hwnd))))
+                hwnd_visible = bool(u.IsWindowVisible(wintypes.HWND(int(self._window_hwnd)))) if hwnd_valid else False
+                if hwnd_valid:
+                    wp = wintypes.DWORD(0)
+                    u.GetWindowThreadProcessId(wintypes.HWND(int(self._window_hwnd)), ctypes.byref(wp))
+                    hwnd_owner_pid = int(wp.value)
+
+        prov: Dict[str, Any] = {
+            "requested_action": action,
+            "provenance_status": "PENDING",
+            "authorized_target": auth_target,
+            "intended_dispatch_target": {
+                "hwnd": int(self._window_hwnd) if self._window_hwnd else None,
+                "pid": hwnd_owner_pid,
+                "creation_time": get_process_creation_time(hwnd_owner_pid) if hwnd_owner_pid else None,
+            },
+            "actual_dispatch_target": None,
+            "foreground_hwnd_before": fg_hwnd,
+            "foreground_pid_before": fg_pid,
+            "foreground_creation_time_before": fg_ctime,
+            "input_origin": INPUT_ORIGIN_UTAVO,
+            "shortcut_authority": shortcut_authority,
+            "dispatch_timestamp_utc": dispatch_ts,
+            "completion_timestamp_utc": None,
+            "cancellation_state": "CANCELLED" if self.is_cancelled() else "NONE",
+            "focus_loss_event": False,
+            "recovery_decision": "NONE",
+            "observable_outcome": "PENDING",
+        }
+
+        if self.is_cancelled():
+            prov["completion_timestamp_utc"] = utc_now_iso()
+            prov["recovery_decision"] = "ABORTED_FAIL_CLOSED"
+            prov["observable_outcome"] = "CANCELLED_BEFORE_DISPATCH"
+            return False, "Input dispatch blocked: run is cancelled", DogfoodVerdict.CANCELLED, prov
+
+        if self._operator_monitor is not None and self._operator_monitor.interrupted:
+            self._pointer.release_all()
+            prov["cancellation_state"] = "OPERATOR_INTERRUPTED"
+            prov["input_origin"] = self._operator_monitor.interrupt_origin
+            prov["completion_timestamp_utc"] = utc_now_iso()
+            prov["recovery_decision"] = "ABORTED_FAIL_CLOSED"
+            prov["observable_outcome"] = "OPERATOR_INTERRUPTED"
+            return False, f"Input dispatch blocked: {self._operator_monitor.interrupt_reason or 'operator interruption'}", DogfoodVerdict.BLOCKED, prov
+
+        if shortcut_authority == UNAUTHORIZED_GLOBAL_ACTION:
+            prov["completion_timestamp_utc"] = utc_now_iso()
+            prov["recovery_decision"] = "ABORTED_FAIL_CLOSED"
+            prov["observable_outcome"] = "UNAUTHORIZED_GLOBAL_SHORTCUT_BLOCKED"
+            return False, "Input dispatch blocked: unauthorized global/system shortcut", DogfoodVerdict.BLOCKED, prov
+
+        berr = self._verify_still_bound()
+        if berr:
+            prov["completion_timestamp_utc"] = utc_now_iso()
+            prov["recovery_decision"] = "ABORTED_FAIL_CLOSED"
+            prov["observable_outcome"] = "TARGET_IDENTITY_DRIFT"
+            return False, f"Input dispatch blocked: {berr}", DogfoodVerdict.FAILED, prov
+
+        if os.name == "nt" and self._window_hwnd:
+            if not hwnd_valid:
+                prov["completion_timestamp_utc"] = utc_now_iso()
+                prov["recovery_decision"] = "ABORTED_FAIL_CLOSED"
+                prov["observable_outcome"] = "INVALID_TARGET_HWND"
+                return False, f"Input dispatch blocked: target hwnd={self._window_hwnd} is no longer valid", DogfoodVerdict.BLOCKED, prov
+            if hwnd_owner_pid is not None and allowed and hwnd_owner_pid not in allowed:
+                prov["completion_timestamp_utc"] = utc_now_iso()
+                prov["recovery_decision"] = "ABORTED_FAIL_CLOSED"
+                prov["observable_outcome"] = "UNAUTHORIZED_HWND_OWNER"
+                return False, f"Input dispatch blocked: target hwnd={self._window_hwnd} owned by unauthorized pid={hwnd_owner_pid}", DogfoodVerdict.BLOCKED, prov
+            if not hwnd_visible:
+                prov["completion_timestamp_utc"] = utc_now_iso()
+                prov["recovery_decision"] = "ABORTED_FAIL_CLOSED"
+                prov["observable_outcome"] = "TARGET_WINDOW_NOT_VISIBLE"
+                return False, f"Input dispatch blocked: target hwnd={self._window_hwnd} is not visible", DogfoodVerdict.BLOCKED, prov
+
+        if require_foreground and os.name == "nt" and allowed:
+            if fg_pid not in allowed:
+                self._pointer.release_all()
+                prov["focus_loss_event"] = True
+                prov["completion_timestamp_utc"] = utc_now_iso()
+                prov["recovery_decision"] = "REQUIRES_VERIFIED_RECOVERY"
+                prov["observable_outcome"] = "FOCUS_LOST_PRE_DISPATCH"
+                return False, f"Fail-closed focus loss: foreground hwnd={fg_hwnd} belongs to unauthorized pid={fg_pid}, expected {allowed}", DogfoodVerdict.BLOCKED, prov
+
+        return True, None, None, prov
+
+    def _cdp_find_and_act(self, op: str, selector: Optional[DogfoodSelector], value: Optional[str] = None, *, timeout_s: float = 15.0) -> Dict[str, Any]:
         assert self._cdp is not None
         sel_json = json.dumps(selector.model_dump(mode="json") if selector else {})
         val_json = json.dumps(value)
@@ -363,7 +499,10 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
   return {{ ok: false, error: 'Unsupported CDP op: ' + op }};
 }})()
 """
-        res = self._cdp.evaluate(js, timeout=15.0)
+        try:
+            res = self._cdp.evaluate(js, timeout=max(0.2, min(15.0, float(timeout_s))), cancel_event=self._cancel_event)
+        except Exception as exc:
+            return {"ok": False, "error": f"CDP evaluate failed ({type(exc).__name__}): {exc}"}
         return res if isinstance(res, dict) else {"ok": False, "error": f"Unexpected CDP result: {res!r}"}
 
     def capture_evidence(
@@ -391,14 +530,29 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
             self._last_screenshot_path = output_path
             self._last_observation.setdefault("screenshots", {})[step_id] = str(output_path)
             self._last_observation["last_screenshot"] = analysis
+            from .provenance import get_process_creation_time
+            owner_pid = self._binding.pid if self._binding else None
+            proc_ctime = get_process_creation_time(int(owner_pid)) if owner_pid else None
+            exe_sha = None
+            if self._binding and self._binding.executable_path and Path(self._binding.executable_path).is_file():
+                try:
+                    exe_sha = sha256_file(Path(self._binding.executable_path))
+                except Exception:
+                    exe_sha = None
             return {
                 "success": True,
                 "degraded": False,
                 "capture_method": "webview2_cdp_page_screenshot",
                 "capture_scope": "webview2_content",
-                "pid": self._binding.pid if self._binding else None,
+                "pid": owner_pid,
+                "owner_pid": owner_pid,
                 "hwnd": self._window_hwnd,
                 "executable": self._binding.executable_path if self._binding else None,
+                "target_executable_sha256": exe_sha,
+                "process_creation_time": proc_ctime,
+                "cdp_port": self._cdp_port,
+                "cdp_target_url": self._cdp_target_url,
+                "cdp_target_id": self._cdp_target_id,
                 "window_id": str(self._window_hwnd) if self._window_hwnd else f"cdp:{self._cdp_port}",
                 "window_title": self._window_title,
                 "file_path": str(output_path),
@@ -663,33 +817,156 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
             return {"ok": False, "verdict": DogfoodVerdict.FAILED, "error": bind_err or "Process identity verification failed"}
         self._binding = binding
         self._allowed_pids = [binding.pid]
+        self.register_owned_pid(binding.pid, executable_path=binding.executable_path, role="root")
         launcher_pid = binding.pid
         launcher_exe = binding.executable_path
         launcher_sha = binding.executable_sha256
         child_pids: List[int] = []
 
         if backend == "webview2_cdp":
-            ws_url, target_meta = wait_for_cdp_page_ws(self._cdp_port or 0, timeout=min(timeout_s, 25.0))
+            ws_url, target_meta = wait_for_cdp_page_ws(
+                self._cdp_port or 0,
+                timeout=min(timeout_s, 25.0),
+                cancel_event=self._cancel_event,
+            )
             if not ws_url:
                 return {"ok": False, "verdict": DogfoodVerdict.BLOCKED, "error": "WebView2 CDP endpoint did not become ready"}
             self._cdp = LoopbackCdpClient(ws_url, timeout=min(timeout_s, 20.0))
             self._window_title = str((target_meta or {}).get("title", ""))
+            self._cdp_target_url = str((target_meta or {}).get("url", "")) or None
+            self._cdp_target_id = str((target_meta or {}).get("id", "")) or None
+            try:
+                wres_cdp = _run_uia_ps({"op": "discover_windows", "pid": handle.pid, "window_title_contains": title_hint}, timeout=5.0)
+                cwins = wres_cdp.get("windows") or []
+                if cwins:
+                    self._window_hwnd = int(cwins[0].get("hwnd", 0) or 0) or None
+                    if not self._window_title and cwins[0].get("title"):
+                        self._window_title = str(cwins[0]["title"])
+                    self._binding.window_handle = self._window_hwnd
+                    self._binding.window_title = self._window_title
+            except Exception:
+                pass
+            for desc in collect_descendant_identities([launcher_pid]):
+                self.register_owned_pid(desc.pid, executable_path=desc.executable_path, creation_time=desc.creation_time, parent_pid=desc.parent_pid, role=desc.role)
+                if desc.pid != launcher_pid and desc.pid not in child_pids:
+                    child_pids.append(desc.pid)
+                    if desc.pid not in self._allowed_pids:
+                        self._allowed_pids.append(desc.pid)
         else:
             from .deadline import DeadlineBudget
             launch_budget = DeadlineBudget(min(timeout_s, 25.0 if lane == LaunchLane.ULVO_SOURCE_LAUNCH.value else 15.0))
             found_win = None
             while not launch_budget.is_expired():
-                probe_t = max(1.0, min(12.0, launch_budget.remaining()))
-                wres = _run_uia_ps({"op": "discover_windows", "pid": handle.pid, "window_title_contains": title_hint}, timeout=probe_t)
-                wins = wres.get("windows") or []
-                if wins:
-                    found_win = wins[0]
+                for d in collect_descendant_identities([launcher_pid]):
+                    if d.pid not in self._allowed_pids:
+                        self._allowed_pids.append(d.pid)
+                        self.register_owned_pid(
+                            d.pid,
+                            executable_path=d.executable_path,
+                            creation_time=d.creation_time,
+                            parent_pid=d.parent_pid,
+                            role=d.role,
+                        )
+                fast_scan = discover_owned_windows_all(self._allowed_pids, title_contains=title_hint)
+                fast_vis = fast_scan.get("visible_windows") or []
+                if fast_vis:
+                    found_win = fast_vis[0]
+                    break
+                if not fast_scan.get("ok"):
+                    probe_t = max(1.0, min(12.0, launch_budget.remaining()))
+                    wres = _run_uia_ps({"op": "discover_windows", "pid": handle.pid, "window_title_contains": title_hint}, timeout=probe_t)
+                    wins = wres.get("windows") or []
+                    if wins:
+                        found_win = wins[0]
+                        break
+                # If hidden/tray launch is explicitly expected or activation_mode is declared,
+                # break early once a hidden owned window is confirmed.
+                if (fast_scan.get("hidden_windows") or []) and (
+                    getattr(self, "_allow_hidden_launch", False) or scenario.target.activation_mode not in {None, "none"}
+                ):
                     break
                 if launch_budget.remaining() <= 0.25:
                     break
                 time.sleep(0.2)
             if not found_win:
-                return {"ok": False, "verdict": DogfoodVerdict.FAILED, "error": f"No application window discovered (UIA/Win32) for pid={handle.pid}"}
+                for d in collect_descendant_identities([launcher_pid]):
+                    if d.pid not in self._allowed_pids:
+                        self._allowed_pids.append(d.pid)
+                        self.register_owned_pid(
+                            d.pid,
+                            executable_path=d.executable_path,
+                            creation_time=d.creation_time,
+                            parent_pid=d.parent_pid,
+                            role=d.role,
+                        )
+                hidden_scan = discover_owned_windows_all(self._allowed_pids, title_contains=title_hint)
+                if hidden_scan.get("visible_windows"):
+                    found_win = hidden_scan["visible_windows"][0]
+                hidden_wins = hidden_scan.get("hidden_windows") or []
+                act_mode = scenario.target.activation_mode
+                activated_ok = found_win is not None
+                if not found_win and act_mode == "window_show" and hidden_wins:
+                    for hw in hidden_wins:
+                        ares = activate_owned_window(int(hw["hwnd"]), self._allowed_pids)
+                        if ares.get("ok"):
+                            time.sleep(0.3)
+                            wres2 = _run_uia_ps({"op": "discover_windows", "pid": handle.pid, "window_title_contains": title_hint}, timeout=5.0)
+                            wins2 = wres2.get("windows") or []
+                            if wins2:
+                                found_win = wins2[0]
+                                activated_ok = True
+                                break
+                elif act_mode == "command" and scenario.target.activation_command:
+                    act_cmd = [str(x) for x in scenario.target.activation_command]
+                    act_h = ManagedProcessHandle(act_cmd, cwd=cwd, env=env)
+                    self._managed_handles.append(act_h)
+                    self.register_owned_pid(act_h.pid, role="activation_command")
+                    time.sleep(0.5)
+                    wres2 = _run_uia_ps({"op": "discover_windows", "pid": handle.pid, "window_title_contains": scenario.target.activation_window_title_contains or title_hint}, timeout=min(8.0, scenario.target.activation_timeout_seconds))
+                    wins2 = wres2.get("windows") or []
+                    if wins2:
+                        found_win = wins2[0]
+                        activated_ok = True
+                elif act_mode == "hotkey" and scenario.target.activation_hotkey:
+                    auth_cls, auth_reason = classify_shortcut_authority(
+                        scenario.target.activation_hotkey,
+                        declared_activation_hotkey=scenario.target.activation_hotkey,
+                    )
+                    if auth_cls == DECLARED_GLOBAL_ACTIVATION:
+                        sk = translate_chord_to_sendkeys(scenario.target.activation_hotkey)
+                        _hk_cls, _hk_reason = classify_shortcut_authority(
+                            scenario.target.activation_hotkey,
+                            declared_activation_hotkey=scenario.target.activation_hotkey,
+                            operator_authorized_system_actions=list(scenario.execution.operator_authorized_system_actions),
+                        )
+                        if _hk_cls not in {"UNAUTHORIZED_GLOBAL_ACTION", "SYNTAX_REJECTED"}:
+                            _run_uia_ps({"op": "send_keys", "pid": handle.pid, "hwnd": 0, "sendkeys_expr": sk, "allow_global_activation": True}, timeout=min(5.0, max(0.5, launch_budget.remaining())))
+                    time.sleep(0.6)
+                    wres2 = _run_uia_ps({"op": "discover_windows", "pid": handle.pid, "window_title_contains": scenario.target.activation_window_title_contains or title_hint}, timeout=min(8.0, scenario.target.activation_timeout_seconds))
+                    wins2 = wres2.get("windows") or []
+                    if wins2:
+                        found_win = wins2[0]
+                        activated_ok = True
+                if not found_win and not activated_ok:
+                    if getattr(self, "_allow_hidden_launch", False):
+                        obs = {
+                            "pid": self._binding.pid,
+                            "executable_path": self._binding.executable_path,
+                            "executable_sha256": self._binding.executable_sha256,
+                            "launcher_pid": launcher_pid,
+                            "child_pids": [p for p in self._allowed_pids if p != launcher_pid],
+                            "window_hwnd": None,
+                            "window_title": "",
+                            "hidden_windows": hidden_wins,
+                            "activation_required": True,
+                            "backend": self.active_backend,
+                            "launch_lane": lane,
+                            **ulvo_meta,
+                        }
+                        self._last_observation.update(obs)
+                        return {"ok": True, "observation": obs}
+                    h_msg = f" (discovered {len(hidden_wins)} hidden/minimized owned window(s); declare activation_mode or use activate_application)" if hidden_wins else ""
+                    return {"ok": False, "verdict": DogfoodVerdict.FAILED, "error": f"No visible application window discovered (UIA/Win32) for pid={handle.pid}{h_msg}"}
             self._window_hwnd = int(found_win.get("hwnd", 0))
             self._window_title = str(found_win.get("title", ""))
             discovered_pid = int(found_win.get("pid", 0) or 0)
@@ -702,6 +979,7 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                 if child_binding is not None:
                     self._allowed_pids = list(dict.fromkeys([launcher_pid, discovered_pid]))
                     child_pids.append(discovered_pid)
+                    self.register_owned_pid(discovered_pid, executable_path=child_binding.executable_path, role="window_owner")
                     self._binding = child_binding
                 else:
                     self.close()
@@ -793,9 +1071,13 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
             backend = scenario.execution.desktop_backend
             if backend in {"auto", "hybrid"}:
                 backend = "webview2_cdp" if ("webview2" in str(step.params.get("backend", "")).lower() or exe_path.name.lower() in {"ulvo-desktop.exe", "utavo-desktop.exe"}) else "uia"
+            if scenario.target.activation_args:
+                args = list(args) + [expand_placeholders(str(a), variables) for a in scenario.target.activation_args]
             title_hint = step.params.get("window_title_contains") or scenario.target.window_title_contains or ""
+            self._allow_hidden_launch = bool(step.params.get("allow_hidden_launch", False))
             self._last_launch_params = {"exe_path": exe_path, "args": args, "cwd": cwd, "env": env, "backend": backend, "title_hint": title_hint}
             lres = self._launch_internal(exe_path, args, cwd, env, backend, scenario, disposable_dir, title_hint, timeout_s)
+            self._allow_hidden_launch = False
             if not lres.get("ok"):
                 return _mk(lres.get("verdict", DogfoodVerdict.FAILED), err=lres.get("error"))
             return _mk(DogfoodVerdict.PASSED, obs=lres.get("observation"))
@@ -832,10 +1114,118 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
         if drift_err:
             return _mk(DogfoodVerdict.FAILED, err=drift_err)
 
+        if step.action == "discover_hidden_windows":
+            owned = list(self.get_owned_pids())
+            for d in collect_descendant_identities(owned):
+                if d.pid not in owned:
+                    owned.append(d.pid)
+                    self.register_owned_pid(d.pid, executable_path=d.executable_path, creation_time=d.creation_time, role=d.role)
+            self._allowed_pids = list(dict.fromkeys(list(self._allowed_pids) + owned))
+            title_hint = str(step.params.get("window_title_contains") or scenario.target.activation_window_title_contains or scenario.target.window_title_contains or "")
+            res = discover_owned_windows_all(self._allowed_pids, title_contains=title_hint)
+            self._last_observation["hidden_window_discovery"] = res
+            return _mk(DogfoodVerdict.PASSED if res.get("ok") else DogfoodVerdict.FAILED, obs=res, err=res.get("error"))
+
+        if step.action == "activate_application":
+            owned = list(self.get_owned_pids())
+            for d in collect_descendant_identities(owned):
+                if d.pid not in owned:
+                    owned.append(d.pid)
+                    self.register_owned_pid(d.pid, executable_path=d.executable_path, creation_time=d.creation_time, role=d.role)
+            self._allowed_pids = list(dict.fromkeys(list(self._allowed_pids) + owned))
+            mode = str(step.params.get("activation_mode") or scenario.target.activation_mode or "window_show")
+            title_hint = str(step.params.get("window_title_contains") or scenario.target.activation_window_title_contains or scenario.target.window_title_contains or "")
+            act_timeout = min(float(timeout_s), float(step.params.get("timeout_seconds") or scenario.target.activation_timeout_seconds or min(10.0, timeout_s)))
+            act_detail: Dict[str, Any] = {"mode": mode, "allowed_pids": list(self._allowed_pids)}
+
+            if mode == "none":
+                return _mk(DogfoodVerdict.BLOCKED, obs=act_detail, err="Activation blocked: activation_mode='none'")
+            elif mode in {"window_show", "auto"}:
+                scan = discover_owned_windows_all(self._allowed_pids, title_contains=title_hint)
+                act_detail["pre_scan"] = scan
+                if scan.get("visible_windows"):
+                    win = scan["visible_windows"][0]
+                    self._window_hwnd = int(win["hwnd"])
+                    self._window_title = str(win.get("title", ""))
+                    if self._binding is not None:
+                        self._binding.window_handle = self._window_hwnd
+                        self._binding.window_title = self._window_title
+                    act_detail["method"] = "already_visible"
+                    act_detail["activated_window"] = win
+                    self._last_observation.update({"window_hwnd": self._window_hwnd, "window_title": self._window_title})
+                    return _mk(DogfoodVerdict.PASSED, obs=act_detail)
+                hidden = scan.get("hidden_windows") or []
+                target_hwnd = int(step.params.get("hwnd") or (hidden[0]["hwnd"] if hidden else 0))
+                if not target_hwnd:
+                    return _mk(DogfoodVerdict.FAILED, obs=act_detail, err="No owned hidden or visible window found to activate")
+                ares = activate_owned_window(target_hwnd, self._allowed_pids)
+                act_detail["activation_result"] = ares
+                if not ares.get("ok"):
+                    return _mk(DogfoodVerdict.FAILED, obs=act_detail, err=str(ares.get("error") or "Owned window activation failed"))
+            elif mode == "command":
+                cmd_raw = step.params.get("activation_command") or scenario.target.activation_command
+                if not cmd_raw:
+                    return _mk(DogfoodVerdict.ERROR, obs=act_detail, err="activation_mode='command' requires activation_command")
+                act_cmd = [expand_placeholders(str(x), variables) for x in cmd_raw]
+                cwd = Path(expand_placeholders(str(step.params.get("cwd") or scenario.target.working_dir or disposable_dir), variables))
+                act_h = ManagedProcessHandle(act_cmd, cwd=cwd, env=dict(os.environ))
+                self._managed_handles.append(act_h)
+                self.register_owned_pid(act_h.pid, role="activation_command")
+                act_detail["activation_command_pid"] = act_h.pid
+            elif mode == "hotkey":
+                chord = str(step.params.get("activation_hotkey") or scenario.target.activation_hotkey or "")
+                if not chord:
+                    return _mk(DogfoodVerdict.ERROR, obs=act_detail, err="activation_mode='hotkey' requires activation_hotkey")
+                auth_cls, auth_reason = classify_shortcut_authority(
+                    chord,
+                    declared_activation_hotkey=scenario.target.activation_hotkey,
+                )
+                act_detail["shortcut_authority"] = auth_cls
+                act_detail["shortcut_authority_reason"] = auth_reason
+                if auth_cls != DECLARED_GLOBAL_ACTIVATION:
+                    return _mk(DogfoodVerdict.BLOCKED, obs=act_detail, err=f"Activation hotkey '{chord}' not authorized ({auth_cls}: {auth_reason})")
+                sk = translate_chord_to_sendkeys(chord)
+                _hk2_cls, _hk2_reason = classify_shortcut_authority(
+                    hk_chord,
+                    declared_activation_hotkey=scenario.target.activation_hotkey,
+                    operator_authorized_system_actions=list(scenario.execution.operator_authorized_system_actions),
+                )
+                if _hk2_cls in {"UNAUTHORIZED_GLOBAL_ACTION", "SYNTAX_REJECTED"}:
+                    return _mk(DogfoodVerdict.FAILED, obs={"shortcut_authority": {"classification": _hk2_cls, "reason": _hk2_reason}}, err=f"{_hk2_cls}: {_hk2_reason}")
+                hk_res = _run_uia_ps({"op": "send_keys", "pid": self._binding.pid if self._binding else 0, "hwnd": 0, "sendkeys_expr": sk, "allow_global_activation": True}, timeout=min(5.0, max(0.5, act_timeout)))
+                act_detail["hotkey"] = chord
+                act_detail["hotkey_result"] = hk_res
+            else:
+                return _mk(DogfoodVerdict.ERROR, obs=act_detail, err=f"Unsupported activation_mode: {mode}")
+
+            deadline = time.monotonic() + max(0.5, act_timeout)
+            found_vis = None
+            while time.monotonic() < deadline:
+                for d in collect_descendant_identities(self._allowed_pids):
+                    if d.pid not in self._allowed_pids:
+                        self._allowed_pids.append(d.pid)
+                        self.register_owned_pid(d.pid, executable_path=d.executable_path, creation_time=d.creation_time, role=d.role)
+                post_scan = discover_owned_windows_all(self._allowed_pids, title_contains=title_hint)
+                vlist = post_scan.get("visible_windows") or []
+                if vlist:
+                    found_vis = vlist[0]
+                    break
+                time.sleep(0.2)
+            if not found_vis:
+                return _mk(DogfoodVerdict.FAILED, obs=act_detail, err=f"No visible owned window appeared within {act_timeout}s after activation")
+            self._window_hwnd = int(found_vis["hwnd"])
+            self._window_title = str(found_vis.get("title", ""))
+            if self._binding is not None:
+                self._binding.window_handle = self._window_hwnd
+                self._binding.window_title = self._window_title
+            act_detail["activated_window"] = found_vis
+            self._last_observation.update({"window_hwnd": self._window_hwnd, "window_title": self._window_title})
+            return _mk(DogfoodVerdict.PASSED, obs=act_detail)
+
         if step.action == "close_application":
             res = self.close()
-            v = DogfoodVerdict.PASSED if not res["residual_pids"] else DogfoodVerdict.FAILED
-            return _mk(v, obs=res, err=None if v == DogfoodVerdict.PASSED else f"Residual PIDs: {res['residual_pids']}")
+            v = DogfoodVerdict.PASSED if not res["residual_pids"] and res.get("cleanup_state", "CLEANUP_CONFIRMED") == "CLEANUP_CONFIRMED" else DogfoodVerdict.FAILED
+            return _mk(v, obs=res, err=None if v == DogfoodVerdict.PASSED else f"Residual PIDs: {res['residual_pids']} (state={res.get('cleanup_state')})")
 
         if step.action == "capture_screenshot":
             shot_path = evidence_dir / "screenshots" / f"{step.id}.png"
@@ -1265,7 +1655,7 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
         eff_op = "activate_control" if step.action == "navigate_view" else step.action
         val = expand_placeholders(str(step.value), variables) if step.value is not None else None
         if self.active_backend == "webview2_cdp" and self._cdp is not None and eff_op in {"enumerate_controls", "detect_error_dialogs", "read_control_state", "activate_control", "click", "enter_text", "type_text", "select_option"}:
-            r = self._cdp_find_and_act(eff_op, step.selector, val)
+            r = self._cdp_find_and_act(eff_op, step.selector, val, timeout_s=timeout_s)
         else:
             payload: Dict[str, Any] = {
                 "op": eff_op,
@@ -1278,8 +1668,27 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                 "bring_to_front": bool(step.params.get("bring_to_front", False)),
                 "restore_if_minimized": bool(step.params.get("restore_if_minimized", False)),
             }
+            input_prov: Optional[Dict[str, Any]] = None
+            shortcut_auth: Optional[str] = None
             if eff_op == "send_keys":
                 keys_raw = val if val is not None else str(step.params.get("keys", ""))
+                auth_sys = set(step.params.get("operator_authorized_system_actions") or [])
+                shortcut_auth, auth_reason = classify_shortcut_authority(
+                    keys_raw,
+                    declared_activation_hotkey=None,
+                    operator_authorized_system_actions=auth_sys,
+                )
+                if shortcut_auth == UNAUTHORIZED_GLOBAL_ACTION:
+                    _ok_c, _err_c, _v_c, input_prov = self._preflight_input_containment(
+                        action=eff_op,
+                        require_foreground=False,
+                        shortcut_authority=shortcut_auth,
+                    )
+                    return _mk(
+                        DogfoodVerdict.BLOCKED,
+                        obs={"ok": False, "focus_blocked": True, "shortcut_authority": shortcut_auth, "reason": auth_reason, "input_dispatch_provenance": input_prov},
+                        err=f"Blocked unauthorized global shortcut '{keys_raw}': {auth_reason}",
+                    )
                 try:
                     payload["sendkeys_expr"] = translate_chord_to_sendkeys(keys_raw)
                 except ValueError as exc:
@@ -1288,6 +1697,10 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
             elif eff_op == "type_text":
                 payload["clear_first"] = bool(step.params.get("clear_first", False))
                 payload["submit"] = bool(step.params.get("submit", False))
+                if "chunk_size" in step.params:
+                    payload["chunk_size"] = int(step.params["chunk_size"])
+                if "char_delay_ms" in step.params:
+                    payload["char_delay_ms"] = int(step.params["char_delay_ms"])
             elif eff_op == "click":
                 payload["force_mouse"] = bool(step.params.get("force_mouse", False))
                 if "rel_x" in step.params and "rel_y" in step.params:
@@ -1309,11 +1722,60 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                 payload["width"] = int(step.params.get("width", 1000))
                 payload["height"] = int(step.params.get("height", 700))
 
+            # Stage 2: Mandatory fail-closed input containment validation (separate from payload construction)
+            if eff_op in {"type_text", "send_keys", "scroll", "select", "click", "enter_text", "select_option", "activate_control"}:
+                req_fg = eff_op in {"type_text", "send_keys", "scroll", "select"} or (
+                    eff_op == "click" and bool(payload.get("force_mouse") or ("rel_x" in payload))
+                )
+                if payload.get("bring_to_front"):
+                    req_fg = False
+                ok_c, err_c, v_c, input_prov = self._preflight_input_containment(
+                    action=eff_op,
+                    require_foreground=req_fg,
+                    shortcut_authority=shortcut_auth,
+                )
+                if not ok_c:
+                    return _mk(
+                        v_c or DogfoodVerdict.BLOCKED,
+                        obs={"ok": False, "focus_blocked": (v_c == DogfoodVerdict.BLOCKED), "input_dispatch_provenance": input_prov},
+                        err=err_c,
+                    )
+
             if self._operator_monitor is not None:
                 with self._operator_monitor.suppress_injected_uia_input():
                     r = _run_uia_ps(payload, timeout=timeout_s)
             else:
                 r = _run_uia_ps(payload, timeout=timeout_s)
+            if input_prov is not None:
+                input_prov["completion_timestamp_utc"] = utc_now_iso()
+                obs_hwnd = r.get("foreground_hwnd")
+                obs_pid = r.get("foreground_pid")
+                if obs_hwnd is not None or obs_pid is not None:
+                    obs_pid_i = int(obs_pid) if obs_pid else None
+                    input_prov["actual_dispatch_target"] = {
+                        "hwnd": int(obs_hwnd) if obs_hwnd else None,
+                        "pid": obs_pid_i,
+                        "creation_time": get_process_creation_time(obs_pid_i) if obs_pid_i else None,
+                    }
+                elif r.get("ok") and input_prov.get("foreground_pid_before"):
+                    fg_p = int(input_prov["foreground_pid_before"])
+                    input_prov["actual_dispatch_target"] = {
+                        "hwnd": input_prov.get("foreground_hwnd_before"),
+                        "pid": fg_p,
+                        "creation_time": input_prov.get("foreground_creation_time_before"),
+                    }
+                if r.get("focus_lost") or r.get("focus_blocked"):
+                    input_prov["focus_loss_event"] = True
+                    input_prov["recovery_decision"] = "REQUIRES_VERIFIED_RECOVERY"
+                    input_prov["observable_outcome"] = "FOCUS_LOST_DURING_DISPATCH"
+                    input_prov["provenance_status"] = "CONTRADICTORY"
+                elif r.get("ok"):
+                    input_prov["observable_outcome"] = "DISPATCHED_TO_AUTHORIZED_TARGET"
+                    input_prov["provenance_status"] = "VERIFIED" if input_prov.get("actual_dispatch_target") else "UNKNOWN"
+                else:
+                    input_prov["observable_outcome"] = "DISPATCH_FAILED"
+                    input_prov["provenance_status"] = "UNKNOWN"
+                r["input_dispatch_provenance"] = input_prov
 
         if r.get("visible_text") is not None:
             self._last_observation["visible_text"] = sanitize_untrusted_observation(str(r.get("visible_text", "")))

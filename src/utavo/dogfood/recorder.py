@@ -171,7 +171,27 @@ def collect_process_snapshot(owned_pids: Sequence[int], label: str) -> Dict[str,
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 snap["processes"].append({"pid": root_pid, "status": "inaccessible_or_exited"})
     except ImportError:
-        snap["observation_boundary"] = "psutil_unavailable"
+        from .process_tree import collect_descendant_identities, snapshot_process_table
+        snap["observation_boundary"] = "win32_toolhelp32_snapshot" if os.name == "nt" else "posix_proc_snapshot"
+        table = snapshot_process_table()
+        seen: set[int] = set()
+        for root_pid in snap["owned_root_pids"]:
+            descendants = collect_descendant_identities([root_pid], table=table)
+            for ident in descendants:
+                if ident.pid in seen:
+                    continue
+                seen.add(ident.pid)
+                tinfo = table.get(ident.pid)
+                snap["processes"].append({
+                    "pid": ident.pid,
+                    "ppid": ident.parent_pid,
+                    "name": tinfo.get("name") if tinfo else None,
+                    "exe": ident.executable_path,
+                    "creation_time": ident.creation_time,
+                    "status": "running" if tinfo is not None else "inaccessible_or_exited",
+                    "role": ident.role,
+                    "depth": ident.depth,
+                })
     return snap
 
 

@@ -83,6 +83,12 @@ def _step_by_id(steps: List[StepResult], step_id: Optional[str]) -> Optional[Ste
     return None
 
 
+POST_CLEANUP_ASSERTION_TYPES = frozenset({
+    "no_residual_owned_session",
+    "no_unexpected_child_process",
+})
+
+
 def evaluate_assertion(
     assertion: DogfoodAssertion,
     *,
@@ -92,6 +98,7 @@ def evaluate_assertion(
     variables: Dict[str, str],
     disposable_dir: Path,
     before_snapshots: Dict[str, Any],
+    cleanup_receipt: Optional[Any] = None,
 ) -> AssertionResult:
     t0 = time.monotonic()
     atype = assertion.type
@@ -406,9 +413,35 @@ def evaluate_assertion(
             return _mk(ok, {"pid": pid, "alive": alive, "child_pids": children}, f"process_tree_healthy={ok}")
 
         if atype in {"no_unexpected_child_process", "no_residual_owned_session"}:
-            residual = [h.pid for h in provider._managed_handles if h.poll() is None]
-            ok = len(residual) == 0
-            return _mk(ok, residual, f"residual_owned_pids={residual}")
+            live_handles = [h.pid for h in provider._managed_handles if h.poll() is None]
+            receipt_residual: List[int] = []
+            receipt_unverified: List[int] = []
+            receipt_state: Optional[str] = None
+            if cleanup_receipt is not None:
+                receipt_residual = list(getattr(cleanup_receipt, "residual_pids", []) or [])
+                receipt_unverified = list(getattr(cleanup_receipt, "unverified_pids", []) or [])
+                cs = getattr(cleanup_receipt, "cleanup_state", None)
+                receipt_state = cs.value if hasattr(cs, "value") else (str(cs) if cs else None)
+            elif getattr(provider, "_last_cleanup_result", None):
+                lcr = provider._last_cleanup_result or {}
+                receipt_residual = list(lcr.get("residual_pids") or [])
+                receipt_unverified = list(lcr.get("unverified_pids") or [])
+                receipt_state = lcr.get("cleanup_state")
+            residual = sorted(set(live_handles) | set(receipt_residual))
+            state_ok = (receipt_state is None) or (receipt_state == "CLEANUP_CONFIRMED")
+            ok = (len(residual) == 0) and (len(receipt_unverified) == 0) and state_ok
+            msg = (
+                f"residual_owned_pids={residual}, unverified_pids={receipt_unverified}, cleanup_state={receipt_state or 'pre_cleanup'}"
+            )
+            return _mk(
+                ok,
+                {
+                    "residual_pids": residual,
+                    "unverified_pids": receipt_unverified,
+                    "cleanup_state": receipt_state,
+                },
+                msg,
+            )
 
         if atype == "scrollback_lines_observed":
             step = _step_by_id(step_results, params.get("step_id"))

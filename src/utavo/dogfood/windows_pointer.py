@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import math
+import os
 import sys
 import threading
 import time
@@ -651,6 +652,24 @@ class WindowsPointerController:
                 interruption_reason = operator_monitor.interrupt_reason or "Operator input detected"
                 input_origin = INPUT_ORIGIN_OPERATOR
                 return interruption_reason
+            if require_foreground and os.name == "nt" and self._user32 is not None:
+                u = self._user32
+                if not u.IsWindow(wintypes.HWND(hwnd)) or not u.IsWindowVisible(wintypes.HWND(hwnd)):
+                    cancellation_state = "FOCUS_LOST"
+                    interruption_reason = f"Target window hwnd={hwnd} closed or became invisible during pointer operation"
+                    return interruption_reason
+                fg = int(u.GetForegroundWindow() or 0)
+                fg_pid = self.get_window_pid(fg) if fg else 0
+                if authorized_pids and fg_pid not in authorized_pids:
+                    cancellation_state = "FOCUS_LOST"
+                    interruption_reason = f"Foreground ownership / focus lost during pointer operation: foreground hwnd={fg} belongs to unauthorized pid={fg_pid}"
+                    return interruption_reason
+            if binding_check is not None:
+                berr = binding_check()
+                if berr:
+                    cancellation_state = "TARGET_IDENTITY_DRIFT"
+                    interruption_reason = berr
+                    return interruption_reason
             return None
 
         try:

@@ -213,3 +213,16 @@ UTAVO provides governed, non-invasive software dogfooding across **CLI**, **Wind
 - **Focus & Capture Safety**: Windows UIA input verifies foreground HWND/PID before sending input and refuses minimized/mismatched targets; screenshots use scoped `PrintWindow` or `WebView2 CDP` with zero full-desktop fallback.
 - **Governance & Determinism**: Scenarios require explicit approval bound to `scenario_hash` (any edit invalidates approval), enforce monotonic deadlines and process-tree cleanup, and block mutating/execution `dogfood_*` tools in read-only MCP mode.
 - **Custom Terminal Buffer Limitation (`UNSUPPORTED_CUSTOM_TERMINAL_BUFFER`)**: Custom-rendered terminal canvases (such as WorkCtl Terminal's WPF `Pane` without UIA `TextPattern`/`ValuePattern`) do not expose their rendered text buffer to UIA; UTAVO reports `UNSUPPORTED_CUSTOM_TERMINAL_BUFFER` rather than fabricating terminal output checks.
+
+## Branding & CLI Logo
+
+Canonical UTAVO vector and raster icons live in `docs/branding/` (`utavo-icon.svg`, `utavo-icon-mono.svg`, PNGs `16..512`, and multi-resolution `utavo-icon.ico`) and are packaged into the Tauri desktop app and Windows installer (`apps/utavo-desktop/src-tauri/icons/`).
+
+Inspect the adaptive 5-tier terminal logo (TrueColor, ANSI 256, ANSI 16, Monochrome Unicode, and 7-bit ASCII) via:
+
+```bash
+utavo logo
+utavo logo --tier unicode_mono
+utavo logo --ascii
+utavo logo --json
+```
