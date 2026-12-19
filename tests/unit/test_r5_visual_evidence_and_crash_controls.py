@@ -337,3 +337,44 @@ def test_r5_negative_control_crash_dialog_forces_fail_in_verdict_and_auditor(tmp
     rep = audit_run_evidence(ev)
     assert rep["complete"] is False
     assert any(i["code"] == "false_green_with_crash_events" for i in rep["issues"])
+
+
+
+def test_r5_auditor_accepts_verified_launcher_child_screenshot_sha_and_rejects_unrelated(tmp_path: Path) -> None:
+    """Verified venv launcher -> child interpreter SHA-256 is accepted; unrelated binary SHA-256 still fails."""
+    launcher_sha = "a" * 64
+    child_sha = "b" * 64
+    bogus_sha = "c" * 64
+    img_p = tmp_path / "run-r5-lc" / "screenshots" / "s1.png"
+    img_sha = _make_png(img_p)
+    shot = _shot_entry(img_p, img_sha, run_id="run-r5-lc", target_executable_sha256=child_sha)
+    ev_dir = _build_minimal_bundle(
+        tmp_path,
+        run_id="run-r5-lc",
+        expected_sha256=launcher_sha,
+        screenshots=[shot],
+    )
+    meta_p = ev_dir / "run_metadata.json"
+    meta = json.loads(meta_p.read_text(encoding="utf-8"))
+    meta["executable_identity"] = {
+        "expected_sha256": launcher_sha,
+        "actual_sha256": child_sha,
+        "launcher_executable_sha256": launcher_sha,
+        "child_pids": [4242],
+    }
+    meta["actual_executable_sha256"] = child_sha
+    meta_p.write_text(json.dumps(meta), encoding="utf-8")
+
+    rep_ok = audit_run_evidence(ev_dir)
+    codes_ok = {i["code"] for i in rep_ok["issues"]}
+    assert "screenshot_executable_sha256_mismatch" not in codes_ok
+
+    sp_p = ev_dir / "screenshot_provenance.json"
+    sp = json.loads(sp_p.read_text(encoding="utf-8"))
+    sp[0]["target_executable_sha256"] = bogus_sha
+    sp_p.write_text(json.dumps(sp), encoding="utf-8")
+
+    rep_bad = audit_run_evidence(ev_dir)
+    codes_bad = {i["code"] for i in rep_bad["issues"]}
+    assert "screenshot_executable_sha256_mismatch" in codes_bad
+    assert rep_bad["complete"] is False

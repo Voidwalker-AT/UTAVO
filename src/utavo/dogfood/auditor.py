@@ -215,7 +215,17 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
                     shots_ok = False
                 expected_sha = str(((scenario_data or {}).get("target") or {}).get("executable_sha256") or "").strip().lower()
                 shot_exe_sha = str(shot.get("target_executable_sha256") or "").strip().lower()
-                if expected_sha and shot_exe_sha and shot_exe_sha != expected_sha:
+                id_block_for_shot = run_meta.get("executable_identity") if isinstance(run_meta.get("executable_identity"), dict) else {}
+                allowed_shas = {expected_sha} if expected_sha else set()
+                if (
+                    expected_sha
+                    and str(id_block_for_shot.get("launcher_executable_sha256") or "").strip().lower() == expected_sha
+                    and id_block_for_shot.get("child_pids")
+                ):
+                    bound_child_sha = str(id_block_for_shot.get("actual_sha256") or "").strip().lower()
+                    if bound_child_sha:
+                        allowed_shas.add(bound_child_sha)
+                if allowed_shas and shot_exe_sha and shot_exe_sha not in allowed_shas:
                     _add_issue("screenshot_executable_sha256_mismatch", "error", f"Screenshot {fpath.name} executable SHA-256 '{shot_exe_sha}' != expected '{expected_sha}'", str(fpath))
                     shots_ok = False
                 validity, val_err, _ = validate_png_file(fpath)
