@@ -359,7 +359,7 @@ def test_r5_auditor_accepts_verified_launcher_child_screenshot_sha_and_rejects_u
     meta["executable_identity"] = {
         "expected_sha256": launcher_sha,
         "actual_sha256": child_sha,
-        "launcher_executable_sha256": launcher_sha,
+        "launcher_sha256": launcher_sha,
         "child_pids": [4242],
     }
     meta["actual_executable_sha256"] = child_sha

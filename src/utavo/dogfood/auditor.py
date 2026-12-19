@@ -219,7 +219,7 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
                 allowed_shas = {expected_sha} if expected_sha else set()
                 if (
                     expected_sha
-                    and str(id_block_for_shot.get("launcher_executable_sha256") or "").strip().lower() == expected_sha
+                    and str(id_block_for_shot.get("launcher_sha256") or id_block_for_shot.get("launcher_executable_sha256") or "").strip().lower() == expected_sha
                     and id_block_for_shot.get("child_pids")
                 ):
                     bound_child_sha = str(id_block_for_shot.get("actual_sha256") or "").strip().lower()
