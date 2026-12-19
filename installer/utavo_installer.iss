@@ -105,15 +105,26 @@ begin
   Result := Lowercase(Result);
 end;
 
+const
+  InstallerStateKey = 'Software\\Voidwalker-AT\\UTAVO\\InstallerState';
+
 procedure AddDirToUserPath(const DirToAdd: String);
 var
-  CurrentPath, Remaining, Entry, NormTarget, NewPath: String;
+  CurrentPath, Remaining, Entry, NormTarget, NewPath, PrevOwnedDir: String;
   P: Integer;
-  Found: Boolean;
+  PrevOwned: Cardinal;
+  Found, AlreadyOwned, WriteOk: Boolean;
 begin
   NormTarget := NormalizeDir(DirToAdd);
   if not RegQueryStringValue(HKCU, 'Environment', 'Path', CurrentPath) then
     CurrentPath := '';
+
+  AlreadyOwned := False;
+  if RegQueryDWordValue(HKCU, InstallerStateKey, 'PathOwnedByInstaller', PrevOwned) and
+     (PrevOwned = 1) and
+     RegQueryStringValue(HKCU, InstallerStateKey, 'OwnedPathDir', PrevOwnedDir) and
+     (NormalizeDir(PrevOwnedDir) = NormTarget) then
+    AlreadyOwned := True;
 
   Found := False;
   Remaining := CurrentPath;
@@ -146,19 +157,54 @@ begin
     if NewPath <> '' then
       NewPath := NewPath + ';';
     NewPath := NewPath + DirToAdd;
-    RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath);
+    WriteOk := RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath);
+    if WriteOk then
+    begin
+      RegWriteDWordValue(HKCU, InstallerStateKey, 'PathOwnedByInstaller', 1);
+      RegWriteStringValue(HKCU, InstallerStateKey, 'OwnedPathDir', NormTarget);
+    end
+    else
+    begin
+      Log('WARNING: Failed to update HKCU\Environment\Path for ' + DirToAdd);
+      RegWriteDWordValue(HKCU, InstallerStateKey, 'PathOwnedByInstaller', 0);
+    end;
+  end
+  else if AlreadyOwned then
+  begin
+    RegWriteDWordValue(HKCU, InstallerStateKey, 'PathOwnedByInstaller', 1);
+    RegWriteStringValue(HKCU, InstallerStateKey, 'OwnedPathDir', NormTarget);
+  end
+  else
+  begin
+    // Pre-existing user or external channel PATH entry: preserve ownership as external
+    RegWriteDWordValue(HKCU, InstallerStateKey, 'PathOwnedByInstaller', 0);
+    RegWriteStringValue(HKCU, InstallerStateKey, 'OwnedPathDir', '');
   end;
 end;
 
 procedure RemoveDirFromUserPath(const DirToRemove: String);
 var
-  CurrentPath, Remaining, Entry, NormTarget, NewPath: String;
+  CurrentPath, Remaining, Entry, NormTarget, NewPath, OwnedDir: String;
   P: Integer;
+  OwnedFlag: Cardinal;
 begin
-  if not RegQueryStringValue(HKCU, 'Environment', 'Path', CurrentPath) then
-    Exit;
-
   NormTarget := NormalizeDir(DirToRemove);
+  if (not RegQueryDWordValue(HKCU, InstallerStateKey, 'PathOwnedByInstaller', OwnedFlag)) or
+     (OwnedFlag <> 1) or
+     (not RegQueryStringValue(HKCU, InstallerStateKey, 'OwnedPathDir', OwnedDir)) or
+     (NormalizeDir(OwnedDir) <> NormTarget) then
+  begin
+    Log('Skipping PATH removal for ' + DirToRemove + ' (entry not owned by installer).');
+    RegDeleteKeyIncludingSubkeys(HKCU, InstallerStateKey);
+    Exit;
+  end;
+
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', CurrentPath) then
+  begin
+    RegDeleteKeyIncludingSubkeys(HKCU, InstallerStateKey);
+    Exit;
+  end;
+
   Remaining := CurrentPath;
   NewPath := '';
   while Remaining <> '' do
@@ -183,7 +229,11 @@ begin
   end;
 
   if NewPath <> CurrentPath then
-    RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath);
+  begin
+    if not RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath) then
+      Log('WARNING: Failed to remove owned PATH entry for ' + DirToRemove);
+  end;
+  RegDeleteKeyIncludingSubkeys(HKCU, InstallerStateKey);
 end;
 
 function InitializeSetup(): Boolean;

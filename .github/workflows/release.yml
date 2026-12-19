@@ -410,7 +410,7 @@ jobs:
           $env:UTAVO_DISALLOW_DEFAULT_DB = "1"
           & "verify_env\Scripts\pytest.exe" -o pythonpath=tests -v --junitxml=dist/utavo-junit.xml
           $pytestRc = $LASTEXITCODE
-          python scripts/verify_ci_junit_gate.py --junit dist/utavo-junit.xml --pytest-exit-code $pytestRc --min-tests 450 --min-passed 450
+          python scripts/verify_ci_junit_gate.py --junit dist/utavo-junit.xml --pytest-exit-code $pytestRc --min-tests 450 --min-passed 450 --require-suite tests.integration.test_ulvo_testing_slice --max-skips 10 --sha256sums dist/SHA256SUMS.txt --require-pattern '*.whl' --require-pattern '*.tar.gz' --require-pattern '*-portable.zip' --require-pattern '*-setup.exe'
           $gateRc = $LASTEXITCODE
           if ($pytestRc -ne 0 -or $gateRc -ne 0) {
             throw "ULVO-integrated pytest verification FAILED (pytest_rc=$pytestRc, gate_rc=$gateRc)"

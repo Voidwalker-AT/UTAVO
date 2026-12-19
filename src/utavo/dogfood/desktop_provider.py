@@ -1770,8 +1770,20 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                     input_prov["observable_outcome"] = "FOCUS_LOST_DURING_DISPATCH"
                     input_prov["provenance_status"] = "CONTRADICTORY"
                 elif r.get("ok"):
-                    input_prov["observable_outcome"] = "DISPATCHED_TO_AUTHORIZED_TARGET"
-                    input_prov["provenance_status"] = "VERIFIED" if input_prov.get("actual_dispatch_target") else "UNKNOWN"
+                    _act_t = input_prov.get("actual_dispatch_target") or {}
+                    _act_pid = _act_t.get("pid")
+                    _auth_pids = (input_prov.get("authorized_target") or {}).get("allowed_pids") or []
+                    if _act_pid is not None and _auth_pids and int(_act_pid) not in {int(p) for p in _auth_pids}:
+                        input_prov["focus_loss_event"] = True
+                        input_prov["recovery_decision"] = "ABORT_UNAUTHORIZED_DISPATCH"
+                        input_prov["observable_outcome"] = "UNAUTHORIZED_DISPATCH_TARGET"
+                        input_prov["provenance_status"] = "CONTRADICTORY"
+                        r["ok"] = False
+                        r["focus_blocked"] = True
+                        r["error"] = f"Fail-closed containment: actual dispatch pid={_act_pid} not in authorized_pids={_auth_pids}"
+                    else:
+                        input_prov["observable_outcome"] = "DISPATCHED_TO_AUTHORIZED_TARGET"
+                        input_prov["provenance_status"] = "VERIFIED" if input_prov.get("actual_dispatch_target") else "UNKNOWN"
                 else:
                     input_prov["observable_outcome"] = "DISPATCH_FAILED"
                     input_prov["provenance_status"] = "UNKNOWN"

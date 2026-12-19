@@ -955,7 +955,7 @@ if ($op -eq 'click' -and $null -ne $req.rel_x -and $null -ne $req.rel_y) {
     [UtavoWin32]::SetCursorPos($cx, $cy) | Out-Null; Start-Sleep -Milliseconds 30
     [UtavoWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
     [UtavoWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-    @{ ok = $true; method = 'MouseClickCoords'; screen_point = @{ x = $cx; y = $cy } } | ConvertTo-Json -Depth 4 -Compress
+    @{ ok = $true; method = 'MouseClickCoords'; screen_point = @{ x = $cx; y = $cy }; foreground_hwnd = $fgRes.foreground_hwnd; foreground_pid = $fgRes.foreground_pid } | ConvertTo-Json -Depth 4 -Compress
     exit 0
 }
 
