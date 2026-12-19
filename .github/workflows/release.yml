@@ -273,6 +273,7 @@ jobs:
             if ($persisted.status -ne $c.expect) { throw "Persisted status mismatch for $($c.name)" }
           }
           Write-Host "ALL 8 STANDALONE MATRIX CASES PASSED"
+          $global:LASTEXITCODE = 0
 
       - name: Upload standalone JUnit report
         if: always()
@@ -439,6 +440,7 @@ jobs:
             }
           }
           Write-Host "ALL 16 NATIVE + ULVO MATRIX CASES PASSED"
+          $global:LASTEXITCODE = 0
 
       - name: Upload ULVO-integrated JUnit report
         if: always()
