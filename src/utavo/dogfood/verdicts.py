@@ -38,6 +38,8 @@ def compute_four_dimension_verdict(
     provenance: Optional[Dict[str, Any]] = None,
     session_mode: str = "qualification",
     focus_theft_detected: bool = False,
+    qualification_scope: str = "operational",
+    claimed_capabilities: Optional[List[str]] = None,
 ) -> FourDimensionVerdict:
     """Compute fail-closed 4-dimension verdict (Behavior, Environment, Evidence, Cleanup).
 
@@ -97,7 +99,17 @@ def compute_four_dimension_verdict(
             beh_v = DimensionVerdict.VERIFIED_FAIL
             reasons.append(f"behavior: {len(failed_steps)} step(s) failed")
         elif run.verdict == DogfoodVerdict.PASSED:
-            beh_v = DimensionVerdict.VERIFIED_PASS
+            smoke_only_types = frozenset({"screenshot_valid", "no_residual_owned_session", "cleanup_confirmed", "window_present", "process_running"})
+            if (
+                session_mode == "qualification"
+                and qualification_scope == "operational"
+                and claimed_capabilities
+                and all(getattr(a, "type", "") in smoke_only_types for a in meaningful_asserts)
+            ):
+                beh_v = DimensionVerdict.INCONCLUSIVE
+                reasons.append("behavior: operational qualification with claimed capabilities requires independent behavioral assertions beyond launch/screenshot/cleanup smoke")
+            else:
+                beh_v = DimensionVerdict.VERIFIED_PASS
         else:
             beh_v = DimensionVerdict.INCONCLUSIVE
             reasons.append(f"behavior: unexpected run verdict {run.verdict.value}")

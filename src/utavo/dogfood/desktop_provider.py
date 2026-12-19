@@ -452,11 +452,8 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                         exe_sha = sha256_file(Path(self._binding.executable_path))
                     except Exception:
                         exe_sha = None
-                try:
-                    import psutil  # type: ignore
-                    proc_ctime = psutil.Process(int(r.get("owner_pid") or self._binding.pid)).create_time()
-                except Exception:
-                    proc_ctime = None
+                from .provenance import get_process_creation_time
+                proc_ctime = get_process_creation_time(int(r.get("owner_pid") or self._binding.pid))
                 return {
                     "success": True,
                     "degraded": bool(r.get("degraded", False)),
@@ -678,22 +675,26 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
             self._cdp = LoopbackCdpClient(ws_url, timeout=min(timeout_s, 20.0))
             self._window_title = str((target_meta or {}).get("title", ""))
         else:
-            deadline = time.monotonic() + min(timeout_s, 25.0 if lane == LaunchLane.ULVO_SOURCE_LAUNCH.value else 15.0)
+            from .deadline import DeadlineBudget
+            launch_budget = DeadlineBudget(min(timeout_s, 25.0 if lane == LaunchLane.ULVO_SOURCE_LAUNCH.value else 15.0))
             found_win = None
-            while time.monotonic() < deadline:
-                wres = _run_uia_ps({"op": "discover_windows", "pid": handle.pid, "window_title_contains": title_hint}, timeout=8.0)
+            while not launch_budget.is_expired():
+                probe_t = max(1.0, min(12.0, launch_budget.remaining()))
+                wres = _run_uia_ps({"op": "discover_windows", "pid": handle.pid, "window_title_contains": title_hint}, timeout=probe_t)
                 wins = wres.get("windows") or []
                 if wins:
                     found_win = wins[0]
                     break
+                if launch_budget.remaining() <= 0.25:
+                    break
                 time.sleep(0.2)
             if not found_win:
-                return {"ok": False, "verdict": DogfoodVerdict.FAILED, "error": f"No UIA window discovered for pid={handle.pid}"}
+                return {"ok": False, "verdict": DogfoodVerdict.FAILED, "error": f"No application window discovered (UIA/Win32) for pid={handle.pid}"}
             self._window_hwnd = int(found_win.get("hwnd", 0))
             self._window_title = str(found_win.get("title", ""))
             discovered_pid = int(found_win.get("pid", 0) or 0)
             if discovered_pid > 0 and discovered_pid != self._binding.pid:
-                child_binding, _ = bind_process_identity(
+                child_binding, child_err = bind_process_identity(
                     discovered_pid,
                     window_handle=self._window_hwnd,
                     window_title=self._window_title,
@@ -703,7 +704,8 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                     child_pids.append(discovered_pid)
                     self._binding = child_binding
                 else:
-                    self._binding.pid = discovered_pid
+                    self.close()
+                    return {"ok": False, "verdict": DogfoodVerdict.FAILED, "error": f"Unverified child window owner pid={discovered_pid}: {child_err or 'bind failed'}"}
             self._binding.window_handle = self._window_hwnd
             self._binding.window_title = self._window_title
 

@@ -463,7 +463,11 @@ class FlightRecorder:
             except Exception:
                 final_path = src_path
 
-        validity, val_err, (w, h) = validate_png_file(final_path)
+        from .visual_obs import validate_screenshot_file
+        v_detail = validate_screenshot_file(final_path)
+        validity = str(v_detail.get("status", "invalid"))
+        val_err = v_detail.get("error")
+        w, h = int(v_detail.get("width", 0) or 0), int(v_detail.get("height", 0) or 0)
         if not meta.get("success", True):
             validity = "failed"
             val_err = str(meta.get("error") or val_err or "Screenshot capture failed")
@@ -495,6 +499,9 @@ class FlightRecorder:
             action_id=action_id,
             capture_stage=stage,
             validity_status=validity,
+            pixel_decoded=v_detail.get("pixel_decoded"),
+            decoder_available=v_detail.get("decoder_available"),
+            verification_reason=v_detail.get("reason_code"),
             deduplicated_from=dedup_from,
             timestamp=utc_now_iso(),
             pid=meta.get("pid"),

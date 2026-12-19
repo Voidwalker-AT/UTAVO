@@ -132,8 +132,26 @@ public class UtavoWin32 {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT Point);
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+    public static System.Collections.Generic.List<long> EnumVisibleWindowsForPids(int[] pids) {
+        var allowed = new System.Collections.Generic.HashSet<int>(pids);
+        var result = new System.Collections.Generic.List<long>();
+        EnumWindows(delegate(IntPtr hWnd, IntPtr lParam) {
+            if (!IsWindow(hWnd) || !IsWindowVisible(hWnd)) return true;
+            uint wPid = 0;
+            GetWindowThreadProcessId(hWnd, out wPid);
+            if (allowed.Count > 0 && !allowed.Contains((int)wPid)) return true;
+            RECT r;
+            if (!GetWindowRect(hWnd, out r)) return true;
+            if ((r.Right - r.Left) <= 0 || (r.Bottom - r.Top) <= 0) return true;
+            result.Add(hWnd.ToInt64());
+            return true;
+        }, IntPtr.Zero);
+        return result;
+    }
 }
 "@
 try { [UtavoWin32]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null } catch {}
@@ -380,16 +398,49 @@ if ($op -eq 'clipboard_write') {
 if ($op -eq 'discover_windows') {
     $fg = [UtavoWin32]::GetForegroundWindow()
     $res = @()
+    $seenDisc = New-Object 'System.Collections.Generic.HashSet[int64]'
     foreach ($w in $wins) {
         $hw = [int64]$w.Current.NativeWindowHandle
+        [void]$seenDisc.Add($hw)
         $res += @{
             pid = [int]$w.Current.ProcessId; hwnd = $hw; title = [string]$w.Current.Name
             control_type = ($w.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '')
             bounds = (Get-WindowRectDict $hw)
             is_minimized = [bool]([UtavoWin32]::IsIconic([IntPtr]$hw))
             is_foreground = ($hw -eq [int64]$fg)
+            discovery_mechanism = 'uia'
+            uia_available = $true
         }
     }
+    try {
+        $pidList = New-Object 'System.Collections.Generic.List[int]'
+        foreach ($ap in $allowedPids) { if ($ap -gt 0) { [void]$pidList.Add([int]$ap) } }
+        if ($targetPid -gt 0 -and -not $pidList.Contains([int]$targetPid)) { [void]$pidList.Add([int]$targetPid) }
+        if ($pidList.Count -gt 0) {
+            $enumHwnds = [UtavoWin32]::EnumVisibleWindowsForPids($pidList.ToArray())
+            foreach ($ehw in $enumHwnds) {
+                if ($ehw -le 0 -or -not $seenDisc.Add([int64]$ehw)) { continue }
+                $sb = New-Object System.Text.StringBuilder 512
+                [void][UtavoWin32]::GetWindowText([IntPtr]$ehw, $sb, $sb.Capacity)
+                $wtTitle = $sb.ToString()
+                if ($titleContains -and ($wtTitle -notlike "*$titleContains*")) { continue }
+                $csb = New-Object System.Text.StringBuilder 256
+                [void][UtavoWin32]::GetClassName([IntPtr]$ehw, $csb, $csb.Capacity)
+                [uint32]$ewPid = 0
+                [void][UtavoWin32]::GetWindowThreadProcessId([IntPtr]$ehw, [ref]$ewPid)
+                $res += @{
+                    pid = [int]$ewPid; hwnd = [int64]$ehw; title = $wtTitle
+                    class_name = $csb.ToString()
+                    control_type = 'Window'
+                    bounds = (Get-WindowRectDict $ehw)
+                    is_minimized = [bool]([UtavoWin32]::IsIconic([IntPtr]$ehw))
+                    is_foreground = ([int64]$ehw -eq [int64]$fg)
+                    discovery_mechanism = 'win32_enum_windows'
+                    uia_available = $false
+                }
+            }
+        }
+    } catch {}
     @{ ok = $true; windows = $res } | ConvertTo-Json -Depth 6 -Compress
     exit 0
 }
@@ -439,17 +490,25 @@ if ($op -eq 'detect_error_dialogs') {
 }
 
 $win = $null
+$winHwnd = [int64]0
+$winTitle = ''
 if ($req.hwnd -and [int64]$req.hwnd -gt 0) {
     $chk = Test-TargetWindow ([int64]$req.hwnd) $targetPid
     if (-not $chk.ok) { @{ ok = $false; stale_window = $true; error = $chk.error } | ConvertTo-Json -Compress; exit 0 }
-    try { $win = $AE::FromHandle([IntPtr]([int64]$req.hwnd)) } catch {}
+    $winHwnd = [int64]$req.hwnd
+    $tsb = New-Object System.Text.StringBuilder 512
+    [void][UtavoWin32]::GetWindowText([IntPtr]$winHwnd, $tsb, $tsb.Capacity)
+    $winTitle = $tsb.ToString()
+    try { $win = $AE::FromHandle([IntPtr]$winHwnd) } catch {}
 }
-if ($null -eq $win) {
+if ($null -eq $win -and $winHwnd -le 0) {
     if ($wins.Count -eq 0) { @{ ok = $false; error = "No matching window found for pid=$targetPid" } | ConvertTo-Json -Compress; exit 0 }
     $win = $wins[0]
 }
-$winHwnd = [int64]$win.Current.NativeWindowHandle
-$winTitle = [string]$win.Current.Name
+if ($null -ne $win) {
+    if ($winHwnd -le 0) { $winHwnd = [int64]$win.Current.NativeWindowHandle }
+    if (-not $winTitle) { try { $winTitle = [string]$win.Current.Name } catch {} }
+}
 $winRect = Get-WindowRectDict $winHwnd
 
 if ($op -eq 'inspect_window') {

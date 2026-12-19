@@ -347,6 +347,8 @@ class DogfoodStep(BaseModel):
     id: str
     action: str
     description: str = ""
+    qualification_scope: str = "operational"
+    claimed_capabilities: List[str] = Field(default_factory=list)
     phase: Literal["setup", "operation"] = "operation"
     command: Optional[List[str]] = None
     selector: Optional[DogfoodSelector] = None
@@ -528,6 +530,9 @@ class ScreenshotProvenance(BaseModel):
     action_id: Optional[str] = None
     capture_stage: str = "explicit"
     validity_status: str = "valid"
+    pixel_decoded: Optional[bool] = None
+    decoder_available: Optional[bool] = None
+    verification_reason: Optional[str] = None
     deduplicated_from: Optional[str] = None
     file_path: str
     size_bytes: int

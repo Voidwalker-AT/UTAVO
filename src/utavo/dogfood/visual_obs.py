@@ -113,10 +113,15 @@ def validate_screenshot_file(image_path: Path) -> Dict[str, Any]:
 
     if Image is None or ImageStat is None:
         return {
-            "status": "valid",
-            "valid": True,
+            "status": "decoder_unavailable",
+            "valid": False,
+            "file_exists": True,
+            "header_valid": True,
+            "pixel_decoded": False,
+            "decoder_available": False,
+            "reason_code": "VISUAL_DECODER_UNAVAILABLE",
             "is_blank_or_uniform": False,
-            "error": None,
+            "error": "VISUAL_DECODER_UNAVAILABLE: Pillow pixel decoder is not installed; pixel content not verified",
             "width": width,
             "height": height,
             "pixel_std": 0.0,
@@ -183,6 +188,11 @@ def validate_screenshot_file(image_path: Path) -> Dict[str, Any]:
     return {
         "status": "blank" if is_blank else "valid",
         "valid": not is_blank,
+        "file_exists": True,
+        "header_valid": True,
+        "pixel_decoded": True,
+        "decoder_available": True,
+        "reason_code": "VISUAL_EVIDENCE_NOT_VERIFIED" if is_blank else None,
         "is_blank_or_uniform": bool(is_blank),
         "error": "Screenshot is blank or uniform solid color" if is_blank else None,
         "width": int(w),
@@ -191,6 +201,7 @@ def validate_screenshot_file(image_path: Path) -> Dict[str, Any]:
         "max_channel_range": int(max_channel_range),
         "channel_ranges": channel_ranges,
         "channel_stds": [round(s, 4) for s in channel_stds],
+        "pillow_available": True,
     }
 
 

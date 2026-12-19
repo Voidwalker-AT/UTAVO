@@ -228,10 +228,38 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
                 if allowed_shas and shot_exe_sha and shot_exe_sha not in allowed_shas:
                     _add_issue("screenshot_executable_sha256_mismatch", "error", f"Screenshot {fpath.name} executable SHA-256 '{shot_exe_sha}' != expected '{expected_sha}'", str(fpath))
                     shots_ok = False
-                validity, val_err, _ = validate_png_file(fpath)
-                if validity != "valid":
+                from .visual_obs import validate_screenshot_file
+                v_info = validate_screenshot_file(fpath)
+                validity = str(v_info.get("status", "invalid"))
+                val_err = v_info.get("error")
+                actual_w = int(v_info.get("width", 0) or 0)
+                actual_h = int(v_info.get("height", 0) or 0)
+                visual_mandatory = bool(
+                    ((scenario_data or {}).get("evidence") or {}).get("require_screenshots", False)
+                    or any(
+                        isinstance(a, dict) and str(a.get("type") or "") in {"screenshot_valid", "visual_change", "ocr_contains", "template_match", "visual_diff"}
+                        for a in ((scenario_data or {}).get("assertions") or [])
+                    )
+                )
+                hist_no_decoder = (shot.get("decoder_available") is False) or (shot.get("pixel_decoded") is False)
+                if validity == "decoder_unavailable" or (hist_no_decoder and validity != "valid"):
+                    if visual_mandatory:
+                        _add_issue("screenshot_decoder_unavailable", "error", f"VISUAL_DECODER_UNAVAILABLE / VISUAL_EVIDENCE_NOT_VERIFIED for mandatory screenshot {fpath.name}: {val_err or 'pixel decoder unavailable'}", str(fpath))
+                        shots_ok = False
+                    else:
+                        _add_issue("screenshot_decoder_unavailable_optional", "warning", f"VISUAL_EVIDENCE_NOT_VERIFIED (optional screenshot {fpath.name}): {val_err or 'pixel decoder unavailable'}", str(fpath))
+                elif validity != "valid":
                     _add_issue(f"screenshot_png_{validity}", "error", f"Invalid PNG {fpath.name}: {val_err}", str(fpath))
                     shots_ok = False
+                elif hist_no_decoder:
+                    _add_issue("screenshot_historical_decoder_unavailable", "warning", f"Historical recorder metadata for {fpath.name} claimed valid without pixel decoding; independently decoded now", str(fpath))
+                rec_w = int(shot.get("width") or 0)
+                rec_h = int(shot.get("height") or 0)
+                if rec_w > 0 and rec_h > 0 and actual_w > 0 and actual_h > 0 and (rec_w != actual_w or rec_h != actual_h):
+                    _add_issue("screenshot_dimensions_mismatch", "error", f"Screenshot {fpath.name} recorded {rec_w}x{rec_h} != actual {actual_w}x{actual_h}", str(fpath))
+                    shots_ok = False
+                if session_mode == "qualification" and shot.get("pid") and shot.get("process_creation_time") is None:
+                    _add_issue("screenshot_missing_process_creation_time", "warning", f"Screenshot {fpath.name} missing process_creation_time for pid={shot.get('pid')}", str(fpath))
             seen_hashes_by_step: Dict[str, str] = {}
             for shot in sp_data:
                 sh = str(shot.get("sha256") or "").strip()

@@ -172,3 +172,36 @@ def verify_application_provenance(
         provenance_valid=(len(reasons) == 0),
         mismatch_reasons=reasons,
     )
+
+
+def get_process_creation_time(pid: int) -> Optional[float]:
+    """Return Unix epoch creation time for a live PID using Win32 GetProcessTimes (no psutil required)."""
+    if not pid or pid <= 0:
+        return None
+    import sys
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+            if h:
+                try:
+                    c_time = wintypes.FILETIME()
+                    e_time = wintypes.FILETIME()
+                    k_time = wintypes.FILETIME()
+                    u_time = wintypes.FILETIME()
+                    if k32.GetProcessTimes(h, ctypes.byref(c_time), ctypes.byref(e_time), ctypes.byref(k_time), ctypes.byref(u_time)):
+                        ft = (c_time.dwHighDateTime << 32) | c_time.dwLowDateTime
+                        # Windows FILETIME epoch (1601-01-01) -> Unix epoch (1970-01-01)
+                        return round((ft - 116444736000000000) / 10_000_000.0, 6)
+                finally:
+                    k32.CloseHandle(h)
+        except Exception:
+            pass
+    try:
+        import psutil  # type: ignore
+        return round(float(psutil.Process(int(pid)).create_time()), 6)
+    except Exception:
+        return None

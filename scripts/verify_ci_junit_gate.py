@@ -16,6 +16,8 @@ def validate_junit(
     min_tests: int = 1,
     min_passed: int = 1,
     require_suites: list[str] | None = None,
+    require_tests: list[str] | None = None,
+    allowed_skip_tests: list[str] | None = None,
 ) -> tuple[bool, dict]:
     reasons: list[str] = []
     if pytest_exit_code != 0:
@@ -36,11 +38,43 @@ def validate_junit(
         reasons.append("junit_no_testsuites")
         return False, {"ok": False, "reasons": reasons}
 
-    tests = sum(int(s.attrib.get("tests", 0)) for s in suites)
-    failures = sum(int(s.attrib.get("failures", 0)) for s in suites)
-    errors = sum(int(s.attrib.get("errors", 0)) for s in suites)
-    skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
-    passed = tests - failures - errors - skipped
+    declared_tests = sum(int(s.attrib.get("tests", 0)) for s in suites)
+    declared_failures = sum(int(s.attrib.get("failures", 0)) for s in suites)
+    declared_errors = sum(int(s.attrib.get("errors", 0)) for s in suites)
+    declared_skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
+
+    # Independently parse every <testcase> element to prevent forged/stale suite totals
+    tc_status: dict[str, str] = {}
+    actual_tests = actual_failures = actual_errors = actual_skipped = actual_passed = 0
+    for s in suites:
+        for tc in s.findall("testcase"):
+            actual_tests += 1
+            full_id = f"{tc.attrib.get('classname', '')}::{tc.attrib.get('name', '')}"
+            if tc.find("failure") is not None:
+                actual_failures += 1
+                tc_status[full_id] = "failed"
+            elif tc.find("error") is not None:
+                actual_errors += 1
+                tc_status[full_id] = "error"
+            elif tc.find("skipped") is not None:
+                actual_skipped += 1
+                tc_status[full_id] = "skipped"
+            else:
+                actual_passed += 1
+                tc_status[full_id] = "passed"
+
+    if (
+        declared_tests != actual_tests
+        or declared_failures != actual_failures
+        or declared_errors != actual_errors
+        or declared_skipped != actual_skipped
+    ):
+        reasons.append(
+            f"suite_total_mismatch:declared=({declared_tests},{declared_failures},{declared_errors},{declared_skipped})"
+            f"!=actual=({actual_tests},{actual_failures},{actual_errors},{actual_skipped})"
+        )
+
+    tests, failures, errors, skipped, passed = actual_tests, actual_failures, actual_errors, actual_skipped, actual_passed
 
     if tests == 0:
         reasons.append("zero_tests_executed")
@@ -55,13 +89,29 @@ def validate_junit(
     if passed < min_passed:
         reasons.append(f"insufficient_passed:{passed}<{min_passed}")
 
-    tc_names = [
-        f"{tc.attrib.get('classname', '')}::{tc.attrib.get('name', '')}"
-        for tc in root.iter("testcase")
-    ]
+    for req_test in (require_tests or []):
+        st = tc_status.get(req_test)
+        if st is None:
+            reasons.append(f"missing_required_test:{req_test}")
+        elif st != "passed":
+            reasons.append(f"required_test_not_passed:{req_test}={st}")
+
     for req in (require_suites or []):
-        if not any(req in name for name in tc_names):
-            reasons.append(f"missing_required_suite:{req}")
+        matched_passed = [
+            k for k, st in tc_status.items()
+            if st == "passed" and (
+                k.split("::", 1)[0] == req
+                or k.split("::", 1)[0].startswith(req + ".")
+            )
+        ]
+        if not matched_passed:
+            reasons.append(f"missing_or_nonpassing_required_suite:{req}")
+
+    if allowed_skip_tests is not None:
+        allowed_set = set(allowed_skip_tests)
+        for k, st in tc_status.items():
+            if st == "skipped" and k not in allowed_set:
+                reasons.append(f"unpermitted_skip:{k}")
 
     summary = {
         "ok": len(reasons) == 0,
@@ -88,12 +138,13 @@ def validate_jobs(jobs_json_path: pathlib.Path, required_jobs: list[str]) -> tup
     return len(reasons) == 0, {"ok": len(reasons) == 0, "jobs": data, "reasons": reasons}
 
 
-def validate_sha256sums(manifest_path: pathlib.Path) -> tuple[bool, dict]:
+def validate_sha256sums(manifest_path: pathlib.Path, *, expected_entries: dict[str, str] | None = None) -> tuple[bool, dict]:
     reasons: list[str] = []
     if not manifest_path.is_file():
         return False, {"ok": False, "reasons": [f"manifest_missing:{manifest_path}"]}
     base = manifest_path.parent
     checked = 0
+    seen: dict[str, str] = {}
     for line in manifest_path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line:
@@ -102,7 +153,7 @@ def validate_sha256sums(manifest_path: pathlib.Path) -> tuple[bool, dict]:
         if len(parts) != 2:
             reasons.append(f"malformed_manifest_line:{line}")
             continue
-        exp, fname = parts[0].lower(), parts[1].strip()
+        exp, fname = parts[0].lower(), parts[1].strip().lstrip("*")
         fp = base / fname
         if not fp.is_file():
             reasons.append(f"missing_artifact:{fname}")
@@ -110,9 +161,15 @@ def validate_sha256sums(manifest_path: pathlib.Path) -> tuple[bool, dict]:
         act = hashlib.sha256(fp.read_bytes()).hexdigest().lower()
         if act != exp:
             reasons.append(f"sha256_mismatch:{fname}")
+        seen[fname] = act
         checked += 1
     if checked == 0:
         reasons.append("empty_manifest")
+    for req_name, req_sha in (expected_entries or {}).items():
+        if req_name not in seen:
+            reasons.append(f"missing_expected_artifact:{req_name}")
+        elif req_sha and seen[req_name] != req_sha.lower():
+            reasons.append(f"candidate_artifact_mismatch:{req_name}")
     return len(reasons) == 0, {"ok": len(reasons) == 0, "checked": checked, "reasons": reasons}
 
 
@@ -123,6 +180,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--min-tests", type=int, default=1)
     ap.add_argument("--min-passed", type=int, default=1)
     ap.add_argument("--require-suite", action="append", default=[])
+    ap.add_argument("--require-test", action="append", default=[])
+    ap.add_argument("--allowed-skip-test", action="append", default=None)
     ap.add_argument("--jobs-json", type=pathlib.Path)
     ap.add_argument("--require-job", action="append", default=[])
     ap.add_argument("--sha256sums", type=pathlib.Path)
@@ -138,22 +197,23 @@ def main(argv: list[str] | None = None) -> int:
             min_tests=args.min_tests,
             min_passed=args.min_passed,
             require_suites=args.require_suite,
+            require_tests=args.require_test,
+            allowed_skip_tests=args.allowed_skip_test,
         )
-        overall_ok = overall_ok and ok
         report["junit"] = res
+        overall_ok = overall_ok and ok
 
     if args.jobs_json is not None:
         ok, res = validate_jobs(args.jobs_json, args.require_job)
-        overall_ok = overall_ok and ok
         report["jobs"] = res
+        overall_ok = overall_ok and ok
 
     if args.sha256sums is not None:
         ok, res = validate_sha256sums(args.sha256sums)
+        report["sha256sums"] = res
         overall_ok = overall_ok and ok
-        report["artifacts"] = res
 
-    report["overall_ok"] = overall_ok
-    print(json.dumps(report, indent=2))
+    print(json.dumps({"ok": overall_ok, **report}, indent=2))
     return 0 if overall_ok else 1
 
 

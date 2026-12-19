@@ -687,6 +687,8 @@ class DogfoodOrchestrator:
             preflight_report=exec_pre,
             provenance=run.application_provenance if b_pid else None,
             session_mode=scenario.execution.session_mode,
+            qualification_scope=getattr(scenario, "qualification_scope", "operational"),
+            claimed_capabilities=getattr(scenario, "claimed_capabilities", None),
         )
         run.four_dimension_verdict = fdv.model_dump(mode="json")
         store.update_lifecycle(

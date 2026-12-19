@@ -53,12 +53,17 @@ jobs:
         run: |
           Push-Location apps/utavo-desktop
           if (Test-Path package-lock.json) { npm ci } else { npm install --no-audit --no-fund }
+          if ($LASTEXITCODE -ne 0) { throw "npm install/ci failed with exit code $LASTEXITCODE" }
           npm run build
+          if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE" }
           npm test
+          if ($LASTEXITCODE -ne 0) { throw "npm test failed with exit code $LASTEXITCODE" }
           Pop-Location
           Push-Location apps/utavo-desktop/src-tauri
           cargo test -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw "cargo test failed with exit code $LASTEXITCODE" }
           cargo build --release
+          if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed with exit code $LASTEXITCODE" }
           Pop-Location
           Copy-Item "apps/utavo-desktop/src-tauri/target/release/utavo-desktop.exe" "dist/utavo-desktop.exe"
 
