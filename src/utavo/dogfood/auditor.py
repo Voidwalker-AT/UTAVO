@@ -194,15 +194,45 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
                 if shot_scope not in SUPPORTED_CAPTURE_SCOPES:
                     _add_issue("invalid_screenshot_scope", "error", f"Unsupported capture_scope '{shot_scope}' for {fpath.name}", str(fpath))
                     shots_ok = False
+                expected_run_id = str(run_meta.get("run_id") or "").strip()
+                shot_run_id = str(shot.get("run_id") or "").strip()
+                if expected_run_id and shot_run_id and shot_run_id != expected_run_id:
+                    _add_issue("screenshot_run_id_mismatch", "error", f"Screenshot {fpath.name} attributed to run_id '{shot_run_id}' != '{expected_run_id}'", str(fpath))
+                    shots_ok = False
+                shot_val_status = str(shot.get("validity_status") or "valid")
+                if shot_val_status != "valid":
+                    _add_issue("screenshot_marked_invalid", "error", f"Screenshot {fpath.name} has validity_status='{shot_val_status}'", str(fpath))
+                    shots_ok = False
+                shot_occ = str(shot.get("occlusion_state") or "")
+                shot_method = str(shot.get("capture_method") or "")
+                if shot_occ in {"occluded", "partially_occluded"} and shot_method not in {"win32_print_window", "win32_print_window_region_crop", "webview2_cdp_page_screenshot"}:
+                    _add_issue("screenshot_occluded", "error", f"Screenshot {fpath.name} captured via '{shot_method}' while {shot_occ}", str(fpath))
+                    shots_ok = False
                 shot_exe = str(shot.get("process_executable") or "").strip()
                 tgt_exe_for_shot = str(run_meta.get("target_executable") or ((scenario_data or {}).get("target") or {}).get("executable") or "").strip()
                 if shot_exe and tgt_exe_for_shot and Path(shot_exe).name.lower() != Path(tgt_exe_for_shot).name.lower():
                     _add_issue("screenshot_target_mismatch", "error", f"Screenshot {fpath.name} captured executable '{shot_exe}' != target '{tgt_exe_for_shot}'", str(fpath))
                     shots_ok = False
+                expected_sha = str(((scenario_data or {}).get("target") or {}).get("executable_sha256") or "").strip().lower()
+                shot_exe_sha = str(shot.get("target_executable_sha256") or "").strip().lower()
+                if expected_sha and shot_exe_sha and shot_exe_sha != expected_sha:
+                    _add_issue("screenshot_executable_sha256_mismatch", "error", f"Screenshot {fpath.name} executable SHA-256 '{shot_exe_sha}' != expected '{expected_sha}'", str(fpath))
+                    shots_ok = False
                 validity, val_err, _ = validate_png_file(fpath)
                 if validity != "valid":
                     _add_issue(f"screenshot_png_{validity}", "error", f"Invalid PNG {fpath.name}: {val_err}", str(fpath))
                     shots_ok = False
+            seen_hashes_by_step: Dict[str, str] = {}
+            for shot in sp_data:
+                sh = str(shot.get("sha256") or "").strip()
+                sid = str(shot.get("step_id") or "").strip()
+                if sh and sid and not shot.get("deduplicated_from"):
+                    prev_sid = seen_hashes_by_step.get(sh)
+                    if prev_sid and prev_sid != sid and str(shot.get("capture_stage") or "") == "explicit":
+                        _add_issue("screenshot_stale_reuse", "error", f"Screenshot hash {sh[:12]} reused across steps '{prev_sid}' and '{sid}' without deduplicated_from", "screenshot_provenance.json")
+                        shots_ok = False
+                    else:
+                        seen_hashes_by_step[sh] = sid
             checks["screenshots"] = "COMPLETE" if shots_ok else "INVALID"
     else:
         checks["screenshots"] = "NOT_APPLICABLE" if provider_name != "desktop" else "MISSING"
@@ -247,6 +277,11 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
             _add_issue("false_green_no_meaningful_assertions", "error", "Run marked PASSED with zero passed meaningful assertions", "assertions.json")
         if failed_any:
             _add_issue("false_green_with_failed_assertions", "error", "Run marked PASSED despite failed/error assertions", "assertions.json")
+        crash_events_path = evidence_dir / "crash_events.json"
+        if crash_events_path.is_file():
+            ce_data, ce_err = _load_json(crash_events_path)
+            if not ce_err and isinstance(ce_data, list) and len(ce_data) > 0:
+                _add_issue("false_green_with_crash_events", "error", f"Run marked PASSED despite {len(ce_data)} recorded target/child crash or error dialog event(s)", "crash_events.json")
 
     # 6. Process observations
     po_path = evidence_dir / "process_observations.json"

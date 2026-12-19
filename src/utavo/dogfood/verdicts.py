@@ -78,6 +78,9 @@ def compute_four_dimension_verdict(
     elif run.verdict == DogfoodVerdict.TIMEOUT:
         beh_v = DimensionVerdict.VERIFIED_FAIL
         reasons.append("behavior: run timed out")
+    elif getattr(run, "crash_events", None):
+        beh_v = DimensionVerdict.VERIFIED_FAIL
+        reasons.append(f"behavior: {len(run.crash_events)} target/child crash or owned error dialog event(s) detected")
     elif run.verdict == DogfoodVerdict.ERROR:
         beh_v = DimensionVerdict.VERIFIED_FAIL
         reasons.append("behavior: execution error")

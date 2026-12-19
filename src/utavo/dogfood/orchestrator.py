@@ -530,6 +530,14 @@ class DogfoodOrchestrator:
         finally:
             _stop_watcher.set()
             _watcher_thread.join(timeout=1.0)
+            if hasattr(provider, "collect_crash_and_dialog_events"):
+                try:
+                    detected_crashes = provider.collect_crash_and_dialog_events() or []
+                    if detected_crashes:
+                        run.crash_events.extend(detected_crashes)
+                        recorder.emit("CRASH_OR_DIALOG_DETECTED", error_classification="TARGET_CRASH_OR_DIALOG", details={"count": len(detected_crashes), "events": detected_crashes})
+                except Exception:
+                    pass
             store.update_lifecycle(run_id, cleanup_state=CleanupState.IN_PROGRESS)
             recorder.emit("CLEANUP_STARTED")
             clean_res = provider.cleanup(
@@ -617,6 +625,12 @@ class DogfoodOrchestrator:
             run.errors.append(f"Evidence storage budget ({scenario.evidence.max_evidence_bytes} bytes) exhausted.")
             if run.verdict == DogfoodVerdict.PASSED:
                 run.verdict = DogfoodVerdict.INCONCLUSIVE
+
+        # Target/child crash or owned error dialog prevents unconditional PASSED
+        if run.crash_events:
+            run.errors.append(f"Detected {len(run.crash_events)} target/child crash or owned error dialog event(s); qualification cannot PASS.")
+            if run.verdict == DogfoodVerdict.PASSED:
+                run.verdict = DogfoodVerdict.FAILED
 
         # Cleanup failure prevents unconditional PASSED
         if not run.cleanup_receipt.succeeded:

@@ -507,10 +507,17 @@ class ScreenshotProvenance(BaseModel):
     step_id: str
     timestamp: str
     pid: Optional[int] = None
+    owner_pid: Optional[int] = None
     hwnd: Optional[int] = None
     process_executable: Optional[str] = None
+    target_executable_sha256: Optional[str] = None
+    process_creation_time: Optional[float] = None
     window_id: Optional[str] = None
     window_title: Optional[str] = None
+    window_bounds: Optional[Dict[str, int]] = None
+    client_bounds: Optional[Dict[str, int]] = None
+    dpi_scale: Optional[float] = None
+    occlusion_state: Optional[str] = None
     capture_method: str
     capture_scope: str = "target_window"
     width: int = 0
@@ -604,6 +611,7 @@ class DogfoodRun(BaseModel):
     preflight_report: Optional[Dict[str, Any]] = None
     launch_diagnostics: Optional[Dict[str, Any]] = None
     application_provenance: Optional[Dict[str, Any]] = None
+    crash_events: List[Dict[str, Any]] = Field(default_factory=list)
     four_dimension_verdict: Optional[Dict[str, Any]] = None
 
 

@@ -470,6 +470,12 @@ class FlightRecorder:
         elif meta.get("capture_scope") not in {None, "", "target_window", "webview2_content", "target_region"}:
             validity = "wrong_scope"
             val_err = f"Unexpected capture_scope: {meta.get('capture_scope')}"
+        elif (
+            meta.get("occlusion_state") in {"occluded", "partially_occluded"}
+            and str(meta.get("capture_method", "")) not in {"win32_print_window", "win32_print_window_region_crop", "webview2_cdp_page_screenshot"}
+        ):
+            validity = "occluded"
+            val_err = f"Desktop-crop capture is {meta.get('occlusion_state')}; refused as valid evidence"
 
         digest = sha256_file(final_path) if final_path.is_file() else ""
         size_bytes = final_path.stat().st_size if final_path.is_file() else 0
@@ -492,10 +498,17 @@ class FlightRecorder:
             deduplicated_from=dedup_from,
             timestamp=utc_now_iso(),
             pid=meta.get("pid"),
+            owner_pid=meta.get("owner_pid") or meta.get("pid"),
             hwnd=meta.get("hwnd"),
             process_executable=meta.get("executable") or self.scenario.target.executable,
+            target_executable_sha256=meta.get("target_executable_sha256"),
+            process_creation_time=meta.get("process_creation_time"),
             window_id=str(meta.get("window_id")) if meta.get("window_id") is not None else None,
             window_title=meta.get("window_title"),
+            window_bounds=meta.get("window_bounds"),
+            client_bounds=meta.get("client_bounds"),
+            dpi_scale=meta.get("dpi_scale"),
+            occlusion_state=meta.get("occlusion_state"),
             capture_method=str(meta.get("capture_method", "unknown")),
             capture_scope=str(meta.get("capture_scope", "target_window")),
             width=int(meta.get("width") or w or 0),

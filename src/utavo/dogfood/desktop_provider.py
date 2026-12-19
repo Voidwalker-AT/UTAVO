@@ -445,18 +445,36 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                 self._last_screenshot_path = output_path
                 self._last_observation.setdefault("screenshots", {})[step_id] = str(output_path)
                 self._last_observation["last_screenshot"] = analysis
+                exe_sha = None
+                proc_ctime = None
+                if self._binding.executable_path and Path(self._binding.executable_path).is_file():
+                    try:
+                        exe_sha = sha256_file(Path(self._binding.executable_path))
+                    except Exception:
+                        exe_sha = None
+                try:
+                    import psutil  # type: ignore
+                    proc_ctime = psutil.Process(int(r.get("owner_pid") or self._binding.pid)).create_time()
+                except Exception:
+                    proc_ctime = None
                 return {
                     "success": True,
                     "degraded": bool(r.get("degraded", False)),
                     "capture_method": "win32_print_window_region_crop" if region is not None else str(r.get("capture_method", "win32_print_window")),
                     "capture_scope": scope,
                     "pid": self._binding.pid,
+                    "owner_pid": r.get("owner_pid") or self._binding.pid,
                     "hwnd": r.get("hwnd"),
                     "width": int(analysis.get("width", 0)),
                     "height": int(analysis.get("height", 0)),
                     "region": region_meta,
                     "window_bounds": r.get("bounds"),
+                    "client_bounds": r.get("client_bounds"),
+                    "dpi_scale": r.get("dpi_scale"),
+                    "occlusion_state": r.get("occlusion_state"),
                     "executable": self._binding.executable_path,
+                    "target_executable_sha256": exe_sha,
+                    "process_creation_time": proc_ctime,
                     "window_id": str(r.get("hwnd", "")),
                     "window_title": str(r.get("title", "")),
                     "file_path": str(output_path),
@@ -475,6 +493,51 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                 "error": str(r.get("error", "Screenshot capture failed")),
             }
         return None
+
+    def collect_crash_and_dialog_events(self) -> List[Dict[str, Any]]:
+        events: List[Dict[str, Any]] = []
+        if self._binding is None:
+            return events
+        if os.name == "nt":
+            try:
+                res = _run_uia_ps(
+                    {
+                        "op": "detect_error_dialogs",
+                        "pid": self._binding.pid,
+                        "allowed_pids": self._allowed_pids,
+                        "hwnd": self._window_hwnd or 0,
+                        "window_title_contains": self._window_title or "",
+                    },
+                    timeout=8.0,
+                )
+                for dlg in res.get("error_dialogs") or []:
+                    events.append(
+                        {
+                            "kind": "owned_error_dialog",
+                            "pid": dlg.get("pid") or self._binding.pid,
+                            "hwnd": dlg.get("hwnd"),
+                            "class_name": dlg.get("class_name"),
+                            "title": dlg.get("title"),
+                            "dialog_text": dlg.get("dialog_text"),
+                            "target_executable": self._binding.executable_path,
+                            "timestamp_utc": utc_now_iso(),
+                        }
+                    )
+            except Exception:
+                pass
+        if self._launched_proc is not None:
+            rc = self._launched_proc.poll()
+            if rc is not None and rc != 0:
+                events.append(
+                    {
+                        "kind": "unexpected_process_exit",
+                        "pid": self._launched_proc.pid,
+                        "exit_code": rc,
+                        "target_executable": self._binding.executable_path,
+                        "timestamp_utc": utc_now_iso(),
+                    }
+                )
+        return events
 
     def close(self) -> Dict[str, Any]:
         try:

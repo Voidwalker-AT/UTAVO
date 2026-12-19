@@ -31,9 +31,13 @@ def test_venv_invocation_path_preserves_symlink_and_child_sys_prefix(tmp_path: P
     venv_py = _create_standard_venv(venv_dir)
 
     # Install a synthetic target-only package exclusively inside this venv's site-packages
+    sp_env = dict(os.environ)
+    sp_env["PYTHONUTF8"] = "1"
     sp_out = subprocess.check_output(
         [str(venv_py), "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
         text=True,
+        encoding="utf-8",
+        env=sp_env,
     ).strip()
     target_mod = Path(sp_out) / "utavo_target_only_pkg_v120.py"
     target_mod.write_text("VALUE = 'from_target_venv_only'\n", encoding="utf-8")

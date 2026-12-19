@@ -69,10 +69,17 @@ def record_screenshot_provenance(
         step_id=step_id,
         timestamp=utc_now_iso(),
         pid=meta.get("pid"),
+        owner_pid=meta.get("owner_pid") or meta.get("pid"),
         hwnd=meta.get("hwnd"),
         process_executable=meta.get("executable"),
+        target_executable_sha256=meta.get("target_executable_sha256"),
+        process_creation_time=meta.get("process_creation_time"),
         window_id=str(meta.get("window_id")) if meta.get("window_id") is not None else None,
         window_title=meta.get("window_title"),
+        window_bounds=meta.get("window_bounds"),
+        client_bounds=meta.get("client_bounds"),
+        dpi_scale=meta.get("dpi_scale"),
+        occlusion_state=meta.get("occlusion_state"),
         capture_method=str(meta.get("capture_method", "unknown")),
         capture_scope=str(meta.get("capture_scope", "target_window")),
         width=int(meta.get("width", 0) or 0),
@@ -132,6 +139,8 @@ def persist_run_evidence(
             redact=redact,
         )
     )
+    if run.crash_events:
+        artifacts.append(_write_json_artifact(evidence_dir, "crash_events.json", "crash_events", run.crash_events, redact=redact))
 
     for shot in run.screenshots:
         p = Path(shot.file_path)

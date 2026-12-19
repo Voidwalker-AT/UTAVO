@@ -129,7 +129,11 @@ public class UtavoWin32 {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder lpString, int nMaxCount);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT Point);
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
 }
 "@
 try { [UtavoWin32]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null } catch {}
@@ -390,6 +394,50 @@ if ($op -eq 'discover_windows') {
     exit 0
 }
 
+if ($op -eq 'detect_error_dialogs') {
+    $dialogs = @()
+    $seenHwnds = New-Object 'System.Collections.Generic.HashSet[int64]'
+    $scanWins = @($wins)
+    try {
+        foreach ($ap in $allowedPids) {
+            if ($ap -le 0) { continue }
+            $pCond = New-Object $PC($AE::ProcessIdProperty, [int]$ap)
+            $pFound = $root.FindAll($TW::Children, $pCond)
+            foreach ($el in $pFound) { $scanWins += $el }
+        }
+    } catch {}
+    foreach ($w in $scanWins) {
+        try {
+            $dh = [int64]$w.Current.NativeWindowHandle
+            if ($dh -le 0 -or -not $seenHwnds.Add($dh)) { continue }
+            $t = [string]$w.Current.Name
+            $clsSb = New-Object System.Text.StringBuilder 256
+            [void][UtavoWin32]::GetClassName([IntPtr]$dh, $clsSb, $clsSb.Capacity)
+            $clsName = $clsSb.ToString()
+            $dpid = [uint32]0
+            [void][UtavoWin32]::GetWindowThreadProcessId([IntPtr]$dh, [ref]$dpid)
+            $isDialogClass = ($clsName -eq '#32770')
+            $isErrTitle = ($t -match 'Error|Exception|Fatal|Warning|Crash|Failed to execute|Unhandled|Stopped working')
+            if ($isDialogClass -or $isErrTitle) {
+                $bodyTexts = @()
+                try {
+                    $desc = $w.FindAll($TW::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+                    foreach ($de in $desc) {
+                        $dn = [string]$de.Current.Name
+                        if ($dn -and $dn -ne $t -and $bodyTexts.Count -lt 12) { $bodyTexts += $dn }
+                    }
+                } catch {}
+                $bodyJoined = ($bodyTexts -join ' | ')
+                if ($isErrTitle -or ($isDialogClass -and ($bodyJoined -match 'Error|Exception|Fatal|Traceback|Failed to execute|Errno|Crash' -or $bodyTexts.Count -gt 0))) {
+                    $dialogs += @{ hwnd = $dh; pid = [int]$dpid; class_name = $clsName; title = $t; dialog_text = $bodyJoined }
+                }
+            }
+        } catch {}
+    }
+    @{ ok = $true; error_dialogs = $dialogs } | ConvertTo-Json -Depth 5 -Compress
+    exit 0
+}
+
 $win = $null
 if ($req.hwnd -and [int64]$req.hwnd -gt 0) {
     $chk = Test-TargetWindow ([int64]$req.hwnd) $targetPid
@@ -501,18 +549,6 @@ if ($op -eq 'find_control') {
     exit 0
 }
 
-if ($op -eq 'detect_error_dialogs') {
-    $dialogs = @()
-    foreach ($w in $wins) {
-        $t = [string]$w.Current.Name
-        if ($t -match 'Error|Exception|Fatal|Warning|Crash') {
-            $dialogs += @{ hwnd = [int64]$w.Current.NativeWindowHandle; title = $t }
-        }
-    }
-    @{ ok = $true; error_dialogs = $dialogs } | ConvertTo-Json -Depth 4 -Compress
-    exit 0
-}
-
 if ($op -eq 'capture_screenshot') {
     $outPath = [string]$req.output_path
     $chk = Test-TargetWindow $winHwnd $targetPid
@@ -521,6 +557,36 @@ if ($op -eq 'capture_screenshot') {
     if (-not [UtavoWin32]::IsWindowVisible([IntPtr]$winHwnd)) { @{ ok = $false; hwnd = $winHwnd; capture_method = 'win32_print_window'; capture_scope = 'target_window'; error = 'Target window is not visible' } | ConvertTo-Json -Compress; exit 0 }
     $r = Get-WindowRectDict $winHwnd
     if ($null -eq $r -or $r.width -le 1 -or $r.height -le 1) { @{ ok = $false; hwnd = $winHwnd; capture_method = 'win32_print_window'; capture_scope = 'target_window'; error = 'Invalid window dimensions' } | ConvertTo-Json -Compress; exit 0 }
+    $ownerPid = [uint32]0
+    [void][UtavoWin32]::GetWindowThreadProcessId([IntPtr]$winHwnd, [ref]$ownerPid)
+    $cr = New-Object UtavoWin32+RECT
+    $clientBounds = $null
+    if ([UtavoWin32]::GetClientRect([IntPtr]$winHwnd, [ref]$cr)) {
+        $clientBounds = @{ left = [int]$cr.Left; top = [int]$cr.Top; right = [int]$cr.Right; bottom = [int]$cr.Bottom; width = [int]($cr.Right - $cr.Left); height = [int]($cr.Bottom - $cr.Top) }
+    }
+    $dpiScale = 1.0
+    try {
+        $dpiVal = [UtavoWin32]::GetDpiForWindow([IntPtr]$winHwnd)
+        if ($dpiVal -gt 0) { $dpiScale = [Math]::Round($dpiVal / 96.0, 4) }
+    } catch {}
+    $ownedHits = 0; $totalHits = 0
+    foreach ($fx in @(0.2, 0.5, 0.8)) {
+        foreach ($fy in @(0.2, 0.5, 0.8)) {
+            $pt = New-Object UtavoWin32+POINT
+            $pt.X = [int]($r.left + $r.width * $fx)
+            $pt.Y = [int]($r.top + $r.height * $fy)
+            $hitHwnd = [UtavoWin32]::WindowFromPoint($pt)
+            $totalHits += 1
+            if ($hitHwnd -ne [IntPtr]::Zero) {
+                $hitPid = [uint32]0
+                [void][UtavoWin32]::GetWindowThreadProcessId($hitHwnd, [ref]$hitPid)
+                if ([int64]$hitHwnd -eq $winHwnd -or $allowedPids.Contains([int]$hitPid) -or ([int]$hitPid -eq [int]$ownerPid -and $ownerPid -gt 0)) {
+                    $ownedHits += 1
+                }
+            }
+        }
+    }
+    $occState = if ($ownedHits -eq $totalHits) { 'unoccluded' } elseif ($ownedHits -eq 0) { 'occluded' } else { 'partially_occluded' }
     $w = $r.width; $h = $r.height
     $bmp = New-Object System.Drawing.Bitmap($w, $h)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -543,7 +609,7 @@ if ($op -eq 'capture_screenshot') {
         exit 0
     }
     $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
-    @{ ok = $true; hwnd = $winHwnd; title = $winTitle; capture_method = 'win32_print_window'; capture_scope = 'target_window'; width = $w; height = $h; bounds = $r; path = $outPath } | ConvertTo-Json -Depth 5 -Compress
+    @{ ok = $true; hwnd = $winHwnd; owner_pid = [int]$ownerPid; title = $winTitle; capture_method = 'win32_print_window'; capture_scope = 'target_window'; width = $w; height = $h; bounds = $r; client_bounds = $clientBounds; dpi_scale = $dpiScale; occlusion_state = $occState; path = $outPath } | ConvertTo-Json -Depth 5 -Compress
     exit 0
 }
 
