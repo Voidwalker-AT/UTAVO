@@ -953,9 +953,15 @@ if ($op -eq 'click' -and $null -ne $req.rel_x -and $null -ne $req.rel_y) {
         @{ ok = $false; error = "Click coordinate ($cx, $cy) outside target window bounds" } | ConvertTo-Json -Compress; exit 0
     }
     [UtavoWin32]::SetCursorPos($cx, $cy) | Out-Null; Start-Sleep -Milliseconds 30
+    $fgNow = Assert-TargetForeground $winHwnd $targetPid $false
+    if (-not $fgNow.ok) {
+        @{ ok = $false; focus_blocked = $true; focus_lost = $true; foreground_hwnd = $fgNow.foreground_hwnd; foreground_pid = $fgNow.foreground_pid; error = "Focus lost during cursor positioning before click dispatch" } | ConvertTo-Json -Compress
+        exit 0
+    }
     [UtavoWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
     [UtavoWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-    @{ ok = $true; method = 'MouseClickCoords'; screen_point = @{ x = $cx; y = $cy }; foreground_hwnd = $fgRes.foreground_hwnd; foreground_pid = $fgRes.foreground_pid } | ConvertTo-Json -Depth 4 -Compress
+    $fgPost = Assert-TargetForeground $winHwnd $targetPid $false
+    @{ ok = $true; method = 'MouseClickCoords'; screen_point = @{ x = $cx; y = $cy }; foreground_hwnd = $fgNow.foreground_hwnd; foreground_pid = $fgNow.foreground_pid; post_click_foreground_hwnd = $fgPost.foreground_hwnd; post_click_foreground_pid = $fgPost.foreground_pid } | ConvertTo-Json -Depth 4 -Compress
     exit 0
 }
 

@@ -1757,13 +1757,8 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                         "pid": obs_pid_i,
                         "creation_time": get_process_creation_time(obs_pid_i) if obs_pid_i else None,
                     }
-                elif r.get("ok") and input_prov.get("foreground_pid_before"):
-                    fg_p = int(input_prov["foreground_pid_before"])
-                    input_prov["actual_dispatch_target"] = {
-                        "hwnd": input_prov.get("foreground_hwnd_before"),
-                        "pid": fg_p,
-                        "creation_time": input_prov.get("foreground_creation_time_before"),
-                    }
+                # M07: Never copy stale pre-dispatch foreground_pid_before into actual_dispatch_target.
+                # If the provider did not observe dispatch-time foreground identity, leave actual_dispatch_target unset so provenance stays UNKNOWN.
                 if r.get("focus_lost") or r.get("focus_blocked"):
                     input_prov["focus_loss_event"] = True
                     input_prov["recovery_decision"] = "REQUIRES_VERIFIED_RECOVERY"

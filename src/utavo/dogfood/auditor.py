@@ -11,6 +11,22 @@ from .recorder import MATERIAL_GUI_ACTIONS, validate_png_file
 from .safety import sha256_file
 
 
+def _parse_iso_ts(val: Any):
+    if not isinstance(val, str) or not val.strip():
+        return None
+    from datetime import datetime
+    s = val.strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            return None
+        return dt
+    except Exception:
+        return None
+
+
 def _load_json(path: Path) -> TupleOrNone:
     try:
         return json.loads(path.read_text(encoding="utf-8")), None
@@ -444,21 +460,55 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
         auth_hwnd = auth_t.get("hwnd")
         act_pid = act_t.get("pid") if isinstance(act_t, dict) else None
         act_hwnd = act_t.get("hwnd") if isinstance(act_t, dict) else None
+        # U-R10-04: Parse timestamps strictly via ISO-8601 (never lexicographic string comparison)
         d_ts = prov.get("dispatch_timestamp_utc")
         c_ts = prov.get("completion_timestamp_utc")
-        if d_ts and c_ts and str(c_ts) < str(d_ts):
+        d_dt = _parse_iso_ts(d_ts) if d_ts is not None else None
+        c_dt = _parse_iso_ts(c_ts) if c_ts is not None else None
+        if d_ts is not None and d_dt is None:
+            _add_issue("invalid_provenance_timestamps", "error", f"Step {st_id} has malformed dispatch_timestamp_utc ({d_ts!r})", source_rel)
+        if c_ts is not None and c_dt is None:
+            _add_issue("invalid_provenance_timestamps", "error", f"Step {st_id} has malformed completion_timestamp_utc ({c_ts!r})", source_rel)
+        if d_dt is not None and c_dt is not None and c_dt < d_dt:
             _add_issue(
                 "invalid_provenance_timestamps",
                 "error",
                 f"Step {st_id} has completion_timestamp_utc ({c_ts}) before dispatch_timestamp_utc ({d_ts})",
                 source_rel,
             )
+        st_ts = st.get("timestamp_utc")
+        if st_ts is not None and _parse_iso_ts(st_ts) is None:
+            _add_issue("invalid_action_timestamp", "error", f"Step {st_id} has malformed timestamp_utc ({st_ts!r})", source_rel)
+
+        # U-R10-05: Cross-check action authority against run-level executable_identity (prevent self-defined authorization)
+        _run_exec_id = (run_meta.get("executable_identity") or {}) if isinstance(run_meta, dict) else {}
+        _run_auth_pids = set()
+        for _k in ("launched_pid", "launcher_pid", "pid"):
+            if _run_exec_id.get(_k):
+                try:
+                    _run_auth_pids.add(int(_run_exec_id[_k]))
+                except Exception:
+                    pass
+        for _cp in (_run_exec_id.get("child_pids") or []):
+            try:
+                _run_auth_pids.add(int(_cp))
+            except Exception:
+                pass
+
         if st_verdict == "PASSED":
-            if requires_prov and (not d_ts or not c_ts):
+            if requires_prov and (d_dt is None or c_dt is None):
                 _add_issue(
                     "missing_provenance_timestamps",
                     "error",
-                    f"Step {st_id} marked PASSED without dispatch_timestamp_utc/completion_timestamp_utc",
+                    f"Step {st_id} marked PASSED without valid dispatch_timestamp_utc/completion_timestamp_utc",
+                    source_rel,
+                )
+            # U-R10-03: Reject UNKNOWN / non-VERIFIED mandatory provenance on PASSED mutating step
+            if requires_prov and str(prov.get("provenance_status", "")).upper() != "VERIFIED":
+                _add_issue(
+                    "unverified_dispatch_provenance",
+                    "error",
+                    f"Step {st_id} marked PASSED with non-VERIFIED provenance_status={prov.get('provenance_status')!r}",
                     source_rel,
                 )
             if auth_t.get("pid") and auth_t.get("creation_time") is None:
@@ -468,13 +518,40 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
                     f"Step {st_id} marked PASSED without authorized_target.creation_time",
                     source_rel,
                 )
-            if requires_prov and isinstance(act_t, dict) and act_pid is None and act_hwnd is None:
+            # U-R10-01: Reject missing actual_dispatch_target (including None!) on PASSED mutating step
+            if requires_prov and (not isinstance(act_t, dict) or (act_pid is None and act_hwnd is None)):
                 _add_issue(
-                    "unknown_dispatch_identity",
+                    "missing_actual_dispatch_target",
                     "error",
-                    f"Step {st_id} marked PASSED with unknown actual_dispatch_target identity",
+                    f"Step {st_id} marked PASSED without actual_dispatch_target identity",
                     source_rel,
                 )
+            # U-R10-02: Enforce process-instance creation_time equality (prevent PID reuse false green)
+            if requires_prov and isinstance(act_t, dict) and auth_t.get("creation_time") is not None:
+                _act_ct = act_t.get("creation_time")
+                if _act_ct is None:
+                    _add_issue(
+                        "missing_actual_creation_time",
+                        "error",
+                        f"Step {st_id} marked PASSED without actual_dispatch_target.creation_time",
+                        source_rel,
+                    )
+                else:
+                    try:
+                        if abs(float(_act_ct) - float(auth_t["creation_time"])) > 1.0:
+                            _add_issue(
+                                "process_creation_time_mismatch",
+                                "error",
+                                f"Step {st_id} actual_dispatch_target.creation_time ({_act_ct}) != authorized_target.creation_time ({auth_t['creation_time']})",
+                                source_rel,
+                            )
+                    except Exception:
+                        _add_issue(
+                            "process_creation_time_mismatch",
+                            "error",
+                            f"Step {st_id} has non-numeric creation_time ({_act_ct!r})",
+                            source_rel,
+                        )
             if prov.get("shortcut_authority") == "UNAUTHORIZED_GLOBAL_ACTION":
                 _add_issue(
                     "unauthorized_global_shortcut_passed",
@@ -487,6 +564,21 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
                     "unauthorized_dispatch_target",
                     "error",
                     f"Step {st_id} marked PASSED despite actual_dispatch_target pid={act_pid} not in authorized_pids={sorted(allowed_pids)}",
+                    source_rel,
+                )
+            # U-R10-05: Action receipt cannot self-authorize a PID outside run-level launched process lineage
+            if _run_auth_pids and act_pid and int(act_pid) not in _run_auth_pids:
+                _add_issue(
+                    "self_defined_authorization_rejected",
+                    "error",
+                    f"Step {st_id} actual_dispatch_target pid={act_pid} is not in authoritative run launched lineage {sorted(_run_auth_pids)}",
+                    source_rel,
+                )
+            if _run_auth_pids and auth_t.get("pid") and int(auth_t["pid"]) not in _run_auth_pids:
+                _add_issue(
+                    "self_defined_authorization_rejected",
+                    "error",
+                    f"Step {st_id} authorized_target pid={auth_t['pid']} contradicts authoritative run launched lineage {sorted(_run_auth_pids)}",
                     source_rel,
                 )
             if auth_hwnd and act_hwnd and int(auth_hwnd) != int(act_hwnd):

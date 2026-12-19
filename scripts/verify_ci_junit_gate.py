@@ -231,6 +231,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--require-pattern", action="append", default=[])
     args = ap.parse_args(argv)
 
+    if args.junit is None and args.jobs_json is None and args.sha256sums is None:
+        print(json.dumps({"ok": False, "reasons": ["no_verification_inputs_provided"]}, indent=2))
+        return 1
+
     overall_ok = True
     report: dict = {}
 

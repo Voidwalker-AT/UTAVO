@@ -160,8 +160,9 @@ begin
     WriteOk := RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath);
     if WriteOk then
     begin
-      RegWriteDWordValue(HKCU, InstallerStateKey, 'PathOwnedByInstaller', 1);
-      RegWriteStringValue(HKCU, InstallerStateKey, 'OwnedPathDir', NormTarget);
+      if (not RegWriteDWordValue(HKCU, InstallerStateKey, 'PathOwnedByInstaller', 1)) or
+         (not RegWriteStringValue(HKCU, InstallerStateKey, 'OwnedPathDir', NormTarget)) then
+        Log('WARNING: Failed to persist PATH ownership metadata for ' + NormTarget);
     end
     else
     begin
@@ -230,10 +231,13 @@ begin
 
   if NewPath <> CurrentPath then
   begin
-    if not RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath) then
-      Log('WARNING: Failed to remove owned PATH entry for ' + DirToRemove);
-  end;
-  RegDeleteKeyIncludingSubkeys(HKCU, InstallerStateKey);
+    if RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath) then
+      RegDeleteKeyIncludingSubkeys(HKCU, InstallerStateKey)
+    else
+      Log('WARNING: Failed to remove owned PATH entry for ' + DirToRemove + '; preserving ownership metadata for recovery');
+  end
+  else
+    RegDeleteKeyIncludingSubkeys(HKCU, InstallerStateKey);
 end;
 
 function InitializeSetup(): Boolean;

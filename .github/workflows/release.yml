@@ -46,6 +46,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          python -m pip install --quiet PyYAML
           python scripts/release_preflight.py --repo-root . --git-ref "${{ github.ref }}"
           if ($LASTEXITCODE -ne 0) { throw "UTAVO release preflight failed with exit code $LASTEXITCODE" }
 
@@ -410,7 +411,7 @@ jobs:
           $env:UTAVO_DISALLOW_DEFAULT_DB = "1"
           & "verify_env\Scripts\pytest.exe" -o pythonpath=tests -v --junitxml=dist/utavo-junit.xml
           $pytestRc = $LASTEXITCODE
-          python scripts/verify_ci_junit_gate.py --junit dist/utavo-junit.xml --pytest-exit-code $pytestRc --min-tests 450 --min-passed 450 --require-suite tests.integration.test_ulvo_testing_slice --max-skips 10 --sha256sums dist/SHA256SUMS.txt --require-pattern '*.whl' --require-pattern '*.tar.gz' --require-pattern '*-portable.zip' --require-pattern '*-setup.exe'
+          python scripts/verify_ci_junit_gate.py --junit dist/utavo-junit.xml --pytest-exit-code $pytestRc --min-tests 450 --min-passed 450 --require-suite tests.integration.test_ulvo_testing_slice --require-test tests.integration.test_ulvo_testing_slice.TestCentralizedUlvoTestingSlice::test_pass_fail_no_tests_and_comparison_via_ulvo --require-test tests.integration.test_ulvo_testing_slice.TestCentralizedUlvoTestingSlice::test_missing_ulvo_connector_and_unapproved_suite_are_blocked --require-test tests.integration.test_ulvo_testing_slice.TestCentralizedUlvoTestingSlice::test_cli_run_execute_and_compare_outside_checkout --max-skips 10 --sha256sums dist/SHA256SUMS.txt --require-pattern '*.whl' --require-pattern '*.tar.gz' --require-pattern '*-portable.zip' --require-pattern '*-setup.exe'
           $gateRc = $LASTEXITCODE
           if ($pytestRc -ne 0 -or $gateRc -ne 0) {
             throw "ULVO-integrated pytest verification FAILED (pytest_rc=$pytestRc, gate_rc=$gateRc)"
