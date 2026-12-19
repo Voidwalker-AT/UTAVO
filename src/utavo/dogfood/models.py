@@ -601,6 +601,7 @@ class DogfoodRun(BaseModel):
     finished_at: Optional[str] = None
     duration_ms: float = 0.0
     verdict: DogfoodVerdict = DogfoodVerdict.NOT_EXECUTED
+    raw_behavioral_verdict: Optional[DogfoodVerdict] = None
     step_results: List[StepResult] = Field(default_factory=list)
     assertion_results: List[AssertionResult] = Field(default_factory=list)
     observations: Dict[str, Any] = Field(default_factory=dict)

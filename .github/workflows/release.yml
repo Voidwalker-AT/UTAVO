@@ -42,11 +42,21 @@ jobs:
           node-version: '20'
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Preflight version alignment & workflow integrity (blocking)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python scripts/release_preflight.py --repo-root . --git-ref "${{ github.ref }}"
+          if ($LASTEXITCODE -ne 0) { throw "UTAVO release preflight failed with exit code $LASTEXITCODE" }
+
       - name: Build Python wheel and sdist once
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           python -m pip install --upgrade pip build
+          if ($LASTEXITCODE -ne 0) { throw "pip install build failed with exit code $LASTEXITCODE" }
           python -m build --outdir dist
+          if ($LASTEXITCODE -ne 0) { throw "python -m build failed with exit code $LASTEXITCODE" }
 
       - name: Build & test UTAVO Desktop (Rust + frontend) once
         shell: pwsh
@@ -159,6 +169,7 @@ jobs:
           $vOut = (& $utavoExe --version | Out-String).Trim()
           if ($vOut -notmatch [regex]::Escape($ver)) { throw "Installed utavo.exe version mismatch: $vOut" }
           & $utavoExe doctor --json | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Installed utavo.exe doctor failed with exit code $LASTEXITCODE" }
           $caps = (& $utavoExe dogfood capabilities --json | Out-String) | ConvertFrom-Json
           $desk = $caps.providers | Where-Object { $_.provider -eq "desktop" } | Select-Object -First 1
           if (-not $desk -or $desk.details.visual_observation_available -ne $true) {
@@ -241,7 +252,7 @@ jobs:
           if ($deskProv.details.visual_observation_available -ne $false) {
             throw "Expected visual_observation_available=false on base wheel install without visual extras: $capsRaw"
           }
-          & "$envA\Scripts\pytest.exe" tests/unit/test_v110_standalone_providers.py tests/unit/test_v113_verdict_correctness.py tests/unit/test_v115_xpass_and_verdict_matrix.py tests/unit/test_operational_workbench_v11.py tests/unit/test_beta3_phase3_defect_closure.py -v --junitxml=standalone-junit.xml
+          & "$envA\Scripts\pytest.exe" tests/unit/test_v110_standalone_providers.py tests/unit/test_v113_verdict_correctness.py tests/unit/test_v115_xpass_and_verdict_matrix.py tests/unit/test_operational_workbench_v11.py tests/unit/test_beta3_phase3_defect_closure.py tests/unit/test_r8_independent_defect_closure.py tests/unit/test_r8_ci_preflight_and_verdict_gates.py -v --junitxml=standalone-junit.xml
           $pytestRc = $LASTEXITCODE
           python scripts/verify_ci_junit_gate.py --junit standalone-junit.xml --pytest-exit-code $pytestRc --min-tests 30 --min-passed 30
           if ($LASTEXITCODE -ne 0) { throw "Standalone pytest verification gate failed (pytest_rc=$pytestRc)" }
@@ -298,7 +309,7 @@ jobs:
         with:
           name: utavo-standalone-verify-junit
           path: standalone-junit.xml
-          if-no-files-found: warn
+          if-no-files-found: error
 
   ulvo-verify:
     name: ULVO-Integrated Verification (Exact Built Wheel)

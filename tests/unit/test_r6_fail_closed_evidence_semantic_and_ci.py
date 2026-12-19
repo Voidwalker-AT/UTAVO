@@ -188,7 +188,7 @@ def test_r6_03_semantic_qualification_scope_blocks_smoke_masquerading_as_operati
             AssertionResult(assertion_id="a1", type="screenshot_valid", channel="cli_output", verdict=DogfoodVerdict.PASSED, meaningful=True),
             AssertionResult(assertion_id="a2", type="no_residual_owned_session", channel="cli_output", verdict=DogfoodVerdict.PASSED, meaningful=True),
         ],
-        cleanup_receipt=CleanupReceipt(succeeded=True, cleanup_state=CleanupState.CLEANUP_CONFIRMED),
+        cleanup_receipt=CleanupReceipt(attempted=True, succeeded=True, cleanup_state=CleanupState.CLEANUP_CONFIRMED),
     )
     fdv_op = compute_four_dimension_verdict(
         smoke_run,
@@ -240,7 +240,7 @@ def test_r6_06_crash_attribution_controls() -> None:
         assertion_results=[
             AssertionResult(assertion_id="a1", type="json_field", channel="cli_output", verdict=DogfoodVerdict.PASSED, meaningful=True),
         ],
-        cleanup_receipt=CleanupReceipt(succeeded=True, cleanup_state=CleanupState.CLEANUP_CONFIRMED),
+        cleanup_receipt=CleanupReceipt(attempted=True, succeeded=True, cleanup_state=CleanupState.CLEANUP_CONFIRMED),
     )
     for kind in [
         "child_worker_crash",

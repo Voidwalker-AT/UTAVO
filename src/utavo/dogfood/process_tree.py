@@ -225,13 +225,14 @@ def verify_process_liveness(
         finally:
             kernel32.CloseHandle(h)
 
-        if expected_creation_time:
-            cur_ctime = get_process_creation_time(pid)
-            if cur_ctime is None:
-                snap = snapshot_process_table()
-                return "EXITED" if pid not in snap else "UNKNOWN_ACCESS_DENIED"
-            if cur_ctime != expected_creation_time:
-                return "PID_REUSED"
+        if not expected_creation_time:
+            return "UNKNOWN_IDENTITY"
+        cur_ctime = get_process_creation_time(pid)
+        if cur_ctime is None:
+            snap = snapshot_process_table()
+            return "EXITED" if pid not in snap else "UNKNOWN_ACCESS_DENIED"
+        if cur_ctime != expected_creation_time:
+            return "PID_REUSED"
         return "ALIVE_VERIFIED"
 
     # POSIX
@@ -241,10 +242,13 @@ def verify_process_liveness(
         return "EXITED"
     except PermissionError:
         return "UNKNOWN_ACCESS_DENIED"
-    if expected_creation_time:
-        cur_ctime = get_process_creation_time(pid)
-        if cur_ctime and cur_ctime != expected_creation_time:
-            return "PID_REUSED"
+    if not expected_creation_time:
+        return "UNKNOWN_IDENTITY"
+    cur_ctime = get_process_creation_time(pid)
+    if cur_ctime is None:
+        return "UNKNOWN_IDENTITY"
+    if cur_ctime != expected_creation_time:
+        return "PID_REUSED"
     return "ALIVE_VERIFIED"
 
 
@@ -264,6 +268,8 @@ def _terminate_single_verified_process(
         return "SKIPPED_PID_REUSED", None
     if state == "UNKNOWN_ACCESS_DENIED":
         return "ACCESS_DENIED", f"Access denied verifying pid={pid}"
+    if state == "UNKNOWN_IDENTITY":
+        return "UNVERIFIED_IDENTITY", f"Unknown creation identity for pid={pid}; refusing termination"
 
     if os.name == "nt":
         kernel32 = ctypes.windll.kernel32
@@ -317,49 +323,96 @@ def terminate_owned_process_tree(
 ) -> Dict[str, Any]:
     """Perform bounded, identity-aware bottom-up cleanup of an owned process tree.
 
-    Never kills unrelated processes or PID-reused processes.
-    Returns structured cleanup report with:
-      - owned_pids_terminated: List[int]
-      - residual_pids: List[int]
-      - unverified_pids: List[int]
-      - pid_reused_skipped: List[int]
-      - cleanup_mechanism: str
-      - cleanup_state: "CLEANUP_CONFIRMED" | "CLEANUP_FAILED" | "CLEANUP_UNCONFIRMED"
-      - errors: List[str]
-      - owned_tree_snapshot: List[Dict[str, Any]]
+    Validates original root process creation identities BEFORE any descendant
+    discovery, graceful window closure, or termination. Never manufactures
+    ownership by assigning a live creation_time to a stale/unknown PID, and
+    never terminates unrelated or unverified processes.
     """
     mechanisms: List[str] = []
     errors: List[str] = []
     terminated_pids: Set[int] = set()
     pid_reused_skipped: Set[int] = set()
+    initial_unverified_pids: Set[int] = set()
+    snapshot_failed = False
 
-    # 1. Snapshot all live descendants of known owned roots before closing
-    root_pids = list(owned_identities.keys())
+    # 1. Validate root identities FIRST before any descendant discovery or termination
+    verified_identities: Dict[int, OwnedProcessIdentity] = {}
+    for pid, ident in list(owned_identities.items()):
+        pid_i = int(pid)
+        st = verify_process_liveness(pid_i, ident.creation_time)
+        if st == "ALIVE_VERIFIED":
+            verified_identities[pid_i] = ident
+        elif st == "EXITED":
+            terminated_pids.add(pid_i)
+        elif st == "PID_REUSED":
+            pid_reused_skipped.add(pid_i)
+        else:
+            # UNKNOWN_ACCESS_DENIED or UNKNOWN_IDENTITY -> preserve as unverified, NEVER adopt descendants or kill
+            initial_unverified_pids.add(pid_i)
+            errors.append(f"Root pid={pid_i} could not be identity-verified ({st}); skipping descendant discovery and termination")
+
+    # Validate managed handles strictly (only if handle already has known identity or is verified alive)
+    verified_handles: List[Any] = []
     for h in list(managed_handles or []):
         p = getattr(h, "pid", None)
-        if p and int(p) not in root_pids:
-            root_pids.append(int(p))
-            if int(p) not in owned_identities:
-                owned_identities[int(p)] = OwnedProcessIdentity(
-                    pid=int(p),
-                    creation_time=get_process_creation_time(int(p)),
-                    executable_path=get_process_executable_path(int(p)),
-                    depth=0,
-                    role="managed_handle",
-                )
-
-    for desc in collect_descendant_identities(root_pids):
-        if desc.pid not in owned_identities:
-            owned_identities[desc.pid] = desc
+        if not p:
+            verified_handles.append(h)
+            continue
+        pid_i = int(p)
+        if pid_i in pid_reused_skipped or pid_i in initial_unverified_pids:
+            continue
+        if pid_i in verified_identities:
+            verified_handles.append(h)
+            continue
+        # Only register a managed handle that carries a recorded creation_time
+        h_ctime = getattr(h, "creation_time", None)
+        if h_ctime is None and pid_i in owned_identities:
+            h_ctime = owned_identities[pid_i].creation_time
+        st = verify_process_liveness(pid_i, h_ctime)
+        if st == "ALIVE_VERIFIED":
+            verified_identities[pid_i] = OwnedProcessIdentity(
+                pid=pid_i,
+                creation_time=h_ctime,
+                executable_path=getattr(h, "executable_path", None),
+                depth=0,
+                role="managed_handle",
+            )
+            verified_handles.append(h)
+        elif st == "EXITED":
+            terminated_pids.add(pid_i)
+            verified_handles.append(h)
+        elif st == "PID_REUSED":
+            pid_reused_skipped.add(pid_i)
         else:
-            existing = owned_identities[desc.pid]
-            if existing.creation_time is None and desc.creation_time is not None:
-                existing.creation_time = desc.creation_time
-            if desc.depth > existing.depth:
-                existing.depth = desc.depth
+            initial_unverified_pids.add(pid_i)
+            errors.append(f"Managed handle pid={pid_i} could not be identity-verified ({st})")
 
-    # 2. Optional graceful close + bounded wait
-    if graceful_close_fn is not None and owned_identities:
+    # 2. Discover descendants ONLY for identity-verified alive roots
+    verified_root_pids = list(verified_identities.keys())
+    if verified_root_pids:
+        try:
+            table = snapshot_process_table()
+        except Exception as exc:
+            snapshot_failed = True
+            errors.append(f"Process snapshot failed before descendant discovery: {exc}")
+            table = {}
+        if not snapshot_failed:
+            for desc in collect_descendant_identities(verified_root_pids, table=table):
+                if desc.pid in pid_reused_skipped or desc.pid in initial_unverified_pids:
+                    continue
+                if desc.pid not in verified_identities:
+                    if desc.creation_time is None:
+                        initial_unverified_pids.add(desc.pid)
+                        errors.append(f"Descendant pid={desc.pid} lacks creation_time; marking unverified")
+                    else:
+                        verified_identities[desc.pid] = desc
+                else:
+                    existing = verified_identities[desc.pid]
+                    if desc.depth > existing.depth:
+                        existing.depth = desc.depth
+
+    # 3. Optional graceful close + bounded wait (ONLY when verified owned processes exist)
+    if graceful_close_fn is not None and verified_identities:
         try:
             graceful_close_fn()
             mechanisms.append("graceful_window_close")
@@ -368,7 +421,7 @@ def terminate_owned_process_tree(
         deadline = time.monotonic() + max(0.0, graceful_wait_s)
         while time.monotonic() < deadline:
             any_alive = False
-            for ident in owned_identities.values():
+            for ident in verified_identities.values():
                 if verify_process_liveness(ident.pid, ident.creation_time) == "ALIVE_VERIFIED":
                     any_alive = True
                     break
@@ -376,8 +429,8 @@ def terminate_owned_process_tree(
                 break
             time.sleep(0.1)
 
-    # 3. Terminate managed handles (Job Object / POSIX process group)
-    for h in list(managed_handles or []):
+    # 4. Terminate verified managed handles (Job Object / POSIX process group)
+    for h in verified_handles:
         mech = getattr(h, "cleanup_mechanism", None)
         if mech:
             mechanisms.append(str(mech))
@@ -388,15 +441,36 @@ def terminate_owned_process_tree(
         except Exception as exc:
             errors.append(str(exc))
 
-    # 4. Re-discover any remaining descendants spawned before handle termination
-    for desc in collect_descendant_identities(list(owned_identities.keys())):
-        if desc.pid not in owned_identities:
-            owned_identities[desc.pid] = desc
+    # 5. Re-discover late descendants ONLY for still-ALIVE_VERIFIED owned PIDs
+    still_verified_parents = [
+        ident.pid
+        for ident in verified_identities.values()
+        if verify_process_liveness(ident.pid, ident.creation_time) == "ALIVE_VERIFIED"
+    ]
+    if still_verified_parents:
+        try:
+            table2 = snapshot_process_table()
+        except Exception as exc:
+            snapshot_failed = True
+            errors.append(f"Process snapshot failed during late descendant rediscovery: {exc}")
+            table2 = {}
+        if not snapshot_failed:
+            for desc in collect_descendant_identities(still_verified_parents, table=table2):
+                if desc.pid in pid_reused_skipped or desc.pid in initial_unverified_pids:
+                    continue
+                if desc.pid not in verified_identities:
+                    if desc.creation_time is None:
+                        initial_unverified_pids.add(desc.pid)
+                        errors.append(f"Late descendant pid={desc.pid} lacks creation_time; marking unverified")
+                    else:
+                        verified_identities[desc.pid] = desc
 
-    # 5. Bounded bottom-up identity-aware termination of any still-alive owned descendants/roots
-    ordered = sorted(owned_identities.values(), key=lambda x: (-x.depth, x.pid))
+    # 6. Bounded bottom-up identity-aware termination of verified owned descendants/roots ONLY
+    ordered = sorted(verified_identities.values(), key=lambda x: (-x.depth, x.pid))
     swept_any = False
     for ident in ordered:
+        if ident.pid in pid_reused_skipped or ident.pid in initial_unverified_pids:
+            continue
         outcome, err = _terminate_single_verified_process(ident.pid, ident.creation_time)
         if outcome == "TERMINATED":
             terminated_pids.add(ident.pid)
@@ -405,46 +479,57 @@ def terminate_owned_process_tree(
             terminated_pids.add(ident.pid)
         elif outcome == "SKIPPED_PID_REUSED":
             pid_reused_skipped.add(ident.pid)
-        elif outcome in {"ACCESS_DENIED", "FAILED"} and err:
+        elif outcome in {"ACCESS_DENIED", "UNVERIFIED_IDENTITY"}:
+            initial_unverified_pids.add(ident.pid)
+            if err:
+                errors.append(err)
+        elif outcome == "FAILED" and err:
             errors.append(err)
     if swept_any:
         mechanisms.append("identity_verified_descendant_sweep")
 
-    # 6. Bounded final liveness verification wait
+    # 7. Bounded final liveness verification wait (always preserving initial_unverified_pids)
     verify_deadline = time.monotonic() + min(2.0, max(0.5, terminate_timeout_s))
     residual_pids: List[int] = []
-    unverified_pids: List[int] = []
+    unverified_pids: List[int] = sorted(initial_unverified_pids)
     while True:
         residual_pids = []
-        unverified_pids = []
+        loop_unverified: Set[int] = set(initial_unverified_pids)
         for ident in ordered:
             st = verify_process_liveness(ident.pid, ident.creation_time)
             if st == "ALIVE_VERIFIED":
                 residual_pids.append(ident.pid)
-            elif st == "UNKNOWN_ACCESS_DENIED":
-                unverified_pids.append(ident.pid)
+            elif st in {"UNKNOWN_ACCESS_DENIED", "UNKNOWN_IDENTITY"}:
+                loop_unverified.add(ident.pid)
             elif st == "PID_REUSED":
                 pid_reused_skipped.add(ident.pid)
             else:
                 terminated_pids.add(ident.pid)
+        unverified_pids = sorted(loop_unverified)
         if not residual_pids or time.monotonic() >= verify_deadline:
             break
         time.sleep(0.1)
 
     if residual_pids:
         cleanup_state = "CLEANUP_FAILED"
-    elif unverified_pids:
+    elif unverified_pids or snapshot_failed:
         cleanup_state = "CLEANUP_UNCONFIRMED"
     else:
         cleanup_state = "CLEANUP_CONFIRMED"
 
+    all_snapshot = sorted(
+        list(verified_identities.values())
+        + [ident for pid, ident in owned_identities.items() if int(pid) not in verified_identities],
+        key=lambda x: (-x.depth, x.pid),
+    )
+
     return {
-        "owned_pids_terminated": sorted(terminated_pids - set(residual_pids) - set(unverified_pids)),
+        "owned_pids_terminated": sorted(terminated_pids - set(residual_pids) - set(unverified_pids) - pid_reused_skipped),
         "residual_pids": sorted(residual_pids),
         "unverified_pids": sorted(unverified_pids),
         "pid_reused_skipped": sorted(pid_reused_skipped),
         "cleanup_mechanism": ",".join(sorted(set(mechanisms))) if mechanisms else "none",
         "cleanup_state": cleanup_state,
         "errors": errors,
-        "owned_tree_snapshot": [i.to_dict() for i in ordered],
+        "owned_tree_snapshot": [i.to_dict() for i in all_snapshot],
     }

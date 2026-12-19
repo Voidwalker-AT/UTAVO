@@ -273,7 +273,7 @@ def _mk_run(assertions):
         verdict=DogfoodVerdict.PASSED,
         step_results=[StepResult(step_id="s1", action="type_text", verdict=DogfoodVerdict.PASSED)],
         assertion_results=assertions,
-        cleanup_receipt=CleanupReceipt(succeeded=True, cleanup_state=CleanupState.CLEANUP_CONFIRMED),
+        cleanup_receipt=CleanupReceipt(attempted=True, succeeded=True, cleanup_state=CleanupState.CLEANUP_CONFIRMED),
         evidence_dir="dummy",
     )
 

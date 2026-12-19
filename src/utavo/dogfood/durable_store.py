@@ -733,7 +733,7 @@ class DurableDogfoodStore:
                 residual_pids.append(pid_i)
             elif lv == "PID_REUSED":
                 pid_reused_skipped.append(pid_i)
-            elif lv in {"UNKNOWN_ACCESS_DENIED", "UNKNOWN"}:
+            elif lv in {"UNKNOWN_ACCESS_DENIED", "UNKNOWN", "UNKNOWN_IDENTITY"}:
                 unverified_pids.append(pid_i)
         ulvo_sid = status.get("ulvo_session_id")
         ulvo_check: Optional[Dict[str, Any]] = None

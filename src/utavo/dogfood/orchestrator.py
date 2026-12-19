@@ -730,13 +730,65 @@ class DogfoodOrchestrator:
             claimed_capabilities=getattr(scenario, "claimed_capabilities", None),
         )
         run.four_dimension_verdict = fdv.model_dump(mode="json")
+        # Phase U04: Establish one authoritative qualification verdict while preserving raw behavioral outcome
+        run.raw_behavioral_verdict = run.verdict
+        if run.verdict == DogfoodVerdict.PASSED:
+            _overall = fdv.overall_qualification_status.value
+            if _overall == "VERIFIED_FAIL":
+                run.verdict = DogfoodVerdict.FAILED
+                run.lifecycle_state = RunLifecycleState.FAILED
+            elif _overall in ("BLOCKED_ENVIRONMENT", "BLOCKED_EXTERNAL"):
+                run.verdict = DogfoodVerdict.BLOCKED
+                run.lifecycle_state = RunLifecycleState.BLOCKED
+            elif _overall == "NOT_EXECUTED":
+                run.verdict = DogfoodVerdict.NOT_EXECUTED
+                run.lifecycle_state = RunLifecycleState.FAILED
+            elif _overall in ("INCONCLUSIVE", "UNSUPPORTED"):
+                run.verdict = DogfoodVerdict.INCONCLUSIVE
+                run.lifecycle_state = RunLifecycleState.COMPLETED
+        # Persist immutable post-audit qualification receipts alongside evidence bundle
+        try:
+            (evidence_dir / "evidence_audit.json").write_text(
+                json.dumps(run.evidence_audit, indent=2, ensure_ascii=True, default=str),
+                encoding="utf-8",
+            )
+            (evidence_dir / "qualification_verdict.json").write_text(
+                json.dumps(
+                    {
+                        "run_id": run.run_id,
+                        "authoritative_verdict": run.verdict.value,
+                        "raw_behavioral_verdict": run.raw_behavioral_verdict.value if run.raw_behavioral_verdict else None,
+                        "four_dimension_verdict": run.four_dimension_verdict,
+                    },
+                    indent=2,
+                    ensure_ascii=True,
+                    default=str,
+                ),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+        _retained_pids = sorted(
+            set(int(p) for p in (run.cleanup_receipt.residual_pids or []) if p)
+            | set(int(p) for p in (run.cleanup_receipt.unverified_pids or []) if p)
+        )
+        _owned_idents_payload = [
+            i.to_dict() if hasattr(i, "to_dict") else i
+            for i in getattr(provider, "_owned_process_identities", {}).values()
+        ] if hasattr(provider, "_owned_process_identities") else []
         store.update_lifecycle(
             run_id,
             lifecycle_state=run.lifecycle_state,
             cleanup_state=run.cleanup_state,
-            owned_pids=run.cleanup_receipt.residual_pids,
+            owned_pids=_retained_pids,
             ulvo_session_id=run.ulvo_session_id,
             ulvo_session_status=run.cleanup_receipt.ulvo_cleanup_verdict,
+            reconciliation={
+                "owned_process_identities": _owned_idents_payload,
+                "residual_pids": list(run.cleanup_receipt.residual_pids or []),
+                "unverified_pids": list(run.cleanup_receipt.unverified_pids or []),
+                "cleanup_state": run.cleanup_state.value,
+            } if (_retained_pids or _owned_idents_payload) else None,
         )
         store.upsert_run_snapshot(run)
         return run

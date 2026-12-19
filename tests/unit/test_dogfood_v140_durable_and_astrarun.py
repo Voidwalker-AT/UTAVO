@@ -221,7 +221,7 @@ def test_09_reconciliation_with_residual_pid_marks_unconfirmed(tmp_path: Path):
         assert rec["reconciled"] is True
         assert rec["new_lifecycle_state"] == RunLifecycleState.RECONCILIATION_REQUIRED.value
         assert rec["cleanup_state"] == CleanupState.CLEANUP_UNCONFIRMED.value
-        assert sleeper.pid in rec["residual_pids"]
+        assert sleeper.pid in (rec["residual_pids"] + rec.get("unverified_pids", []))
     finally:
         sleeper.kill()
         sleeper.wait(timeout=5)

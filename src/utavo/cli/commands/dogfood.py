@@ -188,7 +188,11 @@ def run_cmd(
         typer.echo(f"Cleanup: {'OK' if run.cleanup_receipt.succeeded else 'FAILED'} | Final Verdict: {run.verdict.value}")
         for err in run.errors:
             typer.echo(f"  Error: {err}")
-    if run.verdict != DogfoodVerdict.PASSED:
+    _fdv = run.four_dimension_verdict or {}
+    _overall_4d = _fdv.get("overall_qualification_status")
+    if run.verdict != DogfoodVerdict.PASSED or (
+        _overall_4d is not None and _overall_4d not in ("VERIFIED_PASS", "COMPLETE_WITH_WARNINGS")
+    ):
         raise typer.Exit(code=1)
 
 

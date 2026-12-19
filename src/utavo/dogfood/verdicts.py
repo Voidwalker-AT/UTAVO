@@ -86,6 +86,9 @@ def compute_four_dimension_verdict(
     elif run.verdict == DogfoodVerdict.ERROR:
         beh_v = DimensionVerdict.VERIFIED_FAIL
         reasons.append("behavior: execution error")
+    elif session_mode == "observation_only":
+        beh_v = DimensionVerdict.INCONCLUSIVE
+        reasons.append("behavior: observation_only session does not constitute operational qualification")
     elif session_mode == "qualification" and not meaningful_asserts:
         beh_v = DimensionVerdict.INCONCLUSIVE
         reasons.append("behavior: no meaningful assertions evaluated in qualification mode")
@@ -130,13 +133,10 @@ def compute_four_dimension_verdict(
                     if getattr(a, "verdict", None) == DogfoodVerdict.PASSED
                 }
                 tagged_caps.discard("")
-                if tagged_caps or len(claimed_capabilities) > 1:
-                    missing_caps = [c for c in claimed_capabilities if c not in tagged_caps]
-                    if missing_caps:
-                        beh_v = DimensionVerdict.INCONCLUSIVE
-                        reasons.append(f"behavior: claimed capability/capabilities lack capability-specific passing non-smoke evidence: {missing_caps}")
-                    else:
-                        beh_v = DimensionVerdict.VERIFIED_PASS
+                missing_caps = [c for c in claimed_capabilities if c not in tagged_caps]
+                if missing_caps:
+                    beh_v = DimensionVerdict.INCONCLUSIVE
+                    reasons.append(f"behavior: claimed capability/capabilities lack capability-specific passing non-smoke evidence: {missing_caps}")
                 else:
                     beh_v = DimensionVerdict.VERIFIED_PASS
             else:
@@ -154,9 +154,12 @@ def compute_four_dimension_verdict(
         elif audit_report.get("status") == "COMPLETE_WITH_WARNINGS":
             ev_v = DimensionVerdict.COMPLETE_WITH_WARNINGS
             reasons.append(f"evidence: audit complete with {audit_report.get('warning_count', 0)} warning(s)")
-    elif not run.evidence_dir and session_mode == "qualification":
+    elif session_mode == "qualification":
         ev_v = DimensionVerdict.INCONCLUSIVE
-        reasons.append("evidence: no evidence_dir recorded")
+        if not run.evidence_dir:
+            reasons.append("evidence: no evidence_dir recorded")
+        else:
+            reasons.append("evidence: audit_report missing for recorded evidence_dir")
 
     # 4. CLEANUP dimension
     cr = run.cleanup_receipt
@@ -166,9 +169,16 @@ def compute_four_dimension_verdict(
     elif not cr.succeeded or cr.residual_pids or cr.residual_paths or cr.cleanup_state == CleanupState.CLEANUP_FAILED:
         cln_v = DimensionVerdict.VERIFIED_FAIL
         reasons.append(f"cleanup: failed or residual state present (residual_pids={len(cr.residual_pids)}, residual_paths={len(cr.residual_paths)})")
-    elif cr.cleanup_state == CleanupState.CLEANUP_UNCONFIRMED or (cr.ulvo_session_id and cr.ulvo_post_close_verified is False):
+    elif (
+        cr.cleanup_state in (CleanupState.CLEANUP_UNCONFIRMED, CleanupState.PENDING)
+        or not cr.attempted
+        or getattr(cr, "unverified_pids", None)
+        or (cr.ulvo_session_id and cr.ulvo_post_close_verified is False)
+    ):
         cln_v = DimensionVerdict.INCONCLUSIVE
-        reasons.append("cleanup: post-close cleanup unconfirmed")
+        reasons.append(
+            f"cleanup: post-close cleanup unconfirmed or pending (attempted={cr.attempted}, state={cr.cleanup_state.value}, unverified_pids={len(getattr(cr, 'unverified_pids', []) or [])})"
+        )
     else:
         cln_v = DimensionVerdict.VERIFIED_PASS
 
