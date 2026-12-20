@@ -40,7 +40,7 @@ from utavo.dogfood.windows_pointer import (
 )
 
 FIXTURE_CODE = r'''
-import json, sys, tkinter as tk
+import json, os, sys, tkinter as tk
 from pathlib import Path
 
 state_path = Path(sys.argv[1])
