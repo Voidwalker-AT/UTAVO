@@ -200,13 +200,23 @@ def run_cmd(
         ("evidence", "evidence_verdict", "evidence_integrity_verdict"),
         ("cleanup", "cleanup_verdict"),
     ):
-        _dv = next((_dims_map.get(k) for k in _aliases if _dims_map.get(k) is not None), None)
-        if isinstance(_dv, dict):
-            _dv = _dv.get("status") or _dv.get("verdict")
-        if _dv is None or str(_dv).upper() not in _pass_dim_vals:
+        _present = []
+        for _k in _aliases:
+            _raw_v = _dims_map.get(_k)
+            if _raw_v is not None:
+                if isinstance(_raw_v, dict):
+                    _raw_v = _raw_v.get("status") or _raw_v.get("verdict")
+                _present.append(str(_raw_v).upper())
+        if not _present or len(set(_present)) > 1 or any(v not in _pass_dim_vals for v in _present):
             _dims_ok = False
             break
-    if run.verdict != DogfoodVerdict.PASSED or _overall_4d not in ("VERIFIED_PASS", "COMPLETE_WITH_WARNINGS") or not _dims_ok:
+    _cleanup_receipt_ok = bool(getattr(run, "cleanup_receipt", None) is None or run.cleanup_receipt.succeeded)
+    if (
+        run.verdict != DogfoodVerdict.PASSED
+        or _overall_4d not in ("VERIFIED_PASS", "COMPLETE_WITH_WARNINGS")
+        or not _dims_ok
+        or not _cleanup_receipt_ok
+    ):
         raise typer.Exit(code=1)
 
 

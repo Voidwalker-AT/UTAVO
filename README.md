@@ -1,12 +1,11 @@
-# UTAVO
+<p align="left"><img src="docs/branding/utavo-icon-128.png" alt="UTAVO" width="72" height="72" /></p>
 
-[![Release](https://img.shields.io/badge/release-v1.4.1-blue.svg)](https://github.com/Voidwalker-AT/UTAVO/releases/tag/v1.4.1)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](docs/INSTALLATION.md)
-[![Python](https://img.shields.io/badge/python-3.12%2B-3776AB.svg)](pyproject.toml)
+# UTAVO
 
 [![Release](https://img.shields.io/github/v/release/Voidwalker-AT/UTAVO?color=7c3aed)](https://github.com/Voidwalker-AT/UTAVO/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-7c3aed.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](docs/INSTALLATION.md)
+[![Python](https://img.shields.io/badge/python-3.12%2B-3776AB.svg)](pyproject.toml)
 
 UTAVO analyzes software projects, structures module-aware verification plans, executes bounded test runs with strict verdict honesty (never marking all-skipped or empty runs as passed), and packages reproducible qualification evidence. It runs completely standalone using your standard Python environment and optionally accelerates execution when [ULVO](https://github.com/Voidwalker-AT/ULVO) is installed.
 

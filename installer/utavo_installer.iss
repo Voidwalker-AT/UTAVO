@@ -172,9 +172,11 @@ begin
         end
         else
         begin
-          SaveStringToFile(ExpandConstant('{app}\path_recovery_pending.txt'),
-            'RECOVERY_REQUIRED: PATH mutated to add ' + DirToAdd + ' but ownership metadata and rollback both failed.' + #13#10, False);
-          Log('RECOVERY_REQUIRED: PATH rollback failed; wrote path_recovery_pending.txt');
+          if SaveStringToFile(ExpandConstant('{app}\path_recovery_pending.txt'),
+            'RECOVERY_REQUIRED: PATH mutated to add ' + DirToAdd + ' but ownership metadata and rollback both failed.' + #13#10, False) then
+            Log('RECOVERY_REQUIRED: PATH rollback failed; wrote path_recovery_pending.txt')
+          else
+            Log('CRITICAL_RECOVERY_REQUIRED: PATH rollback failed AND failed to write path_recovery_pending.txt for ' + DirToAdd);
         end;
       end;
     end

@@ -4,7 +4,7 @@
   "homepage": "https://github.com/Voidwalker-AT/UTAVO",
   "license": "MIT",
   "suggest": {
-    "Python 3.11+": "main/python"
+    "Python 3.12+": "main/python"
   },
   "architecture": {
     "64bit": {
@@ -15,8 +15,9 @@
   "installer": {
     "script": [
       "$venvDir = Join-Path $dir 'venv'",
-      "$wheel = Get-ChildItem -Path $dir -Filter 'utavo-*.whl' | Select-Object -First 1",
-      "if (-not $wheel) { throw 'UTAVO wheel missing from portable archive' }",
+      "$wheels = @(Get-ChildItem -Path $dir -Filter 'utavo-1.5.0-py3-none-any.whl' -File)",
+      "if ($wheels.Count -ne 1) { throw 'Expected exact UTAVO 1.5.0 wheel in portable archive' }",
+      "$wheel = $wheels[0]",
       "python -m venv $venvDir; if ($LASTEXITCODE -ne 0) { throw 'Failed to create UTAVO venv' }",
       "$pipExe = Join-Path $venvDir 'Scripts\\pip.exe'",
       "& $pipExe install --no-cache-dir \"$($wheel.FullName)[dogfood]\"; if ($LASTEXITCODE -ne 0) { throw 'Failed to install UTAVO wheel with dogfood extras' }"

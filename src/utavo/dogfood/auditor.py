@@ -421,11 +421,22 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
             return None
 
     def _finite_number(val: Any) -> Optional[float]:
-        if val is None or isinstance(val, bool):
+        if isinstance(val, bool) or val is None:
             return None
         try:
             f = float(val)
             return f if math.isfinite(f) else None
+        except Exception:
+            return None
+
+    def _safe_pos_int(val: Any) -> Optional[int]:
+        if isinstance(val, bool) or val is None:
+            return None
+        if isinstance(val, float) and (not math.isfinite(val) or not val.is_integer()):
+            return None
+        try:
+            iv = int(val)
+            return iv if iv > 0 else None
         except Exception:
             return None
 
@@ -513,12 +524,37 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
         if not isinstance(auth_t, dict):
             _add_issue("malformed_input_dispatch_provenance", "error", f"Step {st_id} missing authorized_target object", source_rel)
             return
-        allowed_pids = set(int(p) for p in (auth_t.get("allowed_pids") or []) if p)
-        if auth_t.get("pid"):
-            allowed_pids.add(int(auth_t["pid"]))
-        auth_hwnd = auth_t.get("hwnd")
-        act_pid = act_t.get("pid") if isinstance(act_t, dict) else None
-        act_hwnd = act_t.get("hwnd") if isinstance(act_t, dict) else None
+        allowed_pids = set()
+        _raw_allowed = auth_t.get("allowed_pids")
+        if _raw_allowed is not None and not isinstance(_raw_allowed, list):
+            _add_issue("malformed_input_dispatch_provenance", "error", f"Step {st_id} authorized_target.allowed_pids must be a list", source_rel)
+        else:
+            for _p in (_raw_allowed or []):
+                _pi = _safe_pos_int(_p)
+                if _pi is None:
+                    _add_issue("invalid_process_id", "error", f"Step {st_id} has invalid PID {_p!r} in authorized_target.allowed_pids", source_rel)
+                else:
+                    allowed_pids.add(_pi)
+        _auth_pid_raw = auth_t.get("pid")
+        _auth_pid_int: Optional[int] = None
+        if _auth_pid_raw is not None:
+            _auth_pid_int = _safe_pos_int(_auth_pid_raw)
+            if _auth_pid_int is None:
+                _add_issue("invalid_process_id", "error", f"Step {st_id} has invalid authorized_target.pid ({_auth_pid_raw!r})", source_rel)
+            else:
+                allowed_pids.add(_auth_pid_int)
+        auth_hwnd_raw = auth_t.get("hwnd")
+        auth_hwnd = _safe_pos_int(auth_hwnd_raw) if auth_hwnd_raw is not None else None
+        if auth_hwnd_raw is not None and auth_hwnd is None:
+            _add_issue("invalid_window_handle", "error", f"Step {st_id} has invalid authorized_target.hwnd ({auth_hwnd_raw!r})", source_rel)
+        act_pid_raw = act_t.get("pid") if isinstance(act_t, dict) else None
+        act_pid = _safe_pos_int(act_pid_raw) if act_pid_raw is not None else None
+        if act_pid_raw is not None and act_pid is None:
+            _add_issue("invalid_process_id", "error", f"Step {st_id} has invalid actual_dispatch_target.pid ({act_pid_raw!r})", source_rel)
+        act_hwnd_raw = act_t.get("hwnd") if isinstance(act_t, dict) else None
+        act_hwnd = _safe_pos_int(act_hwnd_raw) if act_hwnd_raw is not None else None
+        if act_hwnd_raw is not None and act_hwnd is None:
+            _add_issue("invalid_window_handle", "error", f"Step {st_id} has invalid actual_dispatch_target.hwnd ({act_hwnd_raw!r})", source_rel)
         # U-R10-04: Parse timestamps strictly via ISO-8601 (never lexicographic string comparison)
         d_ts = prov.get("dispatch_timestamp_utc")
         c_ts = prov.get("completion_timestamp_utc")
@@ -540,19 +576,22 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
             _add_issue("invalid_action_timestamp", "error", f"Step {st_id} has malformed timestamp_utc ({st_ts!r})", source_rel)
 
         # U-R10-05: Cross-check action authority against run-level executable_identity (prevent self-defined authorization)
-        _run_exec_id = (run_meta.get("executable_identity") or {}) if isinstance(run_meta, dict) else {}
+        _run_exec_id = (run_meta.get("executable_identity") or run_meta.get("target_execution_identity") or {}) if isinstance(run_meta, dict) else {}
         _run_auth_pids = set()
         for _k in ("launched_pid", "launcher_pid", "pid"):
-            if _run_exec_id.get(_k):
-                try:
-                    _run_auth_pids.add(int(_run_exec_id[_k]))
-                except Exception:
-                    pass
+            _rpi = _safe_pos_int(_run_exec_id.get(_k))
+            if _rpi is not None:
+                _run_auth_pids.add(_rpi)
         for _cp in (_run_exec_id.get("child_pids") or []):
-            try:
-                _run_auth_pids.add(int(_cp))
-            except Exception:
-                pass
+            _cpi = _safe_pos_int(_cp)
+            if _cpi is not None:
+                _run_auth_pids.add(_cpi)
+        _run_auth_ct_raw = _run_exec_id.get("creation_time")
+        if _run_auth_ct_raw is None:
+            _run_auth_ct_raw = _run_exec_id.get("process_creation_time")
+        _run_auth_ct_num = _finite_number(_run_auth_ct_raw) if _run_auth_ct_raw is not None else None
+        if _run_auth_ct_raw is not None and _run_auth_ct_num is None:
+            _add_issue("invalid_process_creation_time", "error", f"run_metadata target_execution_identity has invalid creation_time ({_run_auth_ct_raw!r})", "run_metadata.json")
 
         if st_verdict == "PASSED":
             if requires_prov and (d_dt is None or c_dt is None):
@@ -577,68 +616,93 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
                     f"Step {st_id} marked PASSED without authorized_target.creation_time",
                     source_rel,
                 )
-            # U-R10-01: Reject missing actual_dispatch_target (including None!) on PASSED mutating step
-            if requires_prov and (not isinstance(act_t, dict) or (act_pid is None and act_hwnd is None)):
+            # U02: Mandatory desktop process-instance identity (NEVER accept HWND alone without valid positive PID!)
+            if requires_prov and (not isinstance(act_t, dict) or act_pid is None):
                 _add_issue(
                     "missing_actual_dispatch_target",
                     "error",
-                    f"Step {st_id} marked PASSED without actual_dispatch_target identity",
+                    f"Step {st_id} marked PASSED without valid actual_dispatch_target.pid (HWND alone is insufficient)",
                     source_rel,
                 )
-            # F05-UTAVO-02: Enforce finite non-bool process-instance creation_time equality (prevent NaN/Inf/PID reuse bypass)
-            if requires_prov and isinstance(act_t, dict) and auth_t.get("creation_time") is not None:
-                _auth_ct_num = _finite_number(auth_t.get("creation_time"))
+            if requires_prov and _is_desktop_provider and isinstance(act_t, dict) and auth_hwnd is not None and act_hwnd is None:
+                _add_issue(
+                    "missing_actual_dispatch_hwnd",
+                    "error",
+                    f"Step {st_id} marked PASSED without valid actual_dispatch_target.hwnd",
+                    source_rel,
+                )
+            # U02 + U03: Enforce finite non-bool creation_time equality AND cross-check against independent run-level authority
+            if requires_prov and isinstance(act_t, dict):
+                _auth_ct_raw = auth_t.get("creation_time")
                 _act_ct = act_t.get("creation_time")
-                if _auth_ct_num is None:
+                _auth_ct_num = _finite_number(_auth_ct_raw) if _auth_ct_raw is not None else None
+                _act_ct_num = _finite_number(_act_ct) if _act_ct is not None else None
+                if _auth_ct_raw is not None and _auth_ct_num is None:
                     _add_issue(
                         "invalid_process_creation_time",
                         "error",
-                        f"Step {st_id} has non-finite or invalid authorized_target.creation_time ({auth_t.get('creation_time')!r})",
+                        f"Step {st_id} has non-finite or invalid authorized_target.creation_time ({_auth_ct_raw!r})",
                         source_rel,
                     )
-                elif _act_ct is None:
+                if _act_ct is not None and _act_ct_num is None:
+                    _add_issue(
+                        "invalid_process_creation_time",
+                        "error",
+                        f"Step {st_id} has non-finite or invalid actual_dispatch_target.creation_time ({_act_ct!r})",
+                        source_rel,
+                    )
+                elif _auth_ct_num is not None and _act_ct is None:
                     _add_issue(
                         "missing_actual_creation_time",
                         "error",
                         f"Step {st_id} marked PASSED without actual_dispatch_target.creation_time",
                         source_rel,
                     )
-                else:
-                    _act_ct_num = _finite_number(_act_ct)
-                    if _act_ct_num is None:
-                        _add_issue(
-                            "invalid_process_creation_time",
-                            "error",
-                            f"Step {st_id} has non-finite or invalid actual_dispatch_target.creation_time ({_act_ct!r})",
-                            source_rel,
-                        )
-                    elif abs(_act_ct_num - _auth_ct_num) > 1.0:
-                        _add_issue(
-                            "process_creation_time_mismatch",
-                            "error",
-                            f"Step {st_id} actual_dispatch_target.creation_time ({_act_ct}) != authorized_target.creation_time ({auth_t['creation_time']})",
-                            source_rel,
-                        )
-            # F05-UTAVO-03: Validate dispatch timestamp falls within run [started_at, finished_at] interval when present
-            _disp_ts_raw = prov.get("dispatch_timestamp") or prov.get("timestamp_utc")
-            if _disp_ts_raw is not None:
-                _disp_dt = _parse_iso_dt(_disp_ts_raw)
-                if _disp_dt is None:
+                elif _auth_ct_num is not None and _act_ct_num is not None and abs(_act_ct_num - _auth_ct_num) > 1.0:
                     _add_issue(
-                        "invalid_dispatch_timestamp",
+                        "process_creation_time_mismatch",
                         "error",
-                        f"Step {st_id} has unparseable dispatch timestamp ({_disp_ts_raw!r})",
+                        f"Step {st_id} actual_dispatch_target.creation_time ({_act_ct}) != authorized_target.creation_time ({_auth_ct_raw})",
                         source_rel,
                     )
-                elif _run_start_dt is not None and _run_end_dt is not None:
-                    _skew = timedelta(seconds=2)
-                    if _disp_dt < (_run_start_dt - _skew) or _disp_dt > (_run_end_dt + _skew):
+                if _run_auth_ct_num is not None:
+                    if _act_ct_num is None or abs(_act_ct_num - _run_auth_ct_num) > 1.0:
                         _add_issue(
-                            "dispatch_outside_run_interval",
+                            "independent_process_authority_mismatch",
                             "error",
-                            f"Step {st_id} dispatch timestamp {_disp_ts_raw} falls outside run interval [{run_meta.get('started_at')}, {run_meta.get('finished_at')}]",
+                            f"Step {st_id} actual_dispatch_target.creation_time ({_act_ct!r}) contradicts independent run launch creation_time ({_run_auth_ct_num})",
                             source_rel,
                         )
+                    if _auth_ct_num is not None and abs(_auth_ct_num - _run_auth_ct_num) > 1.0:
+                        _add_issue(
+                            "independent_process_authority_mismatch",
+                            "error",
+                            f"Step {st_id} authorized_target.creation_time ({_auth_ct_raw!r}) contradicts independent run launch creation_time ({_run_auth_ct_num})",
+                            source_rel,
+                        )
+            # U01: Validate canonical Flight Recorder timestamps (dispatch_timestamp_utc, completion_timestamp_utc) inside run [started_at, finished_at]
+            for _ts_field, _ts_raw in (
+                ("dispatch_timestamp_utc", prov.get("dispatch_timestamp_utc") or prov.get("dispatch_timestamp")),
+                ("completion_timestamp_utc", prov.get("completion_timestamp_utc")),
+            ):
+                if _ts_raw is not None:
+                    _ts_dt = _parse_iso_dt(_ts_raw)
+                    if _ts_dt is None:
+                        _add_issue(
+                            "invalid_dispatch_timestamp",
+                            "error",
+                            f"Step {st_id} has unparseable {_ts_field} ({_ts_raw!r})",
+                            source_rel,
+                        )
+                    elif _run_start_dt is not None and _run_end_dt is not None:
+                        _skew = timedelta(seconds=2)
+                        if _ts_dt < (_run_start_dt - _skew) or _ts_dt > (_run_end_dt + _skew):
+                            _add_issue(
+                                "dispatch_outside_run_interval",
+                                "error",
+                                f"Step {st_id} {_ts_field} ({_ts_raw}) falls outside run interval [{run_meta.get('started_at')}, {run_meta.get('finished_at')}]",
+                                source_rel,
+                            )
             if prov.get("shortcut_authority") == "UNAUTHORIZED_GLOBAL_ACTION":
                 _add_issue(
                     "unauthorized_global_shortcut_passed",
@@ -646,29 +710,28 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
                     f"Step {st_id} marked PASSED despite UNAUTHORIZED_GLOBAL_ACTION",
                     source_rel,
                 )
-            if allowed_pids and act_pid and int(act_pid) not in allowed_pids:
+            if allowed_pids and act_pid is not None and act_pid not in allowed_pids:
                 _add_issue(
                     "unauthorized_dispatch_target",
                     "error",
                     f"Step {st_id} marked PASSED despite actual_dispatch_target pid={act_pid} not in authorized_pids={sorted(allowed_pids)}",
                     source_rel,
                 )
-            # U-R10-05: Action receipt cannot self-authorize a PID outside run-level launched process lineage
-            if _run_auth_pids and act_pid and int(act_pid) not in _run_auth_pids:
+            if _run_auth_pids and act_pid is not None and act_pid not in _run_auth_pids:
                 _add_issue(
                     "self_defined_authorization_rejected",
                     "error",
                     f"Step {st_id} actual_dispatch_target pid={act_pid} is not in authoritative run launched lineage {sorted(_run_auth_pids)}",
                     source_rel,
                 )
-            if _run_auth_pids and auth_t.get("pid") and int(auth_t["pid"]) not in _run_auth_pids:
+            if _run_auth_pids and _auth_pid_int is not None and _auth_pid_int not in _run_auth_pids:
                 _add_issue(
                     "self_defined_authorization_rejected",
                     "error",
-                    f"Step {st_id} authorized_target pid={auth_t['pid']} contradicts authoritative run launched lineage {sorted(_run_auth_pids)}",
+                    f"Step {st_id} authorized_target pid={_auth_pid_int} contradicts authoritative run launched lineage {sorted(_run_auth_pids)}",
                     source_rel,
                 )
-            if auth_hwnd and act_hwnd and int(auth_hwnd) != int(act_hwnd):
+            if auth_hwnd is not None and act_hwnd is not None and auth_hwnd != act_hwnd:
                 _add_issue(
                     "unauthorized_dispatch_hwnd",
                     "error",
