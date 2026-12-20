@@ -9,7 +9,7 @@ Commands:
   - utavo
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.5.0/UTAVO-Setup-1.5.0-x64.exe
-    InstallerSha256: PENDING_RELEASE_ARTIFACT_SHA256
+    InstallerUrl: https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.5.0/UTAVO-v1.5.0-windows-x64-setup.exe
+    InstallerSha256: 967E99E039FE38E6EA5E18E1A209F3340E4BD530D7847F9CDFCDF15B58C9C3CD
 ManifestType: installer
 ManifestVersion: 1.9.0
