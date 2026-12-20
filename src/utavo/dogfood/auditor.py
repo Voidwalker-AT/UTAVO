@@ -947,6 +947,8 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
     run_id_meta = str(run_meta.get("run_id") or "") if isinstance(run_meta, dict) else ""
     ptr_steps_seen = 0
     ptr_ok = True
+    explicit_hold_active = False
+    unresolved_hold_step = None
     for sdir in step_dirs:
         act_f = sdir / "action.json"
         if not act_f.is_file():
@@ -1030,11 +1032,24 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
             if not prov.get("cancellation_state"):
                 _add_issue("missing_pointer_cancellation_state", "error", f"Pointer step {sdir.name} missing cancellation_state", f"steps/{sdir.name}/action.json")
                 ptr_ok = False
+        if iact == "mouse_down":
+            explicit_hold_active = True
+        elif iact == "mouse_up":
+            explicit_hold_active = False
         hs = prov.get("held_state_after") or {}
         if hs and (hs.get("held_buttons") or hs.get("held_keys")):
-            if iact != "mouse_down":
+            if iact == "mouse_down" or (explicit_hold_active and iact in {"move_pointer", "hover", "observe_pointer"}):
+                unresolved_hold_step = (sdir.name, hs)
+            else:
                 _add_issue("stuck_pointer_input_state", "error", f"Pointer step {sdir.name} left held input state: {hs}", f"steps/{sdir.name}/action.json")
                 ptr_ok = False
+                unresolved_hold_step = None
+        else:
+            unresolved_hold_step = None
+    if unresolved_hold_step is not None:
+        sname, shs = unresolved_hold_step
+        _add_issue("stuck_pointer_input_state", "error", f"Run ended with unreleased held input state after {sname}: {shs}", f"steps/{sname}/action.json")
+        ptr_ok = False
     checks["pointer_provenance"] = ("COMPLETE" if ptr_ok else "INVALID") if ptr_steps_seen > 0 else "NOT_APPLICABLE"
 
     # 7b. UTAVO v1.5.0 anti-fabrication & consistency checks

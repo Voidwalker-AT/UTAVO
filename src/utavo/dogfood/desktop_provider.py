@@ -1472,6 +1472,22 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                     dx_val = -abs(amt)
                 elif direction == "right":
                     dx_val = abs(amt)
+            ok_ptr_pre, err_ptr_pre, v_ptr_pre, ptr_input_prov = self._preflight_input_containment(
+                action=step.action,
+                require_foreground=bool(step.params.get("require_foreground", True)),
+                shortcut_authority=None,
+            )
+            if not ok_ptr_pre:
+                return _mk(
+                    v_ptr_pre or DogfoodVerdict.BLOCKED,
+                    obs={
+                        "ok": False,
+                        "dispatch_mode": "physical_pointer",
+                        "focus_blocked": (v_ptr_pre == DogfoodVerdict.BLOCKED),
+                        "input_dispatch_provenance": ptr_input_prov,
+                    },
+                    err=err_ptr_pre,
+                )
             pres = self._pointer.execute_pointer_operation(
                 operation=_native_pointer_op,
                 hwnd=hwnd,
@@ -1553,8 +1569,51 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                 "cleanup_release": pres.get("cleanup_release"),
                 "visual_changed": vis_changed,
             }
+            # Populate canonical input_dispatch_provenance from real dispatch/completion state
+            ptr_input_prov["dispatch_timestamp_utc"] = pres.get("dispatch_timestamp_utc") or ptr_input_prov.get("dispatch_timestamp_utc")
+            ptr_input_prov["completion_timestamp_utc"] = pres.get("completion_timestamp_utc") or utc_now_iso()
+            ptr_input_prov["input_origin"] = pres.get("input_origin", INPUT_ORIGIN_UTAVO)
+            ptr_input_prov["cancellation_state"] = cstate
+            if os.name == "nt":
+                import ctypes
+                from ctypes import wintypes
+                _u32 = ctypes.windll.user32
+                _post_hwnd = int(_u32.GetForegroundWindow() or 0)
+                _post_pid = 0
+                if _post_hwnd:
+                    _pv = wintypes.DWORD(0)
+                    _u32.GetWindowThreadProcessId(wintypes.HWND(_post_hwnd), ctypes.byref(_pv))
+                    _post_pid = int(_pv.value)
+                if _post_hwnd or _post_pid:
+                    ptr_input_prov["actual_dispatch_target"] = {
+                        "hwnd": _post_hwnd if _post_hwnd else None,
+                        "pid": _post_pid if _post_pid else None,
+                        "creation_time": get_process_creation_time(_post_pid) if _post_pid else None,
+                    }
+            _p_act = ptr_input_prov.get("actual_dispatch_target") or {}
+            _p_act_pid = _p_act.get("pid")
+            _p_auth_pids = (ptr_input_prov.get("authorized_target") or {}).get("allowed_pids") or []
+            if cstate in {"CANCELLED", "OPERATOR_INTERRUPTED"}:
+                ptr_input_prov["recovery_decision"] = "ABORTED_FAIL_CLOSED"
+                ptr_input_prov["observable_outcome"] = cstate
+                ptr_input_prov["provenance_status"] = "VERIFIED" if ptr_input_prov.get("actual_dispatch_target") else "UNKNOWN"
+            elif pres.get("ok"):
+                if _p_act_pid is not None and _p_auth_pids and int(_p_act_pid) not in {int(p) for p in _p_auth_pids}:
+                    ptr_input_prov["focus_loss_event"] = True
+                    ptr_input_prov["recovery_decision"] = "ABORT_UNAUTHORIZED_DISPATCH"
+                    ptr_input_prov["observable_outcome"] = "UNAUTHORIZED_DISPATCH_TARGET"
+                    ptr_input_prov["provenance_status"] = "CONTRADICTORY"
+                    pres["ok"] = False
+                    pres["error"] = f"Fail-closed pointer containment: post-dispatch pid={_p_act_pid} not in authorized_pids={_p_auth_pids}"
+                else:
+                    ptr_input_prov["observable_outcome"] = "DISPATCHED_TO_AUTHORIZED_TARGET"
+                    ptr_input_prov["provenance_status"] = "VERIFIED" if ptr_input_prov.get("actual_dispatch_target") else "UNKNOWN"
+            else:
+                ptr_input_prov["observable_outcome"] = "DISPATCH_FAILED"
+                ptr_input_prov["provenance_status"] = "UNKNOWN"
             pres["dispatch_mode"] = "physical_pointer"
             pres["pointer_provenance"] = prov
+            pres["input_dispatch_provenance"] = ptr_input_prov
             self._last_observation["pointer"] = pres
             if pres.get("cancellation_state") in {"CANCELLED", "OPERATOR_INTERRUPTED"}:
                 return _mk(DogfoodVerdict.CANCELLED, obs=pres, err=str(pres.get("error") or "Pointer action interrupted"))
