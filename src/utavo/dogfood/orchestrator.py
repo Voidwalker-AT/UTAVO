@@ -709,12 +709,38 @@ class DogfoodOrchestrator:
                 executable_path=str(b_exe) if b_exe else None,
                 executable_sha256=compute_file_sha256(Path(b_exe)) if b_exe and Path(b_exe).is_file() else None,
             )
+            exp_sha_norm = (scenario.target.executable_sha256 or "").strip().lower()
+            launcher_sha_norm = (run.launcher_executable_sha256 or "").strip().lower()
+            same_basename_child_handoff = bool(
+                run.launcher_pid
+                and run.launcher_executable
+                and launcher_sha_norm
+                and exp_sha_norm
+                and launcher_sha_norm == exp_sha_norm
+                and b_pid
+                and int(b_pid) in (run.child_pids or [])
+                and b_exe
+                and Path(str(b_exe)).name.lower() == Path(str(run.launcher_executable)).name.lower()
+            )
+            if same_basename_child_handoff:
+                prov_launcher = ProcessIdentityRecord(
+                    pid=int(run.launcher_pid or 0),
+                    executable_path=str(run.launcher_executable),
+                    executable_sha256=run.launcher_executable_sha256,
+                )
+                prov_chain = [int(run.launcher_pid or 0), int(b_pid or 0)]
+                prov_window_owner = None
+            else:
+                prov_launcher = rec if b_pid else None
+                prov_chain = []
+                prov_window_owner = rec if b_hwnd else None
             run.application_provenance = verify_application_provenance(
                 expected_executable=scenario.target.executable,
                 expected_sha256=scenario.target.executable_sha256,
-                launcher=rec if b_pid else None,
-                window_owner=rec if b_hwnd else None,
+                launcher=prov_launcher,
+                window_owner=prov_window_owner,
                 hwnd=b_hwnd,
+                parent_child_chain=prov_chain,
                 session_mode=scenario.execution.session_mode,
             ).model_dump(mode="json")
         persist_run_evidence(evidence_dir, scenario, run, before_snapshots, {"cleanup": run.cleanup_receipt.model_dump(mode="json")})

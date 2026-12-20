@@ -72,6 +72,7 @@ include = ["utavo*"]
 python_files = ["test_*.py", "*_test.py"]
 addopts = "-v --tb=short"
 testpaths = ["tests/unit", "tests/integration"]
+norecursedirs = ["tests/fixtures", ".git", "build", "dist", ".venv"]
 pythonpath = ["src", "tests"]
 
 [tool.mypy]
