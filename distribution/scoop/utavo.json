@@ -1,0 +1,46 @@
+{
+  "version": "1.5.0",
+  "description": "UTAVO - Unified Testing, Auditing, Verification and Qualification Orchestrator",
+  "homepage": "https://github.com/Voidwalker-AT/UTAVO",
+  "license": "MIT",
+  "suggest": {
+    "Python 3.11+": "main/python"
+  },
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.5.0/utavo-1.5.0-windows-portable.zip",
+      "hash": "PENDING_RELEASE_ARTIFACT_SHA256"
+    }
+  },
+  "installer": {
+    "script": [
+      "$venvDir = Join-Path $dir 'venv'",
+      "$wheel = Get-ChildItem -Path $dir -Filter 'utavo-*.whl' | Select-Object -First 1",
+      "if (-not $wheel) { throw 'UTAVO wheel missing from portable archive' }",
+      "python -m venv $venvDir; if ($LASTEXITCODE -ne 0) { throw 'Failed to create UTAVO venv' }",
+      "$pipExe = Join-Path $venvDir 'Scripts\\pip.exe'",
+      "& $pipExe install --no-cache-dir \"$($wheel.FullName)[dogfood]\"; if ($LASTEXITCODE -ne 0) { throw 'Failed to install UTAVO wheel with dogfood extras' }"
+    ]
+  },
+  "bin": [
+    [
+      "venv\\Scripts\\utavo.exe",
+      "utavo"
+    ]
+  ],
+  "shortcuts": [
+    [
+      "venv\\Scripts\\utavo.exe",
+      "UTAVO Workbench",
+      "workbench"
+    ]
+  ],
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/Voidwalker-AT/UTAVO/releases/download/v$version/utavo-$version-windows-portable.zip"
+      }
+    }
+  }
+}

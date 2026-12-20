@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -366,12 +368,69 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
     _timeline_obj, _timeline_err = _load_json(evidence_dir / "timeline.json") if (evidence_dir / "timeline.json").is_file() else (None, None)
     _summary_obj, _summary_err = _load_json(evidence_dir / "summary.json") if (evidence_dir / "summary.json").is_file() else (None, None)
 
-    _is_desktop_provider = False
+    # F05-UTAVO-01: Authoritative desktop provider detection across provider_identity.json,
+    # run_metadata.json, and scenario.json (missing provider_identity.json must NEVER disable checks)
+    _prov_file_desktop = False
     if isinstance(_prov_obj, dict):
         for _k in ("interaction_provider", "provider_name", "execution_backend", "backend"):
             if str(_prov_obj.get(_k, "")).lower() in _DESKTOP_PROVIDERS:
-                _is_desktop_provider = True
+                _prov_file_desktop = True
                 break
+    _meta_desktop = False
+    if isinstance(run_meta, dict):
+        _rm_pi = run_meta.get("provider_identity") if isinstance(run_meta.get("provider_identity"), dict) else {}
+        for _cand in (
+            _rm_pi.get("interaction_provider"),
+            _rm_pi.get("provider_name"),
+            _rm_pi.get("execution_backend"),
+            _rm_pi.get("backend"),
+            run_meta.get("provider"),
+            run_meta.get("backend"),
+        ):
+            if str(_cand or "").lower() in _DESKTOP_PROVIDERS:
+                _meta_desktop = True
+                break
+    _scen_desktop = False
+    if isinstance(_scenario_obj, dict):
+        _sc_exec = _scenario_obj.get("execution") if isinstance(_scenario_obj.get("execution"), dict) else {}
+        if str(_sc_exec.get("provider", "")).lower() in _DESKTOP_PROVIDERS:
+            _scen_desktop = True
+    _is_desktop_provider = _prov_file_desktop or _meta_desktop or _scen_desktop
+    _has_rm_prov = isinstance(run_meta, dict) and isinstance(run_meta.get("provider_identity"), dict) and bool(run_meta.get("provider_identity"))
+    if _scen_desktop and _prov_obj is None and not _has_rm_prov and (evidence_dir / "run_metadata.json").is_file():
+        _add_issue(
+            "missing_provider_identity",
+            "error",
+            "Desktop run is missing provider_identity in both provider_identity.json and run_metadata.json (fail-closed: desktop provenance checks remain enforced)",
+            "provider_identity.json",
+        )
+    elif (_meta_desktop or _scen_desktop) and isinstance(_prov_obj, dict) and not _prov_file_desktop:
+        _add_issue(
+            "conflicting_provider_identity",
+            "error",
+            "provider_identity.json conflicts with desktop provider declared in run_metadata.json/scenario.json",
+            "provider_identity.json",
+        )
+
+    def _parse_iso_dt(val: Any) -> Optional[datetime]:
+        if not isinstance(val, str) or not val.strip():
+            return None
+        try:
+            return datetime.fromisoformat(val.strip().replace("Z", "+00:00"))
+        except Exception:
+            return None
+
+    def _finite_number(val: Any) -> Optional[float]:
+        if val is None or isinstance(val, bool):
+            return None
+        try:
+            f = float(val)
+            return f if math.isfinite(f) else None
+        except Exception:
+            return None
+
+    _run_start_dt = _parse_iso_dt((run_meta or {}).get("started_at")) if isinstance(run_meta, dict) else None
+    _run_end_dt = _parse_iso_dt((run_meta or {}).get("finished_at")) if isinstance(run_meta, dict) else None
 
     _expected_run_id = None
     for _src_obj in (_summary_obj, _timeline_obj):
@@ -526,10 +585,18 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
                     f"Step {st_id} marked PASSED without actual_dispatch_target identity",
                     source_rel,
                 )
-            # U-R10-02: Enforce process-instance creation_time equality (prevent PID reuse false green)
+            # F05-UTAVO-02: Enforce finite non-bool process-instance creation_time equality (prevent NaN/Inf/PID reuse bypass)
             if requires_prov and isinstance(act_t, dict) and auth_t.get("creation_time") is not None:
+                _auth_ct_num = _finite_number(auth_t.get("creation_time"))
                 _act_ct = act_t.get("creation_time")
-                if _act_ct is None:
+                if _auth_ct_num is None:
+                    _add_issue(
+                        "invalid_process_creation_time",
+                        "error",
+                        f"Step {st_id} has non-finite or invalid authorized_target.creation_time ({auth_t.get('creation_time')!r})",
+                        source_rel,
+                    )
+                elif _act_ct is None:
                     _add_issue(
                         "missing_actual_creation_time",
                         "error",
@@ -537,19 +604,39 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
                         source_rel,
                     )
                 else:
-                    try:
-                        if abs(float(_act_ct) - float(auth_t["creation_time"])) > 1.0:
-                            _add_issue(
-                                "process_creation_time_mismatch",
-                                "error",
-                                f"Step {st_id} actual_dispatch_target.creation_time ({_act_ct}) != authorized_target.creation_time ({auth_t['creation_time']})",
-                                source_rel,
-                            )
-                    except Exception:
+                    _act_ct_num = _finite_number(_act_ct)
+                    if _act_ct_num is None:
+                        _add_issue(
+                            "invalid_process_creation_time",
+                            "error",
+                            f"Step {st_id} has non-finite or invalid actual_dispatch_target.creation_time ({_act_ct!r})",
+                            source_rel,
+                        )
+                    elif abs(_act_ct_num - _auth_ct_num) > 1.0:
                         _add_issue(
                             "process_creation_time_mismatch",
                             "error",
-                            f"Step {st_id} has non-numeric creation_time ({_act_ct!r})",
+                            f"Step {st_id} actual_dispatch_target.creation_time ({_act_ct}) != authorized_target.creation_time ({auth_t['creation_time']})",
+                            source_rel,
+                        )
+            # F05-UTAVO-03: Validate dispatch timestamp falls within run [started_at, finished_at] interval when present
+            _disp_ts_raw = prov.get("dispatch_timestamp") or prov.get("timestamp_utc")
+            if _disp_ts_raw is not None:
+                _disp_dt = _parse_iso_dt(_disp_ts_raw)
+                if _disp_dt is None:
+                    _add_issue(
+                        "invalid_dispatch_timestamp",
+                        "error",
+                        f"Step {st_id} has unparseable dispatch timestamp ({_disp_ts_raw!r})",
+                        source_rel,
+                    )
+                elif _run_start_dt is not None and _run_end_dt is not None:
+                    _skew = timedelta(seconds=2)
+                    if _disp_dt < (_run_start_dt - _skew) or _disp_dt > (_run_end_dt + _skew):
+                        _add_issue(
+                            "dispatch_outside_run_interval",
+                            "error",
+                            f"Step {st_id} dispatch timestamp {_disp_ts_raw} falls outside run interval [{run_meta.get('started_at')}, {run_meta.get('finished_at')}]",
                             source_rel,
                         )
             if prov.get("shortcut_authority") == "UNAUTHORIZED_GLOBAL_ACTION":

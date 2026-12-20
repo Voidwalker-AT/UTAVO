@@ -162,7 +162,21 @@ begin
     begin
       if (not RegWriteDWordValue(HKCU, InstallerStateKey, 'PathOwnedByInstaller', 1)) or
          (not RegWriteStringValue(HKCU, InstallerStateKey, 'OwnedPathDir', NormTarget)) then
-        Log('WARNING: Failed to persist PATH ownership metadata for ' + NormTarget);
+      begin
+        Log('ERROR: Failed to persist PATH ownership metadata for ' + NormTarget + '; rolling back HKCU\Environment\Path');
+        if RegWriteExpandStringValue(HKCU, 'Environment', 'Path', CurrentPath) then
+        begin
+          RegWriteDWordValue(HKCU, InstallerStateKey, 'PathOwnedByInstaller', 0);
+          RegWriteStringValue(HKCU, InstallerStateKey, 'OwnedPathDir', '');
+          Log('PATH rolled back cleanly after ownership metadata persistence failure.');
+        end
+        else
+        begin
+          SaveStringToFile(ExpandConstant('{app}\path_recovery_pending.txt'),
+            'RECOVERY_REQUIRED: PATH mutated to add ' + DirToAdd + ' but ownership metadata and rollback both failed.' + #13#10, False);
+          Log('RECOVERY_REQUIRED: PATH rollback failed; wrote path_recovery_pending.txt');
+        end;
+      end;
     end
     else
     begin

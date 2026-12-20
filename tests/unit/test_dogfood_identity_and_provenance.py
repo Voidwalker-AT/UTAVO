@@ -488,7 +488,7 @@ def test_phase4_unexpected_disappearance_and_missing_state_warnings(tmp_path: Pa
         ev_warn,
         sc_dict,
         screenshots=[],
-        step_files={"001-click": {"action.json": {"intended_action": "click", "verdict": "PASSED"}}},
+        step_files={"001-click": {"action.json": {"intended_action": "click", "verdict": "PASSED", "input_dispatch_provenance": {"provenance_status": "VERIFIED", "authorized_target": {"pid": 100, "hwnd": 200, "creation_time": 1700000000.0}, "actual_dispatch_target": {"pid": 100, "hwnd": 200, "creation_time": 1700000000.0}, "dispatch_timestamp_utc": "2026-12-20T00:00:01+00:00", "completion_timestamp_utc": "2026-12-20T00:00:02+00:00"}}}},
     )
     a_warn = audit_run_evidence(ev_warn)
     assert a_warn["status"] == "COMPLETE_WITH_WARNINGS"

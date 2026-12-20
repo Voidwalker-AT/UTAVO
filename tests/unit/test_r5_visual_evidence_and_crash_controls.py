@@ -98,7 +98,7 @@ def _build_minimal_bundle(
         encoding="utf-8",
     )
     (ev / "steps" / "001_step1" / "action.json").write_text(
-        json.dumps({"step_id": "step1", "intended_action": "click", "verdict": "PASSED"}),
+        json.dumps({"step_id": "step1", "intended_action": "click", "verdict": "PASSED", "input_dispatch_provenance": {"provenance_status": "VERIFIED", "authorized_target": {"pid": 100, "hwnd": 200, "creation_time": 1700000000.0}, "actual_dispatch_target": {"pid": 100, "hwnd": 200, "creation_time": 1700000000.0}, "dispatch_timestamp_utc": "2026-12-20T00:00:01+00:00", "completion_timestamp_utc": "2026-12-20T00:00:02+00:00"}}),
         encoding="utf-8",
     )
     (ev / "assertions.json").write_text(

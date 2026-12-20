@@ -853,7 +853,8 @@ if ($op -eq 'type_text') {
         }
         [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
     }
-    @{ ok = $true; method = 'FocusSendKeysChunked'; hwnd = $winHwnd; typed_length = $txt.Length; dispatched_chars = $dispatched; submitted = [bool]$req.submit; foreground_hwnd = $fgRes2.foreground_hwnd; foreground_pid = $fgRes2.foreground_pid } | ConvertTo-Json -Compress
+    $fgPost = Assert-TargetForeground $winHwnd $targetPid $false
+    @{ ok = $true; method = 'FocusSendKeysChunked'; hwnd = $winHwnd; typed_length = $txt.Length; dispatched_chars = $dispatched; submitted = [bool]$req.submit; foreground_hwnd = $fgRes2.foreground_hwnd; foreground_pid = $fgRes2.foreground_pid; post_dispatch_foreground_hwnd = $fgPost.foreground_hwnd; post_dispatch_foreground_pid = $fgPost.foreground_pid; focus_lost_after_dispatch = (-not $fgPost.ok) } | ConvertTo-Json -Compress
     exit 0
 }
 
@@ -886,7 +887,8 @@ if ($op -eq 'send_keys') {
         [System.Windows.Forms.SendKeys]::SendWait($sk)
         if ($rep -gt 1) { Start-Sleep -Milliseconds 40 }
     }
-    @{ ok = $true; method = if ($allowGlobal) { 'DeclaredGlobalActivation' } else { 'FocusSendKeys' }; hwnd = $winHwnd; sendkeys = $sk; repeat = $rep; foreground_hwnd = $fgHwndOut; foreground_pid = $fgPidOut } | ConvertTo-Json -Compress
+    $fgPostKeys = if (-not $allowGlobal) { Assert-TargetForeground $winHwnd $targetPid $false } else { @{ ok = $true; foreground_hwnd = 0; foreground_pid = 0 } }
+    @{ ok = $true; method = if ($allowGlobal) { 'DeclaredGlobalActivation' } else { 'FocusSendKeys' }; hwnd = $winHwnd; sendkeys = $sk; repeat = $rep; foreground_hwnd = $fgHwndOut; foreground_pid = $fgPidOut; post_dispatch_foreground_hwnd = $fgPostKeys.foreground_hwnd; post_dispatch_foreground_pid = $fgPostKeys.foreground_pid; focus_lost_after_dispatch = (-not $fgPostKeys.ok) } | ConvertTo-Json -Compress
     exit 0
 }
 
