@@ -66,11 +66,22 @@ def test_01_run_persisted_before_first_side_effect(tmp_path: Path):
     run_id = "dfrun-t01"
     t = threading.Thread(target=svc.run_scenario, kwargs={"scenario_id": "t01-sc", "run_id": run_id, "disposable_base": tmp_path / "disp"})
     t.start()
-    time.sleep(0.35)
-    con = sqlite3.connect(str(db_path))
-    r_run = con.execute("SELECT run_id, verdict FROM dogfood_runs WHERE run_id = ?", (run_id,)).fetchone()
-    r_lc = con.execute("SELECT lifecycle_state, worker_pid FROM dogfood_run_lifecycle WHERE run_id = ?", (run_id,)).fetchone()
-    con.close()
+    r_run = None
+    r_lc = None
+    deadline = time.monotonic() + 1.35
+    while time.monotonic() < deadline:
+        if db_path.exists():
+            con = sqlite3.connect(str(db_path))
+            try:
+                r_run = con.execute("SELECT run_id, verdict FROM dogfood_runs WHERE run_id = ?", (run_id,)).fetchone()
+                r_lc = con.execute("SELECT lifecycle_state, worker_pid FROM dogfood_run_lifecycle WHERE run_id = ?", (run_id,)).fetchone()
+            except sqlite3.OperationalError:
+                pass
+            finally:
+                con.close()
+        if r_run is not None and r_lc is not None:
+            break
+        time.sleep(0.05)
     t.join(timeout=10)
     assert r_run is not None
     assert r_lc is not None and r_lc[0] in {"STARTING", "RUNNING"} and r_lc[1] == os.getpid()

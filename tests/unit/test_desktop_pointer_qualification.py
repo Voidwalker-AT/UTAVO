@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 import time
@@ -62,7 +63,9 @@ state = {
 }
 
 def save():
-    state_path.write_text(json.dumps(state), encoding="utf-8")
+    _tmp = state_path.with_suffix(".tmp")
+    _tmp.write_text(json.dumps(state), encoding="utf-8")
+    os.replace(_tmp, state_path)
 
 import ctypes
 try:
