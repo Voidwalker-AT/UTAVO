@@ -4,8 +4,9 @@
 
 [![Release](https://img.shields.io/github/v/release/Voidwalker-AT/UTAVO?color=7c3aed)](https://github.com/Voidwalker-AT/UTAVO/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-7c3aed.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](docs/INSTALLATION.md)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20x64%20CLI-lightgrey.svg)](docs/INSTALLATION.md)
 [![Python](https://img.shields.io/badge/python-3.12%2B-3776AB.svg)](pyproject.toml)
+[![M8ven Score](https://m8ven.ai/badge/mcp/voidwalker-at/utavo)](https://m8ven.ai/mcp/voidwalker-at/utavo?s=readme)
 
 UTAVO analyzes software projects, structures module-aware verification plans, executes bounded test runs with strict verdict honesty (never marking all-skipped or empty runs as passed), and packages reproducible qualification evidence. It runs completely standalone using your standard Python environment and optionally accelerates execution when [ULVO](https://github.com/Voidwalker-AT/ULVO) is installed.
 
@@ -18,7 +19,7 @@ UTAVO analyzes software projects, structures module-aware verification plans, ex
 - **Security & Loopback Resilience Lab (`utavo security`)**: Four authorization-gated profiles (`safe-external`, `authorized-active`, `internal-repository`, `approved-resilience`), 8-class read-only source security analysis with secret redaction, scope-validated scanner parsers (Nmap XML, HTTPX, Nuclei, Subfinder), and a `127.0.0.1`-only loopback resilience lab.
 - **Execution-Boundary Safety**: `SafetyAuthority`, path/reparse-point containment, and argument validation run before any subprocess is spawned.
 - **Standalone Native Execution + Optional ULVO Acceleration (`utavo provider`)**: Runs out of the box using `NativeExecutionProvider` (bounded subprocess control, process-tree cleanup, read-only runtime/environment discovery, and `utavo.native_execution_receipt.v1` receipts) with deterministic `auto | native | ulvo` selection. When [ULVO v1.4.0+](https://github.com/Voidwalker-AT/ULVO) is installed, UTAVO optionally accelerates runs with canonical vault deduplication and ULVO-native receipts.
-- **AI Agent Gateway & MCP (`utavo agent`, `utavo mcp serve`)**: `56` unified operations (including `inspect_providers` and `discover_environments`) exposed with schema parity across CLI, Python `AgentGateway`, and local stdio JSON-RPC 2.0 MCP.
+- **AI Agent Gateway & MCP (`utavo agent`, `utavo mcp serve`)**: `62` MCP tools (including `inspect_providers`, `discover_environments`, and 19 Durable Dogfood Engine tools) exposed with schema parity across CLI, Python `AgentGateway`, and local stdio JSON-RPC 2.0 MCP.
 - **Desktop Workbench (`utavo-desktop.exe`)**: Tauri v2 + React 19 + TypeScript shell over UTAVO's validated backend with standalone health diagnostics, execution provider selection (`auto` / `native` / `ulvo`), runtime discovery, project/module views, verdicts, approval controls, run history comparison, and Security views.
 
 ---
