@@ -102,7 +102,7 @@ def compute_four_dimension_verdict(
             beh_v = DimensionVerdict.VERIFIED_FAIL
             reasons.append(f"behavior: {len(failed_steps)} step(s) failed")
         elif run.verdict == DogfoodVerdict.PASSED:
-            smoke_only_types = frozenset({"screenshot_valid", "no_residual_owned_session", "cleanup_confirmed", "window_present", "process_running"})
+            smoke_only_types = frozenset({"screenshot_valid", "no_residual_owned_session", "cleanup_confirmed", "window_present", "window_exists", "process_running", "process_exists"})
             non_smoke_asserts = [a for a in meaningful_asserts if getattr(a, "type", "") not in smoke_only_types]
             if (
                 session_mode == "qualification"
@@ -115,11 +115,10 @@ def compute_four_dimension_verdict(
             elif (
                 session_mode == "qualification"
                 and qualification_scope == "operational"
-                and claimed_capabilities
                 and not non_smoke_asserts
             ):
                 beh_v = DimensionVerdict.INCONCLUSIVE
-                reasons.append("behavior: operational qualification with claimed capabilities requires independent behavioral assertions beyond launch/screenshot/cleanup smoke")
+                reasons.append("behavior: operational qualification requires independent behavioral assertions beyond launch/screenshot/cleanup smoke")
             elif (
                 session_mode == "qualification"
                 and qualification_scope == "operational"

@@ -6,6 +6,7 @@ from .windows_uia import enumerate_windows_topology
 
 import json
 import os
+import re
 import shutil
 import time
 from pathlib import Path
@@ -690,7 +691,14 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                 )
         return events
 
-    def close(self) -> Dict[str, Any]:
+    def close(
+        self,
+        *,
+        close_owned_application: Optional[bool] = None,
+        terminate_descendants: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        eff_close = self._close_owned_application if close_owned_application is None else bool(close_owned_application)
+        eff_desc = self._terminate_descendants if terminate_descendants is None else bool(terminate_descendants)
         try:
             self._pointer.release_all()
         except Exception:
@@ -704,35 +712,52 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
         if self._cdp is not None:
             self._cdp.close()
             self._cdp = None
-        if self._binding is not None and self.active_backend in {"uia", "hybrid"}:
+        # CRITICAL: Only send graceful close_window when close_owned_application=True AND the bound PID is genuinely owned by UTAVO.
+        if (
+            eff_close
+            and self._binding is not None
+            and self.is_pid_owned(int(self._binding.pid))
+            and self.active_backend in {"uia", "hybrid"}
+        ):
             try:
                 _run_uia_ps({"op": "close_window", "pid": self._binding.pid, "hwnd": self._window_hwnd or 0, "window_title_contains": self._window_title or ""}, timeout=5.0)
                 time.sleep(0.3)
             except Exception:
                 pass
-        res = super().close()
+        res = super().close(
+            close_owned_application=eff_close,
+            terminate_descendants=eff_desc,
+        )
         self._window_hwnd = None
         self._allowed_pids = []
-        if self.active_backend == "webview2_cdp":
+        if self.active_backend == "webview2_cdp" and eff_close:
             time.sleep(0.5)
         if self._ulvo_session is not None:
-            time.sleep(0.3)
-            sid_before = self._ulvo_session.session_id or self._ulvo_session.last_closed_session_id
-            ulvo_report = self._ulvo_session.close()
-            res["ulvo_session_id"] = sid_before
-            res["ulvo_close_report"] = ulvo_report
-            res["ulvo_cleanup_verdict"] = (ulvo_report or {}).get("cleanup_verdict")
-            res["ulvo_post_close_verified"] = (ulvo_report or {}).get("post_close_verified")
-            if self._ulvo_session.cleanup_state != "CLEANUP_CONFIRMED":
-                res["cleanup_state"] = CleanupState.CLEANUP_UNCONFIRMED.value
-                err_txt = (ulvo_report or {}).get("error") or "ULVO session cleanup unconfirmed"
-                res["errors"].append(f"ULVO session close unconfirmed ({sid_before}): {err_txt}")
+            if not eff_close:
+                sid_before = self._ulvo_session.session_id or self._ulvo_session.last_closed_session_id
+                res["ulvo_session_id"] = sid_before
+                res["ulvo_cleanup_verdict"] = "KEPT_ALIVE"
+                res["ulvo_post_close_verified"] = True
+                if res.get("cleanup_state") not in {CleanupState.CLEANUP_FAILED.value, CleanupState.CLEANUP_UNCONFIRMED.value}:
+                    res["cleanup_state"] = CleanupState.KEPT_ALIVE.value
             else:
-                res["cleanup_state"] = (
-                    CleanupState.CLEANUP_CONFIRMED.value
-                    if (not res.get("residual_pids") and not res.get("errors"))
-                    else CleanupState.CLEANUP_FAILED.value
-                )
+                time.sleep(0.3)
+                sid_before = self._ulvo_session.session_id or self._ulvo_session.last_closed_session_id
+                ulvo_report = self._ulvo_session.close()
+                res["ulvo_session_id"] = sid_before
+                res["ulvo_close_report"] = ulvo_report
+                res["ulvo_cleanup_verdict"] = (ulvo_report or {}).get("cleanup_verdict")
+                res["ulvo_post_close_verified"] = (ulvo_report or {}).get("post_close_verified")
+                if self._ulvo_session.cleanup_state != "CLEANUP_CONFIRMED":
+                    res["cleanup_state"] = CleanupState.CLEANUP_UNCONFIRMED.value
+                    err_txt = (ulvo_report or {}).get("error") or "ULVO session cleanup unconfirmed"
+                    res["errors"].append(f"ULVO session close unconfirmed ({sid_before}): {err_txt}")
+                else:
+                    res["cleanup_state"] = (
+                        CleanupState.CLEANUP_CONFIRMED.value
+                        if (not res.get("residual_pids") and not res.get("errors"))
+                        else CleanupState.CLEANUP_FAILED.value
+                    )
         return res
 
     def _launch_internal(
@@ -977,9 +1002,28 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                     window_title=self._window_title,
                 )
                 if child_binding is not None:
+                    desc_pids = {int(d.pid) for d in collect_descendant_identities([launcher_pid])}
+                    is_causal_child = int(discovered_pid) in desc_pids
                     self._allowed_pids = list(dict.fromkeys([launcher_pid, discovered_pid]))
-                    child_pids.append(discovered_pid)
-                    self.register_owned_pid(discovered_pid, executable_path=child_binding.executable_path, role="window_owner")
+                    if is_causal_child:
+                        child_pids.append(discovered_pid)
+                        self.register_owned_pid(
+                            discovered_pid,
+                            executable_path=child_binding.executable_path,
+                            creation_time=getattr(child_binding, "creation_time", None),
+                            parent_pid=launcher_pid,
+                            role="daemon_worker",
+                            ownership="DAEMON_CREATED_WORKER",
+                            termination_authorized=True,
+                        )
+                    else:
+                        self.register_attached_pid(
+                            discovered_pid,
+                            executable_path=child_binding.executable_path,
+                            creation_time=getattr(child_binding, "creation_time", None),
+                            role="reused_window_owner",
+                            ownership="REUSED_APPLICATION",
+                        )
                     self._binding = child_binding
                 else:
                     self.close()
@@ -1084,8 +1128,10 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
 
         if step.action == "restart_application":
             if not self._last_launch_params:
-                return _mk(DogfoodVerdict.ERROR, err="restart_application requires a prior launch_application step")
-            close_res = self.close()
+                return _mk(DogfoodVerdict.BLOCKED, err="restart_application requires a prior UTAVO-owned launch_application step; refusing to restart borrowed/attached process")
+            if self._binding is not None and not self.is_pid_owned(int(self._binding.pid)):
+                return _mk(DogfoodVerdict.BLOCKED, err=f"Refusing to restart non-owned/borrowed pid={self._binding.pid}")
+            close_res = self.close(close_owned_application=True)
             if close_res.get("residual_pids"):
                 return _mk(DogfoodVerdict.FAILED, obs=close_res, err=f"Residual PIDs remained after close: {close_res['residual_pids']}")
             time.sleep(float(step.params.get("delay_seconds", 0.3)))
@@ -1097,18 +1143,38 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
 
         if step.action == "attach_application":
             pid = int(step.params.get("pid", 0))
-            ok, msg = self.attach(pid, expected_exe=scenario.target.executable, expected_sha256=scenario.target.executable_sha256)
+            daemon_pid = int(step.params.get("daemon_pid", 0) or 0)
+            ownership_kind = str(step.params.get("ownership") or "PREEXISTING_ATTACHED")
+            ok, msg = self.attach(
+                pid,
+                expected_exe=scenario.target.executable,
+                expected_sha256=scenario.target.executable_sha256,
+                ownership=ownership_kind,
+                role="attached_target",
+            )
             if not ok:
                 return _mk(DogfoodVerdict.FAILED, err=msg)
+            if daemon_pid > 0 and daemon_pid != pid:
+                self.register_attached_pid(daemon_pid, role="resident_daemon", ownership="PREEXISTING_ATTACHED")
             self.active_backend = "uia"
-            self._allowed_pids = [pid]
+            self._allowed_pids = list(dict.fromkeys([p for p in (pid, daemon_pid) if p > 0]))
             wres = _run_uia_ps({"op": "discover_windows", "pid": pid, "window_title_contains": scenario.target.window_title_contains or ""}, timeout=8.0)
             wins = wres.get("windows") or []
             if not wins:
                 return _mk(DogfoodVerdict.FAILED, err=f"No matching window for attached pid={pid}")
             self._window_hwnd = int(wins[0].get("hwnd", 0))
             self._window_title = str(wins[0].get("title", ""))
-            return _mk(DogfoodVerdict.PASSED, obs={"pid": pid, "window_hwnd": self._window_hwnd, "window_title": self._window_title})
+            return _mk(
+                DogfoodVerdict.PASSED,
+                obs={
+                    "pid": pid,
+                    "daemon_pid": daemon_pid or None,
+                    "ownership": ownership_kind,
+                    "termination_authorized": False,
+                    "window_hwnd": self._window_hwnd,
+                    "window_title": self._window_title,
+                },
+            )
 
         drift_err = self._verify_still_bound()
         if drift_err:
@@ -1223,7 +1289,18 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
             return _mk(DogfoodVerdict.PASSED, obs=act_detail)
 
         if step.action == "close_application":
-            res = self.close()
+            if self._binding is not None and not self.is_pid_owned(int(self._binding.pid)):
+                return _mk(
+                    DogfoodVerdict.BLOCKED,
+                    obs={
+                        "pid": int(self._binding.pid),
+                        "owned": False,
+                        "termination_authorized": False,
+                        "cleanup_state": CleanupState.DETACHED.value,
+                    },
+                    err=f"Refusing to close borrowed/attached process pid={self._binding.pid} without ownership or termination authority",
+                )
+            res = self.close(close_owned_application=True)
             v = DogfoodVerdict.PASSED if not res["residual_pids"] and res.get("cleanup_state", "CLEANUP_CONFIRMED") == "CLEANUP_CONFIRMED" else DogfoodVerdict.FAILED
             return _mk(v, obs=res, err=None if v == DogfoodVerdict.PASSED else f"Residual PIDs: {res['residual_pids']} (state={res.get('cleanup_state')})")
 
@@ -1368,15 +1445,29 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
             ocr_res = ocr_image(shot_path, language=str(step.params.get("language", "en-US")), upscale=float(step.params.get("upscale", 2.0)), timeout=min(15.0, timeout_s))
             if not ocr_res.get("ok"):
                 return _mk(DogfoodVerdict.FAILED, obs={"screenshot": meta, "ocr": ocr_res}, err=str(ocr_res.get("error") or "OCR failed"))
-            obs_txt = str(ocr_res.get("observed_text", ""))
-            self._last_observation["ocr_text"] = sanitize_untrusted_observation(obs_txt)
+            raw_obs_txt = str(ocr_res.get("observed_text", ""))
+            excl = step.params.get("exclude_prompt_text")
+            excl_list = [excl] if isinstance(excl, str) and excl else (list(excl) if isinstance(excl, list) else [])
+            filtered_txt = raw_obs_txt
+            for ex in excl_list:
+                ex_s = expand_placeholders(str(ex), variables).strip()
+                if ex_s:
+                    filtered_txt = re.sub(re.escape(ex_s), "", filtered_txt, flags=re.IGNORECASE)
+            self._last_observation["ocr_text"] = sanitize_untrusted_observation(filtered_txt)
+            self._last_observation["raw_ocr_text"] = sanitize_untrusted_observation(raw_obs_txt)
             self._last_observation["last_ocr"] = ocr_res
             return _mk(
                 DogfoodVerdict.PASSED,
                 obs={
                     "extraction_mode": "ocr_visible_viewport",
+                    "observation_source": "ocr_visible_viewport",
+                    "target_pid": self._binding.pid if self._binding else None,
+                    "target_hwnd": self._window_hwnd,
+                    "region": region,
                     "observation_only": True,
-                    "observed_text": obs_txt,
+                    "observed_text": filtered_txt,
+                    "raw_observed_text": raw_obs_txt,
+                    "excluded_prompt_fragments": excl_list,
                     "word_count": ocr_res.get("word_count", 0),
                     "line_count": ocr_res.get("line_count", 0),
                     "lines": ocr_res.get("lines", []),
@@ -1672,44 +1763,102 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
             forbid_text = expand_placeholders(str(step.params.get("visible_text_not_contains", "")), variables)
             want_ocr = expand_placeholders(str(step.params.get("ocr_text_contains", "")), variables)
             forbid_ocr = expand_placeholders(str(step.params.get("ocr_text_not_contains", "")), variables)
+            any_of_ocr = [expand_placeholders(str(x), variables) for x in (step.params.get("any_of_ocr") or []) if str(x).strip()]
+            any_of_text = [expand_placeholders(str(x), variables) for x in (step.params.get("any_of_text") or []) if str(x).strip()]
+            excl_raw = step.params.get("exclude_prompt_text")
+            excl_list = [expand_placeholders(str(excl_raw), variables)] if isinstance(excl_raw, str) and excl_raw else ([expand_placeholders(str(x), variables) for x in excl_raw if str(x).strip()] if isinstance(excl_raw, list) else [])
+            stable_for_s = float(step.params.get("stable_for_seconds", 0.0) or 0.0)
+            poll_interval_s = float(step.params.get("poll_interval", 0.25) or 0.25)
             deadline = time.monotonic() + timeout_s
             last_text = ""
             last_ocr = ""
+            matched_since: Optional[float] = None
+            polls = 0
             while True:
                 if self._cancelled:
                     return _mk(DogfoodVerdict.CANCELLED, err="Cancelled during wait_for_state")
                 rem = deadline - time.monotonic()
                 if rem <= 0:
                     break
-                if want_ocr or forbid_ocr:
+                polls += 1
+                if want_ocr or forbid_ocr or any_of_ocr:
                     shot_p = evidence_dir / "screenshots" / f"{step.id}_wait.png"
                     meta = self.capture_evidence(shot_p, f"{step.id}_wait", timeout_s=min(10.0, max(0.5, rem)), region=step.params.get("region"))
                     if meta and meta.get("success"):
                         ores = ocr_image(shot_p, timeout=min(10.0, max(0.5, rem)))
-                        last_ocr = str(ores.get("observed_text", ""))
-                        norm_ocr = last_ocr.lower().replace("_", " ")
-                        ok_w = (not want_ocr) or (want_ocr.lower().replace("_", " ") in norm_ocr) or (want_ocr in last_ocr)
-                        ok_f = (not forbid_ocr) or ((forbid_ocr.lower().replace("_", " ") not in norm_ocr) and (forbid_ocr not in last_ocr))
-                        if ores.get("ok") and ok_w and ok_f:
-                            self._last_observation["ocr_text"] = sanitize_untrusted_observation(last_ocr)
-                            return _mk(DogfoodVerdict.PASSED, obs={"matched": True, "extraction_mode": "ocr_visible_viewport", "observed_text": last_ocr}, shot_id=f"{step.id}_wait")
+                        raw_ocr = str(ores.get("observed_text", ""))
+                        filt_ocr = raw_ocr
+                        for ex_s in excl_list:
+                            if ex_s.strip():
+                                filt_ocr = re.sub(re.escape(ex_s.strip()), "", filt_ocr, flags=re.IGNORECASE)
+                        last_ocr = filt_ocr
+                        norm_ocr = " ".join(filt_ocr.lower().replace("_", " ").split())
+                        ok_w = (not want_ocr) or (" ".join(want_ocr.lower().replace("_", " ").split()) in norm_ocr) or (want_ocr in filt_ocr)
+                        ok_f = (not forbid_ocr) or ((" ".join(forbid_ocr.lower().replace("_", " ").split()) not in norm_ocr) and (forbid_ocr not in filt_ocr))
+                        ok_any = (not any_of_ocr) or any((" ".join(cand.lower().replace("_", " ").split()) in norm_ocr) or (cand in filt_ocr) for cand in any_of_ocr)
+                        if ores.get("ok") and ok_w and ok_f and ok_any:
+                            now_m = time.monotonic()
+                            if matched_since is None:
+                                matched_since = now_m
+                            if (now_m - matched_since) >= stable_for_s:
+                                self._last_observation["ocr_text"] = sanitize_untrusted_observation(filt_ocr)
+                                return _mk(
+                                    DogfoodVerdict.PASSED,
+                                    obs={
+                                        "matched": True,
+                                        "polls": polls,
+                                        "extraction_mode": "ocr_visible_viewport",
+                                        "observation_source": "ocr_visible_viewport",
+                                        "target_pid": self._binding.pid if self._binding else None,
+                                        "target_hwnd": self._window_hwnd,
+                                        "observed_text": filt_ocr,
+                                        "raw_observed_text": raw_ocr,
+                                        "lifecycle_state": "terminal_matched",
+                                    },
+                                    shot_id=f"{step.id}_wait",
+                                )
+                        else:
+                            matched_since = None
                 else:
                     if self.active_backend == "webview2_cdp" and self._cdp is not None:
                         r = self._cdp_find_and_act("enumerate_controls", None)
                     else:
                         r = _run_uia_ps({"op": "enumerate_controls", "pid": self._binding.pid if self._binding else 0, "hwnd": self._window_hwnd or 0, "window_title_contains": self._window_title or ""}, timeout=min(10.0, max(0.2, rem)))
-                    last_text = str(r.get("visible_text", ""))
-                    ok_want = (not want_text) or (want_text in last_text)
-                    ok_forbid = (not forbid_text) or (forbid_text not in last_text)
-                    if r.get("ok") and ok_want and ok_forbid:
-                        self._last_observation["visible_text"] = sanitize_untrusted_observation(last_text)
-                        self._last_observation["controls"] = r.get("controls", [])
-                        return _mk(DogfoodVerdict.PASSED, obs={"matched": True, "visible_text": sanitize_untrusted_observation(last_text)})
+                    raw_text = str(r.get("visible_text", ""))
+                    filt_text = raw_text
+                    for ex_s in excl_list:
+                        if ex_s.strip():
+                            filt_text = re.sub(re.escape(ex_s.strip()), "", filt_text, flags=re.IGNORECASE)
+                    last_text = filt_text
+                    ok_want = (not want_text) or (want_text in filt_text)
+                    ok_forbid = (not forbid_text) or (forbid_text not in filt_text)
+                    ok_any = (not any_of_text) or any(cand in filt_text for cand in any_of_text)
+                    if r.get("ok") and ok_want and ok_forbid and ok_any:
+                        now_m = time.monotonic()
+                        if matched_since is None:
+                            matched_since = now_m
+                        if (now_m - matched_since) >= stable_for_s:
+                            self._last_observation["visible_text"] = sanitize_untrusted_observation(filt_text)
+                            self._last_observation["controls"] = r.get("controls", [])
+                            return _mk(
+                                DogfoodVerdict.PASSED,
+                                obs={
+                                    "matched": True,
+                                    "polls": polls,
+                                    "observation_source": "uia_control_tree",
+                                    "target_pid": self._binding.pid if self._binding else None,
+                                    "target_hwnd": self._window_hwnd,
+                                    "visible_text": sanitize_untrusted_observation(filt_text),
+                                    "lifecycle_state": "terminal_matched",
+                                },
+                            )
+                    else:
+                        matched_since = None
                 rem_after = deadline - time.monotonic()
                 if rem_after <= 0:
                     break
-                time.sleep(min(0.25, rem_after))
-            return _mk(DogfoodVerdict.TIMEOUT, obs={"visible_text": sanitize_untrusted_observation(last_text), "ocr_text": sanitize_untrusted_observation(last_ocr)}, err=f"Timed out waiting for state")
+                time.sleep(min(poll_interval_s, rem_after))
+            return _mk(DogfoodVerdict.TIMEOUT, obs={"visible_text": sanitize_untrusted_observation(last_text), "ocr_text": sanitize_untrusted_observation(last_ocr), "polls": polls, "lifecycle_state": "timed_out"}, err=f"Timed out waiting for state")
 
         eff_op = "activate_control" if step.action == "navigate_view" else step.action
         val = expand_placeholders(str(step.value), variables) if step.value is not None else None
@@ -1807,17 +1956,30 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                 r = _run_uia_ps(payload, timeout=timeout_s)
             if input_prov is not None:
                 input_prov["completion_timestamp_utc"] = utc_now_iso()
-                obs_hwnd = r.get("foreground_hwnd")
-                obs_pid = r.get("foreground_pid")
-                if obs_hwnd is not None or obs_pid is not None:
+                dispatch_channel = str(r.get("dispatch_channel") or "")
+                method_name = str(r.get("method") or "")
+                is_uia_control_dispatch = (
+                    dispatch_channel in {"uia_pattern", "win32_message"}
+                    or method_name in {"InvokePattern", "SelectionItemPattern", "TogglePattern", "Win32_BM_CLICK", "ValuePattern", "Win32_WM_SETTEXT"}
+                )
+                if is_uia_control_dispatch:
+                    obs_pid = r.get("uia_target_pid")
+                    obs_hwnd = r.get("uia_target_hwnd")
+                    target_source = "uia_element_identity"
+                else:
+                    obs_hwnd = r.get("foreground_hwnd")
+                    obs_pid = r.get("foreground_pid")
+                    target_source = "foreground_window_identity"
+                if obs_pid is not None or obs_hwnd is not None:
                     obs_pid_i = int(obs_pid) if obs_pid else None
                     input_prov["actual_dispatch_target"] = {
                         "hwnd": int(obs_hwnd) if obs_hwnd else None,
                         "pid": obs_pid_i,
                         "creation_time": get_process_creation_time(obs_pid_i) if obs_pid_i else None,
+                        "dispatch_channel": dispatch_channel or ("uia_pattern" if is_uia_control_dispatch else "foreground_input"),
+                        "identity_source": target_source,
                     }
-                # M07: Never copy stale pre-dispatch foreground_pid_before into actual_dispatch_target.
-                # If the provider did not observe dispatch-time foreground identity, leave actual_dispatch_target unset so provenance stays UNKNOWN.
+                # M07: Never fabricate or copy stale pre-dispatch identity into actual_dispatch_target.
                 if r.get("focus_lost") or r.get("focus_blocked"):
                     input_prov["focus_loss_event"] = True
                     input_prov["recovery_decision"] = "REQUIRES_VERIFIED_RECOVERY"
@@ -1827,7 +1989,10 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                     _act_t = input_prov.get("actual_dispatch_target") or {}
                     _act_pid = _act_t.get("pid")
                     _auth_pids = (input_prov.get("authorized_target") or {}).get("allowed_pids") or []
-                    if _act_pid is not None and _auth_pids and int(_act_pid) not in {int(p) for p in _auth_pids}:
+                    if _act_pid is None:
+                        input_prov["observable_outcome"] = "UNVERIFIED_DISPATCH_TARGET"
+                        input_prov["provenance_status"] = "UNKNOWN"
+                    elif _auth_pids and int(_act_pid) not in {int(p) for p in _auth_pids}:
                         input_prov["focus_loss_event"] = True
                         input_prov["recovery_decision"] = "ABORT_UNAUTHORIZED_DISPATCH"
                         input_prov["observable_outcome"] = "UNAUTHORIZED_DISPATCH_TARGET"
@@ -1837,7 +2002,7 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                         r["error"] = f"Fail-closed containment: actual dispatch pid={_act_pid} not in authorized_pids={_auth_pids}"
                     else:
                         input_prov["observable_outcome"] = "DISPATCHED_TO_AUTHORIZED_TARGET"
-                        input_prov["provenance_status"] = "VERIFIED" if input_prov.get("actual_dispatch_target") else "UNKNOWN"
+                        input_prov["provenance_status"] = "VERIFIED"
                 else:
                     input_prov["observable_outcome"] = "DISPATCH_FAILED"
                     input_prov["provenance_status"] = "UNKNOWN"

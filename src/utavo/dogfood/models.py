@@ -215,12 +215,42 @@ TERMINAL_LIFECYCLE_STATES = frozenset({
 })
 
 
+class ProcessOwnershipKind(str, Enum):
+    UTAVO_CREATED = "UTAVO_CREATED"
+    PREEXISTING_ATTACHED = "PREEXISTING_ATTACHED"
+    DAEMON_CREATED_WORKER = "DAEMON_CREATED_WORKER"
+    REUSED_APPLICATION = "REUSED_APPLICATION"
+    SHARED_WINDOW = "SHARED_WINDOW"
+    UNKNOWN = "UNKNOWN"
+
+
+class ProcessDisposition(str, Enum):
+    DETACHED = "DETACHED"
+    KEPT_ALIVE = "KEPT_ALIVE"
+    GRACEFULLY_CLOSED = "GRACEFULLY_CLOSED"
+    TERMINATED_AUTHORIZED = "TERMINATED_AUTHORIZED"
+    CLEANUP_PENDING = "CLEANUP_PENDING"
+    CLEANUP_FAILED = "CLEANUP_FAILED"
+    CLEANUP_UNCONFIRMED = "CLEANUP_UNCONFIRMED"
+    PID_REUSED_SKIPPED = "PID_REUSED_SKIPPED"
+    ALREADY_EXITED = "ALREADY_EXITED"
+
+
 class CleanupState(str, Enum):
     PENDING = "PENDING"
     IN_PROGRESS = "IN_PROGRESS"
     CLEANUP_CONFIRMED = "CLEANUP_CONFIRMED"
+    KEPT_ALIVE = "KEPT_ALIVE"
+    DETACHED = "DETACHED"
     CLEANUP_UNCONFIRMED = "CLEANUP_UNCONFIRMED"
     CLEANUP_FAILED = "CLEANUP_FAILED"
+
+
+TERMINAL_VALID_CLEANUP_STATES = frozenset({
+    CleanupState.CLEANUP_CONFIRMED,
+    CleanupState.KEPT_ALIVE,
+    CleanupState.DETACHED,
+})
 
 
 class LaunchLane(str, Enum):
@@ -561,13 +591,19 @@ class CleanupReceipt(BaseModel):
     attempted: bool = False
     succeeded: bool = True
     owned_pids_terminated: List[int] = Field(default_factory=list)
+    gracefully_closed_pids: List[int] = Field(default_factory=list)
+    kept_alive_pids: List[int] = Field(default_factory=list)
+    detached_pids: List[int] = Field(default_factory=list)
     residual_pids: List[int] = Field(default_factory=list)
     unverified_pids: List[int] = Field(default_factory=list)
     pid_reused_skipped: List[int] = Field(default_factory=list)
+    process_dispositions: List[Dict[str, Any]] = Field(default_factory=list)
     owned_tree_snapshot: List[Dict[str, Any]] = Field(default_factory=list)
     disposable_paths_removed: List[str] = Field(default_factory=list)
     residual_paths: List[str] = Field(default_factory=list)
     cleanup_mechanism: str = "none"
+    close_owned_application_policy: Optional[bool] = None
+    terminate_descendants_policy: Optional[bool] = None
     errors: List[str] = Field(default_factory=list)
     cleanup_state: CleanupState = CleanupState.PENDING
     ulvo_session_id: Optional[str] = None

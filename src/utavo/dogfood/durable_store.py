@@ -705,7 +705,15 @@ class DurableDogfoodStore:
         from .process_tree import OwnedProcessIdentity, verify_process_liveness
 
         now = utc_now_iso()
-        stored_idents_raw = (status.get("reconciliation_report") or {}).get("owned_process_identities") or []
+        rec_meta = status.get("reconciliation") or status.get("reconciliation_report") or {}
+        close_owned_policy = rec_meta.get("close_owned_application", True)
+        stored_idents_raw = rec_meta.get("owned_process_identities") or []
+        stored_attached_raw = rec_meta.get("attached_process_identities") or []
+        attached_pids_set = {
+            int(item["pid"])
+            for item in stored_attached_raw
+            if isinstance(item, dict) and item.get("pid")
+        }
         ident_by_pid: Dict[int, OwnedProcessIdentity] = {}
         for item in stored_idents_raw:
             if isinstance(item, dict) and item.get("pid"):
@@ -716,21 +724,39 @@ class DurableDogfoodStore:
                     executable_path=item.get("executable_path"),
                     parent_pid=item.get("parent_pid"),
                     role=str(item.get("role", "owned")),
+                    ownership=str(item.get("ownership", "UTAVO_CREATED")),
+                    termination_authorized=bool(item.get("termination_authorized", True)),
                 )
         for p in status.get("owned_pids", []):
             pid_i = int(p)
-            if pid_i > 0 and pid_i not in ident_by_pid:
+            if pid_i > 0 and pid_i not in ident_by_pid and pid_i not in attached_pids_set:
                 ident_by_pid[pid_i] = OwnedProcessIdentity(pid=pid_i, role="legacy_pid_only")
 
         residual_pids: List[int] = []
+        kept_alive_pids: List[int] = []
+        detached_pids: List[int] = []
         unverified_pids: List[int] = []
         pid_reused_skipped: List[int] = []
         process_liveness_states: Dict[str, str] = {}
+        for item in stored_attached_raw:
+            if isinstance(item, dict) and item.get("pid"):
+                apid = int(item["pid"])
+                lv = verify_process_liveness(apid, expected_creation_time=item.get("creation_time"))
+                process_liveness_states[str(apid)] = lv
+                if lv == "ALIVE_VERIFIED":
+                    detached_pids.append(apid)
+                elif lv == "PID_REUSED":
+                    pid_reused_skipped.append(apid)
         for pid_i, ident in sorted(ident_by_pid.items()):
             lv = verify_process_liveness(ident.pid, expected_creation_time=ident.creation_time)
             process_liveness_states[str(pid_i)] = lv
             if lv == "ALIVE_VERIFIED":
-                residual_pids.append(pid_i)
+                if not ident.is_terminable_owned():
+                    detached_pids.append(pid_i)
+                elif close_owned_policy is False:
+                    kept_alive_pids.append(pid_i)
+                else:
+                    residual_pids.append(pid_i)
             elif lv == "PID_REUSED":
                 pid_reused_skipped.append(pid_i)
             elif lv in {"UNKNOWN_ACCESS_DENIED", "UNKNOWN", "UNKNOWN_IDENTITY"}:
@@ -769,11 +795,14 @@ class DurableDogfoodStore:
             if has_unconfirmed_cleanup
             else RunLifecycleState.INTERRUPTED
         )
-        new_cleanup = (
-            CleanupState.CLEANUP_UNCONFIRMED
-            if has_unconfirmed_cleanup
-            else CleanupState.CLEANUP_CONFIRMED
-        )
+        if has_unconfirmed_cleanup:
+            new_cleanup = CleanupState.CLEANUP_UNCONFIRMED
+        elif kept_alive_pids:
+            new_cleanup = CleanupState.KEPT_ALIVE
+        elif detached_pids:
+            new_cleanup = CleanupState.DETACHED
+        else:
+            new_cleanup = CleanupState.CLEANUP_CONFIRMED
 
         report: Dict[str, Any] = {
             "run_id": run_id,
@@ -781,6 +810,9 @@ class DurableDogfoodStore:
             "previous_lifecycle_state": state,
             "new_lifecycle_state": new_lifecycle.value,
             "cleanup_state": new_cleanup.value,
+            "kept_alive_pids": sorted(set(kept_alive_pids)),
+            "detached_pids": sorted(set(detached_pids)),
+            "close_owned_application": close_owned_policy,
             "auto_replayed": False,
             "worker_pid": status.get("worker_pid"),
             "worker_alive": False,

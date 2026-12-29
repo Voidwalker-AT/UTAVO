@@ -62,9 +62,16 @@ class DogfoodInteractionProvider(ABC):
         self._cancel_event: Optional[threading.Event] = None
         self._managed_handles: List[ManagedProcessHandle] = []
         self._owned_identities: Dict[int, OwnedProcessIdentity] = {}
+        self._attached_identities: Dict[int, OwnedProcessIdentity] = {}
+        self._close_owned_application: bool = True
+        self._terminate_descendants: bool = True
         self._last_cleanup_result: Optional[Dict[str, Any]] = None
         self._binding: Optional[ProcessIdentityBinding] = None
         self._last_observation: Dict[str, Any] = {}
+
+    def set_cleanup_policy(self, *, close_owned_application: bool = True, terminate_descendants: bool = True) -> None:
+        self._close_owned_application = bool(close_owned_application)
+        self._terminate_descendants = bool(terminate_descendants)
 
     def set_cancel_event(self, ev: Optional[threading.Event]) -> None:
         self._cancel_event = ev
@@ -139,15 +146,61 @@ class DogfoodInteractionProvider(ABC):
     def launch(self, scenario: DogfoodScenario, variables: Dict[str, str], disposable_dir: Path) -> Tuple[bool, str, Dict[str, Any]]:
         return True, "No launch required", {}
 
-    def attach(self, pid: int, expected_exe: Optional[str] = None, expected_sha256: Optional[str] = None) -> Tuple[bool, str]:
+    def attach(
+        self,
+        pid: int,
+        expected_exe: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
+        *,
+        ownership: str = "PREEXISTING_ATTACHED",
+        role: str = "attached_target",
+    ) -> Tuple[bool, str]:
         binding, err = bind_process_identity(pid, expected_executable=expected_exe, expected_sha256=expected_sha256)
         if err or binding is None:
             return False, err or "Failed to bind process identity"
         self._binding = binding
+        # Attachment is NEVER ownership and NEVER grants termination authority
+        self.register_attached_pid(
+            int(binding.pid),
+            executable_path=getattr(binding, "executable_path", None),
+            creation_time=getattr(binding, "creation_time", None),
+            role=role,
+            ownership=ownership,
+        )
         return True, f"Attached to pid={pid}"
 
     def observe(self) -> Dict[str, Any]:
         return dict(self._last_observation)
+
+    def register_attached_pid(
+        self,
+        pid: int,
+        *,
+        executable_path: Optional[str] = None,
+        creation_time: Optional[str] = None,
+        parent_pid: Optional[int] = None,
+        role: str = "attached_target",
+        ownership: str = "PREEXISTING_ATTACHED",
+    ) -> None:
+        if not pid or int(pid) <= 0:
+            return
+        p = int(pid)
+        ctime = creation_time or get_process_creation_time(p)
+        exe = executable_path or get_process_executable_path(p)
+        # Never overwrite a genuinely UTAVO-owned process with attached status;
+        # otherwise record as non-terminable attached identity.
+        if p in self._owned_identities and self._owned_identities[p].is_terminable_owned():
+            return
+        self._attached_identities[p] = OwnedProcessIdentity(
+            pid=p,
+            creation_time=ctime,
+            executable_path=exe,
+            parent_pid=parent_pid,
+            depth=0,
+            role=role,
+            ownership=ownership,
+            termination_authorized=False,
+        )
 
     def register_owned_pid(
         self,
@@ -157,10 +210,14 @@ class DogfoodInteractionProvider(ABC):
         creation_time: Optional[str] = None,
         parent_pid: Optional[int] = None,
         role: str = "owned",
+        ownership: str = "UTAVO_CREATED",
+        termination_authorized: bool = True,
     ) -> None:
         if not pid or int(pid) <= 0:
             return
         p = int(pid)
+        if p in self._attached_identities:
+            return
         ctime = creation_time or get_process_creation_time(p)
         exe = executable_path or get_process_executable_path(p)
         existing = self._owned_identities.get(p)
@@ -172,6 +229,8 @@ class DogfoodInteractionProvider(ABC):
                 parent_pid=parent_pid,
                 depth=0 if role == "root" else 1,
                 role=role,
+                ownership=ownership,
+                termination_authorized=termination_authorized,
             )
         else:
             if existing.creation_time is None and ctime is not None:
@@ -179,17 +238,35 @@ class DogfoodInteractionProvider(ABC):
             if existing.executable_path is None and exe is not None:
                 existing.executable_path = exe
 
+    def is_pid_owned(self, pid: int) -> bool:
+        p = int(pid or 0)
+        if p <= 0 or p in self._attached_identities:
+            return False
+        ident = self._owned_identities.get(p)
+        if ident is not None:
+            return ident.is_terminable_owned()
+        for h in list(self._managed_handles):
+            if getattr(h, "pid", None) and int(h.pid) == p:
+                return True
+        return False
+
+    def get_attached_pids(self) -> List[int]:
+        return sorted(self._attached_identities.keys())
+
+    def get_owned_identities_snapshot(self) -> List[Dict[str, Any]]:
+        return [ident.to_dict() for ident in self._owned_identities.values()]
+
+    def get_attached_identities_snapshot(self) -> List[Dict[str, Any]]:
+        return [ident.to_dict() for ident in self._attached_identities.values()]
+
     def get_owned_pids(self) -> List[int]:
         pids: List[int] = []
         for h in list(self._managed_handles):
             pid = getattr(h, "pid", None)
-            if pid:
+            if pid and int(pid) not in self._attached_identities:
                 pids.append(int(pid))
-        if self._binding is not None and getattr(self._binding, "pid", None):
-            if int(self._binding.pid) not in pids:
-                pids.append(int(self._binding.pid))
-        for p in self._owned_identities:
-            if p not in pids:
+        for p, ident in self._owned_identities.items():
+            if p not in pids and p not in self._attached_identities and ident.is_terminable_owned():
                 pids.append(p)
         return pids
 
@@ -218,41 +295,76 @@ class DogfoodInteractionProvider(ABC):
 
     def cancel(self) -> None:
         self._cancelled = True
-        self.close()
+        self.close(
+            close_owned_application=self._close_owned_application,
+            terminate_descendants=self._terminate_descendants,
+        )
 
-    def close(self) -> Dict[str, Any]:
+    def close(
+        self,
+        *,
+        close_owned_application: Optional[bool] = None,
+        terminate_descendants: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        eff_close = self._close_owned_application if close_owned_application is None else bool(close_owned_application)
+        eff_desc = self._terminate_descendants if terminate_descendants is None else bool(terminate_descendants)
         for h in list(self._managed_handles):
             if getattr(h, "pid", None):
-                self.register_owned_pid(int(h.pid), role="root")
+                self.register_owned_pid(int(h.pid), role="root", ownership="UTAVO_CREATED", termination_authorized=True)
+        # Never promote an attached/preexisting binding into _owned_identities.
+        # If _binding is not in _owned_identities and not in _attached_identities,
+        # treat it as UNKNOWN / non-terminable (fail-closed against accidental termination).
         if self._binding is not None and getattr(self._binding, "pid", None):
-            self.register_owned_pid(
-                int(self._binding.pid),
-                executable_path=getattr(self._binding, "executable_path", None),
-                role="bound_target",
-            )
+            b_pid = int(self._binding.pid)
+            if b_pid not in self._owned_identities and b_pid not in self._attached_identities:
+                self.register_attached_pid(
+                    b_pid,
+                    executable_path=getattr(self._binding, "executable_path", None),
+                    creation_time=getattr(self._binding, "creation_time", None),
+                    role="bound_target_unknown_ownership",
+                    ownership="UNKNOWN",
+                )
         res = terminate_owned_process_tree(
             dict(self._owned_identities),
-            managed_handles=list(self._managed_handles),
+            managed_handles=list(self._managed_handles) if eff_close else [],
             graceful_close_fn=None,
             terminate_timeout_s=5.0,
+            close_owned_application=eff_close,
+            terminate_descendants=eff_desc,
+            attached_identities=dict(self._attached_identities),
         )
         unresolved = {int(p) for p in (res.get("residual_pids") or [])} | {int(p) for p in (res.get("unverified_pids") or [])}
-        # Only remove handles/identities that are confirmed EXITED or PID_REUSED;
-        # preserve unresolved ownership so repeated close() can retry safely.
+        kept = {int(p) for p in (res.get("kept_alive_pids") or [])}
+        retain = unresolved | kept
+        # Preserve unresolved or intentionally kept-alive handles/identities so ownership truth is never lost.
         self._managed_handles = [
             h for h in self._managed_handles
-            if getattr(h, "pid", None) and int(h.pid) in unresolved
+            if getattr(h, "pid", None) and int(h.pid) in retain
         ]
         self._owned_identities = {
             pid: ident for pid, ident in self._owned_identities.items()
-            if int(pid) in unresolved
+            if int(pid) in retain
         }
         res["retained_unresolved_pids"] = sorted(unresolved)
+        res["close_owned_application_policy"] = eff_close
+        res["terminate_descendants_policy"] = eff_desc
         self._last_cleanup_result = res
         return res
 
-    def cleanup(self, disposable_dir: Path, remove_disposable: bool = True) -> Dict[str, Any]:
-        res = self.close()
+    def cleanup(
+        self,
+        disposable_dir: Path,
+        remove_disposable: bool = True,
+        *,
+        close_owned_application: Optional[bool] = None,
+        terminate_descendants: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        eff_close = self._close_owned_application if close_owned_application is None else bool(close_owned_application)
+        eff_desc = self._terminate_descendants if terminate_descendants is None else bool(terminate_descendants)
+        res = self.close(
+            close_owned_application=eff_close,
+            terminate_descendants=eff_desc,
+        )
         removed: List[str] = []
         residual_paths: List[str] = []
         if remove_disposable and disposable_dir.exists():
@@ -264,6 +376,8 @@ class DogfoodInteractionProvider(ABC):
                 residual_paths.append(str(disposable_dir))
         res["disposable_paths_removed"] = removed
         res["residual_paths"] = residual_paths
+        res["close_owned_application_policy"] = eff_close
+        res["terminate_descendants_policy"] = eff_desc
         unverified = res.get("unverified_pids") or []
         cstate = res.get("cleanup_state")
         res["succeeded"] = (
@@ -271,7 +385,7 @@ class DogfoodInteractionProvider(ABC):
             and len(unverified) == 0
             and len(residual_paths) == 0
             and len(res["errors"]) == 0
-            and (cstate is None or cstate == "CLEANUP_CONFIRMED")
+            and (cstate is None or cstate in {"CLEANUP_CONFIRMED", "KEPT_ALIVE", "DETACHED"})
         )
         self._last_cleanup_result = res
         return res

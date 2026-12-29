@@ -122,6 +122,11 @@ class DogfoodOrchestrator:
             recording_level=scenario.evidence.recording_level,
         )
 
+        if hasattr(provider, "set_cleanup_policy"):
+            provider.set_cleanup_policy(
+                close_owned_application=scenario.cleanup.close_owned_application,
+                terminate_descendants=scenario.cleanup.terminate_descendants,
+            )
         recorder = FlightRecorder(evidence_dir, scenario, run_id, prov_identity)
         recorder.emit(
             "RUN_STARTED",
@@ -541,11 +546,22 @@ class DogfoodOrchestrator:
                         recorder.emit("CRASH_OR_DIALOG_DETECTED", error_classification="TARGET_CRASH_OR_DIALOG", details={"count": len(detected_crashes), "events": detected_crashes})
                 except Exception:
                     pass
-            store.update_lifecycle(run_id, cleanup_state=CleanupState.IN_PROGRESS)
+            store.update_lifecycle(
+                run_id,
+                cleanup_state=CleanupState.IN_PROGRESS,
+                reconciliation={
+                    "close_owned_application": scenario.cleanup.close_owned_application,
+                    "terminate_descendants": scenario.cleanup.terminate_descendants,
+                    "owned_process_identities": provider.get_owned_identities_snapshot() if hasattr(provider, "get_owned_identities_snapshot") else [],
+                    "attached_process_identities": provider.get_attached_identities_snapshot() if hasattr(provider, "get_attached_identities_snapshot") else [],
+                },
+            )
             recorder.emit("CLEANUP_STARTED")
             clean_res = provider.cleanup(
                 disposable_dir,
                 remove_disposable=scenario.cleanup.remove_owned_disposable_state,
+                close_owned_application=scenario.cleanup.close_owned_application,
+                terminate_descendants=scenario.cleanup.terminate_descendants,
             )
             raw_cstate = clean_res.get("cleanup_state")
             if raw_cstate and raw_cstate in {c.value for c in CleanupState}:
@@ -554,7 +570,12 @@ class DogfoodOrchestrator:
                 cstate = CleanupState.CLEANUP_CONFIRMED
             else:
                 cstate = CleanupState.CLEANUP_FAILED
-            clean_ok = bool(clean_res.get("succeeded", False)) and cstate == CleanupState.CLEANUP_CONFIRMED
+            valid_terminal_cleanup = {
+                CleanupState.CLEANUP_CONFIRMED,
+                CleanupState.KEPT_ALIVE,
+                CleanupState.DETACHED,
+            }
+            clean_ok = bool(clean_res.get("succeeded", False)) and cstate in valid_terminal_cleanup
             run.cleanup_state = cstate
             if clean_res.get("ulvo_session_id"):
                 run.ulvo_session_id = str(clean_res["ulvo_session_id"])
@@ -563,13 +584,19 @@ class DogfoodOrchestrator:
                 succeeded=clean_ok,
                 cleanup_state=cstate,
                 owned_pids_terminated=list(clean_res.get("owned_pids_terminated") or []),
+                gracefully_closed_pids=list(clean_res.get("gracefully_closed_pids") or []),
+                kept_alive_pids=list(clean_res.get("kept_alive_pids") or []),
+                detached_pids=list(clean_res.get("detached_pids") or []),
                 residual_pids=list(clean_res.get("residual_pids") or []),
                 unverified_pids=list(clean_res.get("unverified_pids") or []),
                 pid_reused_skipped=list(clean_res.get("pid_reused_skipped") or []),
+                process_dispositions=list(clean_res.get("process_dispositions") or []),
                 owned_tree_snapshot=list(clean_res.get("owned_tree_snapshot") or []),
                 disposable_paths_removed=list(clean_res.get("disposable_paths_removed") or []),
                 residual_paths=list(clean_res.get("residual_paths") or []),
                 cleanup_mechanism=str(clean_res.get("cleanup_mechanism", "none")),
+                close_owned_application_policy=scenario.cleanup.close_owned_application,
+                terminate_descendants_policy=scenario.cleanup.terminate_descendants,
                 errors=list(clean_res.get("errors") or []),
                 ulvo_session_id=clean_res.get("ulvo_session_id"),
                 ulvo_cleanup_verdict=clean_res.get("ulvo_cleanup_verdict"),
@@ -578,11 +605,30 @@ class DogfoodOrchestrator:
             )
             if scenario.evidence.capture_process_observations:
                 recorder.record_process_observation("after_cleanup", run.cleanup_receipt.residual_pids)
+            if cstate == CleanupState.KEPT_ALIVE and run.cleanup_receipt.succeeded:
+                cleanup_ev = "CLEANUP_KEPT_ALIVE"
+                cleanup_err_cls = None
+            elif cstate == CleanupState.DETACHED and run.cleanup_receipt.succeeded:
+                cleanup_ev = "CLEANUP_DETACHED"
+                cleanup_err_cls = None
+            elif run.cleanup_receipt.succeeded:
+                cleanup_ev = "CLEANUP_COMPLETED"
+                cleanup_err_cls = None
+            elif cstate == CleanupState.CLEANUP_UNCONFIRMED:
+                cleanup_ev = "CLEANUP_UNCONFIRMED"
+                cleanup_err_cls = "CLEANUP_UNCONFIRMED"
+            else:
+                cleanup_ev = "CLEANUP_FAILED"
+                cleanup_err_cls = "CLEANUP_FAILED"
             recorder.emit(
-                "CLEANUP_COMPLETED" if run.cleanup_receipt.succeeded else "CLEANUP_FAILED",
-                error_classification=None if run.cleanup_receipt.succeeded else "CLEANUP_FAILED",
+                cleanup_ev,
+                error_classification=cleanup_err_cls,
                 details={
+                    "cleanup_state": cstate.value,
                     "terminated_pids": run.cleanup_receipt.owned_pids_terminated,
+                    "gracefully_closed_pids": run.cleanup_receipt.gracefully_closed_pids,
+                    "kept_alive_pids": run.cleanup_receipt.kept_alive_pids,
+                    "detached_pids": run.cleanup_receipt.detached_pids,
                     "residual_pids": run.cleanup_receipt.residual_pids,
                     "unverified_pids": run.cleanup_receipt.unverified_pids,
                     "pid_reused_skipped": run.cleanup_receipt.pid_reused_skipped,

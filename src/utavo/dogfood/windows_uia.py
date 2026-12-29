@@ -978,24 +978,58 @@ if ($op -eq 'read_control_state') {
     exit 0
 }
 
+function Resolve-ElementDispatchIdentity($elem, [int64]$fallbackWinHwnd) {
+    $uPid = $null; $uHwnd = $null
+    try { $rawPid = [int]$elem.Current.ProcessId; if ($rawPid -gt 0) { $uPid = $rawPid } } catch {}
+    try { $rawHwnd = [int64]$elem.Current.NativeWindowHandle; if ($rawHwnd -gt 0) { $uHwnd = $rawHwnd } } catch {}
+    if ($null -eq $uHwnd) {
+        try {
+            $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+            $cur = $elem; $hops = 0
+            while ($null -ne $cur -and $hops -lt 24) {
+                $cur = $walker.GetParent($cur); $hops += 1
+                if ($null -eq $cur) { break }
+                $pHwnd = [int64]$cur.Current.NativeWindowHandle
+                if ($pHwnd -gt 0) {
+                    $uHwnd = $pHwnd
+                    if ($null -eq $uPid) { $pPid = [int]$cur.Current.ProcessId; if ($pPid -gt 0) { $uPid = $pPid } }
+                    break
+                }
+            }
+        } catch {}
+    }
+    if ($null -eq $uHwnd -and $fallbackWinHwnd -gt 0 -and $null -ne $uPid) {
+        $wOwner = [uint32]0
+        [void][UtavoWin32]::GetWindowThreadProcessId([IntPtr]$fallbackWinHwnd, [ref]$wOwner)
+        if ([int]$wOwner -eq $uPid) { $uHwnd = $fallbackWinHwnd }
+    }
+    $fgHwnd = [int64][UtavoWin32]::GetForegroundWindow(); $fgPid = $null
+    if ($fgHwnd -gt 0) {
+        $fp = [uint32]0; [void][UtavoWin32]::GetWindowThreadProcessId([IntPtr]$fgHwnd, [ref]$fp)
+        if ($fp -gt 0) { $fgPid = [int]$fp }
+    } else { $fgHwnd = $null }
+    return @{ uia_target_pid = $uPid; uia_target_hwnd = $uHwnd; foreground_hwnd = $fgHwnd; foreground_pid = $fgPid }
+}
+
 if ($op -eq 'click' -or $op -eq 'activate_control') {
+    $elId = Resolve-ElementDispatchIdentity $el $winHwnd
     if (-not $req.force_mouse) {
         $ip = $null
         if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$ip)) {
-            $ip.Invoke(); @{ ok = $true; method = 'InvokePattern'; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+            $ip.Invoke(); @{ ok = $true; method = 'InvokePattern'; dispatch_channel = 'uia_pattern'; uia_target_pid = $elId.uia_target_pid; uia_target_hwnd = $elId.uia_target_hwnd; foreground_hwnd = $elId.foreground_hwnd; foreground_pid = $elId.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
         }
         $sp = $null
         if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$sp)) {
-            $sp.Select(); @{ ok = $true; method = 'SelectionItemPattern'; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+            $sp.Select(); @{ ok = $true; method = 'SelectionItemPattern'; dispatch_channel = 'uia_pattern'; uia_target_pid = $elId.uia_target_pid; uia_target_hwnd = $elId.uia_target_hwnd; foreground_hwnd = $elId.foreground_hwnd; foreground_pid = $elId.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
         }
         $tp = $null
         if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp)) {
-            $tp.Toggle(); @{ ok = $true; method = 'TogglePattern'; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+            $tp.Toggle(); @{ ok = $true; method = 'TogglePattern'; dispatch_channel = 'uia_pattern'; uia_target_pid = $elId.uia_target_pid; uia_target_hwnd = $elId.uia_target_hwnd; foreground_hwnd = $elId.foreground_hwnd; foreground_pid = $elId.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
         }
         $elHwnd = [int64]$el.Current.NativeWindowHandle
         if ($elHwnd -gt 0 -and (Resolve-ControlType $el.Current) -eq 'Button') {
             [UtavoWin32]::SendMessage([IntPtr]$elHwnd, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-            @{ ok = $true; method = 'Win32_BM_CLICK'; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+            @{ ok = $true; method = 'Win32_BM_CLICK'; dispatch_channel = 'win32_message'; uia_target_pid = $elId.uia_target_pid; uia_target_hwnd = $elHwnd; foreground_hwnd = $elId.foreground_hwnd; foreground_pid = $elId.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
         }
     }
     $d = Describe-Element $el $winRect
@@ -1007,7 +1041,8 @@ if ($op -eq 'click' -or $op -eq 'activate_control') {
             [UtavoWin32]::SetCursorPos($cx, $cy) | Out-Null; Start-Sleep -Milliseconds 30
             [UtavoWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
             [UtavoWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-            @{ ok = $true; method = 'MouseClickBounds'; screen_point = @{ x = $cx; y = $cy }; control = $d } | ConvertTo-Json -Depth 6 -Compress; exit 0
+            $postId = Resolve-ElementDispatchIdentity $el $winHwnd
+            @{ ok = $true; method = 'MouseClickBounds'; dispatch_channel = 'win32_mouse'; screen_point = @{ x = $cx; y = $cy }; uia_target_pid = $postId.uia_target_pid; uia_target_hwnd = $postId.uia_target_hwnd; foreground_hwnd = $postId.foreground_hwnd; foreground_pid = $postId.foreground_pid; control = $d } | ConvertTo-Json -Depth 6 -Compress; exit 0
         }
     }
     $fgRes = Assert-TargetForeground $winHwnd $targetPid $false
@@ -1019,19 +1054,21 @@ if ($op -eq 'click' -or $op -eq 'activate_control') {
         @{ ok = $false; focus_blocked = $true; error = "Focus safety violation before SendKeys: hasFocus=$($el.Current.HasKeyboardFocus)" } | ConvertTo-Json -Compress; exit 0
     }
     [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-    @{ ok = $true; method = 'FocusSendKeys'; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+    $postId2 = Resolve-ElementDispatchIdentity $el $winHwnd
+    @{ ok = $true; method = 'FocusSendKeys'; dispatch_channel = 'keyboard_sendkeys'; uia_target_pid = $postId2.uia_target_pid; uia_target_hwnd = $postId2.uia_target_hwnd; foreground_hwnd = $postId2.foreground_hwnd; foreground_pid = $postId2.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
 }
 
 if ($op -eq 'enter_text') {
     $txt = [string]$req.value
+    $elId = Resolve-ElementDispatchIdentity $el $winHwnd
     $vp = $null
     if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
-        $vp.SetValue($txt); @{ ok = $true; method = 'ValuePattern'; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+        $vp.SetValue($txt); @{ ok = $true; method = 'ValuePattern'; dispatch_channel = 'uia_pattern'; uia_target_pid = $elId.uia_target_pid; uia_target_hwnd = $elId.uia_target_hwnd; foreground_hwnd = $elId.foreground_hwnd; foreground_pid = $elId.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
     }
     $elHwnd = [int64]$el.Current.NativeWindowHandle
     if ($elHwnd -gt 0) {
         [UtavoWin32]::SendMessage([IntPtr]$elHwnd, 0x000C, [IntPtr]::Zero, $txt) | Out-Null
-        @{ ok = $true; method = 'Win32_WM_SETTEXT'; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+        @{ ok = $true; method = 'Win32_WM_SETTEXT'; dispatch_channel = 'win32_message'; uia_target_pid = $elId.uia_target_pid; uia_target_hwnd = $elHwnd; foreground_hwnd = $elId.foreground_hwnd; foreground_pid = $elId.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
     }
     $fgRes = Assert-TargetForeground $winHwnd $targetPid $false
     if (-not $fgRes.ok) { $fgRes | ConvertTo-Json -Compress; exit 0 }

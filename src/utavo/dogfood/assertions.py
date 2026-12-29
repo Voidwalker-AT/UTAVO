@@ -184,10 +184,21 @@ def evaluate_assertion(
             if not obs_text:
                 vt = provider.observe().get("visible_text")
                 obs_text = str(vt.get("text", "")) if isinstance(vt, dict) else str(vt or "")
+            excl = params.get("exclude_prompt_text")
+            excl_list = [excl] if isinstance(excl, str) and excl else (list(excl) if isinstance(excl, list) else [])
+            filtered_text = obs_text
+            for ex in excl_list:
+                ex_s = expand_placeholders(str(ex), variables).strip()
+                if ex_s:
+                    filtered_text = re.sub(re.escape(ex_s), "", filtered_text, flags=re.IGNORECASE)
             needle = str(expected or "")
-            found = needle in obs_text
+            found = needle in filtered_text
             ok = found if atype == "visible_text_contains" else (not found)
-            return _mk(ok, {"found": found, "sample": obs_text[:300]}, f"{atype}({needle!r}) -> found={found}")
+            return _mk(
+                ok,
+                {"found": found, "observation_source": "uia_or_stdout_visible_text", "excluded_prompt_fragments": excl_list, "sample": filtered_text[:300]},
+                f"{atype}({needle!r}) -> found={found}",
+            )
 
         if atype in {"file_exists", "file_not_exists"}:
             p = Path(expand_placeholders(str(assertion.target or params.get("path", "")), variables))
@@ -369,10 +380,17 @@ def evaluate_assertion(
                     obs_txt = raw_ocr
             if not obs_txt.strip():
                 return _mk(False, "", f"{atype}: no OCR text observed (missing observe_text evidence)")
+            excl = params.get("exclude_prompt_text")
+            excl_list = [excl] if isinstance(excl, str) and excl else (list(excl) if isinstance(excl, list) else [])
+            filtered_obs = obs_txt
+            for ex in excl_list:
+                ex_s = expand_placeholders(str(ex), variables).strip()
+                if ex_s:
+                    filtered_obs = re.sub(re.escape(ex_s), "", filtered_obs, flags=re.IGNORECASE)
             needle = str(expected or "")
             ignore_case = bool(params.get("ignore_case", True))
             ignore_underscores = bool(params.get("ignore_underscores", True))
-            hay = obs_txt
+            hay = filtered_obs
             nd = needle
             if ignore_case:
                 hay = hay.lower()
@@ -380,9 +398,9 @@ def evaluate_assertion(
             if ignore_underscores:
                 hay = " ".join(hay.replace("_", " ").split())
                 nd = " ".join(nd.replace("_", " ").split())
-            found = (nd in hay) or (needle in obs_txt)
+            found = (nd in hay) or (needle in filtered_obs)
             ok = found if atype == "ocr_text_contains" else (not found)
-            return _mk(ok, obs_txt[:500], f"{atype}({needle!r})={ok}")
+            return _mk(ok, filtered_obs[:500], f"{atype}({needle!r})={ok}")
 
         if atype in {"clipboard_equals", "clipboard_contains"}:
             st = _step_by_id(step_results, assertion.target or params.get("step_id"))

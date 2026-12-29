@@ -350,7 +350,7 @@ def _sample_run(verdict=DogfoodVerdict.PASSED, cleanup_ok=True, residual_pids=No
         verdict=verdict,
         evidence_dir="C:/tmp/ev",
         step_results=[StepResult(step_id="s1", action="capture_screenshot", verdict=DogfoodVerdict.PASSED)],
-        assertion_results=[AssertionResult(assertion_id="a1", type="screenshot_valid", channel="independent", meaningful=meaningful, verdict=DogfoodVerdict.PASSED)],
+        assertion_results=[AssertionResult(assertion_id="a1", type="visible_text_contains", channel="independent", meaningful=meaningful, verdict=DogfoodVerdict.PASSED)],
         cleanup_receipt=CleanupReceipt(
             attempted=True, succeeded=cleanup_ok,
             residual_pids=list(residual_pids or []),

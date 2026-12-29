@@ -64,6 +64,10 @@ class _PROCESSENTRY32W(ctypes.Structure):
     ]
 
 
+OWNED_TERMINABLE_KINDS = frozenset({"UTAVO_CREATED", "DAEMON_CREATED_WORKER"})
+NON_OWNED_KINDS = frozenset({"PREEXISTING_ATTACHED", "REUSED_APPLICATION", "SHARED_WINDOW", "UNKNOWN"})
+
+
 @dataclass
 class OwnedProcessIdentity:
     pid: int
@@ -72,6 +76,11 @@ class OwnedProcessIdentity:
     parent_pid: Optional[int] = None
     depth: int = 0
     role: str = "owned"
+    ownership: str = "UTAVO_CREATED"
+    termination_authorized: bool = True
+
+    def is_terminable_owned(self) -> bool:
+        return self.ownership in OWNED_TERMINABLE_KINDS and bool(self.termination_authorized)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -81,6 +90,8 @@ class OwnedProcessIdentity:
             "parent_pid": self.parent_pid,
             "depth": self.depth,
             "role": self.role,
+            "ownership": self.ownership,
+            "termination_authorized": self.termination_authorized,
         }
 
 
@@ -320,6 +331,9 @@ def terminate_owned_process_tree(
     graceful_close_fn: Optional[Callable[[], None]] = None,
     graceful_wait_s: float = 1.5,
     terminate_timeout_s: float = 5.0,
+    close_owned_application: bool = True,
+    terminate_descendants: bool = True,
+    attached_identities: Optional[Dict[int, OwnedProcessIdentity]] = None,
 ) -> Dict[str, Any]:
     """Perform bounded, identity-aware bottom-up cleanup of an owned process tree.
 
@@ -331,25 +345,124 @@ def terminate_owned_process_tree(
     mechanisms: List[str] = []
     errors: List[str] = []
     terminated_pids: Set[int] = set()
+    gracefully_closed_pids: Set[int] = set()
+    kept_alive_pids: Set[int] = set()
+    detached_pids: Set[int] = set()
     pid_reused_skipped: Set[int] = set()
     initial_unverified_pids: Set[int] = set()
+    dispositions: Dict[int, Dict[str, Any]] = {}
     snapshot_failed = False
+
+    def _record_disp(ident: OwnedProcessIdentity, disp: str, liveness: str, reason: str = "") -> None:
+        dispositions[int(ident.pid)] = {
+            "pid": int(ident.pid),
+            "creation_time": ident.creation_time,
+            "executable_path": ident.executable_path,
+            "role": ident.role,
+            "ownership": ident.ownership,
+            "termination_authorized": ident.termination_authorized,
+            "disposition": disp,
+            "liveness": liveness,
+            "reason": reason,
+        }
+
+    # 0. Record attached / non-owned identities FIRST ? NEVER terminate them
+    attached_map: Dict[int, OwnedProcessIdentity] = {}
+    for pid, ident in list((attached_identities or {}).items()):
+        pid_i = int(pid)
+        attached_map[pid_i] = ident
+        st = verify_process_liveness(pid_i, ident.creation_time)
+        if st == "ALIVE_VERIFIED":
+            detached_pids.add(pid_i)
+            _record_disp(ident, "DETACHED", st, "preexisting_or_borrowed_never_terminated")
+        elif st == "EXITED":
+            _record_disp(ident, "ALREADY_EXITED", st, "attached_process_exited_independently")
+        elif st == "PID_REUSED":
+            pid_reused_skipped.add(pid_i)
+            _record_disp(ident, "PID_REUSED_SKIPPED", st, "attached_pid_reused")
+        else:
+            detached_pids.add(pid_i)
+            _record_disp(ident, "DETACHED", st, "attached_process_detached_without_termination")
+    if detached_pids:
+        mechanisms.append("detach_attached_only")
 
     # 1. Validate root identities FIRST before any descendant discovery or termination
     verified_identities: Dict[int, OwnedProcessIdentity] = {}
     for pid, ident in list(owned_identities.items()):
         pid_i = int(pid)
+        if pid_i in attached_map or not ident.is_terminable_owned():
+            st = verify_process_liveness(pid_i, ident.creation_time)
+            if st == "ALIVE_VERIFIED":
+                detached_pids.add(pid_i)
+                _record_disp(ident, "DETACHED", st, f"ownership={ident.ownership}_termination_not_authorized")
+            elif st == "EXITED":
+                _record_disp(ident, "ALREADY_EXITED", st, "non_owned_already_exited")
+            elif st == "PID_REUSED":
+                pid_reused_skipped.add(pid_i)
+                _record_disp(ident, "PID_REUSED_SKIPPED", st, "pid_reused")
+            else:
+                detached_pids.add(pid_i)
+                _record_disp(ident, "DETACHED", st, "non_owned_detached")
+            if detached_pids and "detach_attached_only" not in mechanisms:
+                mechanisms.append("detach_attached_only")
+            continue
         st = verify_process_liveness(pid_i, ident.creation_time)
+        if not close_owned_application:
+            if st == "ALIVE_VERIFIED":
+                kept_alive_pids.add(pid_i)
+                _record_disp(ident, "KEPT_ALIVE", st, "close_owned_application=false")
+            elif st == "EXITED":
+                _record_disp(ident, "ALREADY_EXITED", st, "owned_exited_before_keep_alive_cleanup")
+            elif st == "PID_REUSED":
+                pid_reused_skipped.add(pid_i)
+                _record_disp(ident, "PID_REUSED_SKIPPED", st, "pid_reused")
+            else:
+                initial_unverified_pids.add(pid_i)
+                _record_disp(ident, "CLEANUP_UNCONFIRMED", st, f"keep_alive_liveness_unverified ({st})")
+            continue
         if st == "ALIVE_VERIFIED":
             verified_identities[pid_i] = ident
         elif st == "EXITED":
             terminated_pids.add(pid_i)
+            _record_disp(ident, "ALREADY_EXITED", st, "owned_exited_prior_to_cleanup")
         elif st == "PID_REUSED":
             pid_reused_skipped.add(pid_i)
+            _record_disp(ident, "PID_REUSED_SKIPPED", st, "pid_reused")
         else:
             # UNKNOWN_ACCESS_DENIED or UNKNOWN_IDENTITY -> preserve as unverified, NEVER adopt descendants or kill
             initial_unverified_pids.add(pid_i)
+            _record_disp(ident, "CLEANUP_UNCONFIRMED", st, f"root_identity_unverified ({st})")
             errors.append(f"Root pid={pid_i} could not be identity-verified ({st}); skipping descendant discovery and termination")
+
+    if not close_owned_application:
+        if kept_alive_pids:
+            mechanisms.append("keep_alive_preserved")
+        all_snapshot = sorted(
+            list(owned_identities.values()) + [v for k, v in attached_map.items() if k not in owned_identities],
+            key=lambda x: (-x.depth, x.pid),
+        )
+        if initial_unverified_pids:
+            cstate = "CLEANUP_UNCONFIRMED"
+        elif kept_alive_pids:
+            cstate = "KEPT_ALIVE"
+        elif detached_pids:
+            cstate = "DETACHED"
+        else:
+            cstate = "CLEANUP_CONFIRMED"
+        return {
+            "owned_pids_terminated": [],
+            "gracefully_closed_pids": [],
+            "kept_alive_pids": sorted(kept_alive_pids),
+            "detached_pids": sorted(detached_pids),
+            "residual_pids": [],
+            "unverified_pids": sorted(initial_unverified_pids),
+            "pid_reused_skipped": sorted(pid_reused_skipped),
+            "process_dispositions": [dispositions[k] for k in sorted(dispositions)],
+            "cleanup_mechanism": ",".join(sorted(set(mechanisms))) if mechanisms else "keep_alive_preserved",
+            "cleanup_state": cstate,
+            "errors": errors,
+            "owned_tree_snapshot": [i.to_dict() for i in all_snapshot],
+        }
 
     # Validate managed handles strictly (only if handle already has known identity or is verified alive)
     verified_handles: List[Any] = []
@@ -387,9 +500,9 @@ def terminate_owned_process_tree(
             initial_unverified_pids.add(pid_i)
             errors.append(f"Managed handle pid={pid_i} could not be identity-verified ({st})")
 
-    # 2. Discover descendants ONLY for identity-verified alive roots
+    # 2. Discover descendants ONLY for identity-verified alive roots when terminate_descendants=True
     verified_root_pids = list(verified_identities.keys())
-    if verified_root_pids:
+    if verified_root_pids and terminate_descendants:
         try:
             table = snapshot_process_table()
         except Exception as exc:
@@ -428,6 +541,12 @@ def terminate_owned_process_tree(
             if not any_alive:
                 break
             time.sleep(0.1)
+        for ident in verified_identities.values():
+            st_after_g = verify_process_liveness(ident.pid, ident.creation_time)
+            if st_after_g == "EXITED":
+                gracefully_closed_pids.add(ident.pid)
+                terminated_pids.add(ident.pid)
+                _record_disp(ident, "GRACEFULLY_CLOSED", st_after_g, "exited_after_graceful_close")
 
     # 4. Terminate verified managed handles (Job Object / POSIX process group)
     for h in verified_handles:
@@ -441,13 +560,13 @@ def terminate_owned_process_tree(
         except Exception as exc:
             errors.append(str(exc))
 
-    # 5. Re-discover late descendants ONLY for still-ALIVE_VERIFIED owned PIDs
+    # 5. Re-discover late descendants ONLY for still-ALIVE_VERIFIED owned PIDs when terminate_descendants=True
     still_verified_parents = [
         ident.pid
         for ident in verified_identities.values()
         if verify_process_liveness(ident.pid, ident.creation_time) == "ALIVE_VERIFIED"
     ]
-    if still_verified_parents:
+    if still_verified_parents and terminate_descendants:
         try:
             table2 = snapshot_process_table()
         except Exception as exc:
@@ -510,24 +629,46 @@ def terminate_owned_process_tree(
             break
         time.sleep(0.1)
 
+    for ident in ordered:
+        if ident.pid in residual_pids:
+            _record_disp(ident, "CLEANUP_FAILED", "ALIVE_VERIFIED", "process_remained_alive_after_termination")
+        elif ident.pid in unverified_pids:
+            _record_disp(ident, "CLEANUP_UNCONFIRMED", "UNKNOWN", "post_cleanup_liveness_unverified")
+        elif ident.pid in pid_reused_skipped:
+            _record_disp(ident, "PID_REUSED_SKIPPED", "PID_REUSED", "pid_reused_before_termination")
+        elif ident.pid in gracefully_closed_pids:
+            _record_disp(ident, "GRACEFULLY_CLOSED", "EXITED", "gracefully_closed")
+        elif ident.pid in terminated_pids and ident.pid not in dispositions:
+            _record_disp(ident, "TERMINATED_AUTHORIZED", "EXITED", "terminated_authorized_owned_process")
+
+    final_terminated = sorted(terminated_pids - set(residual_pids) - set(unverified_pids) - pid_reused_skipped)
     if residual_pids:
         cleanup_state = "CLEANUP_FAILED"
     elif unverified_pids or snapshot_failed:
         cleanup_state = "CLEANUP_UNCONFIRMED"
+    elif kept_alive_pids and not final_terminated:
+        cleanup_state = "KEPT_ALIVE"
+    elif detached_pids and not final_terminated and not kept_alive_pids:
+        cleanup_state = "DETACHED"
     else:
         cleanup_state = "CLEANUP_CONFIRMED"
 
     all_snapshot = sorted(
         list(verified_identities.values())
-        + [ident for pid, ident in owned_identities.items() if int(pid) not in verified_identities],
+        + [ident for pid, ident in owned_identities.items() if int(pid) not in verified_identities]
+        + [ident for pid, ident in attached_map.items() if int(pid) not in verified_identities and int(pid) not in owned_identities],
         key=lambda x: (-x.depth, x.pid),
     )
 
     return {
-        "owned_pids_terminated": sorted(terminated_pids - set(residual_pids) - set(unverified_pids) - pid_reused_skipped),
+        "owned_pids_terminated": final_terminated,
+        "gracefully_closed_pids": sorted(gracefully_closed_pids - set(residual_pids) - set(unverified_pids)),
+        "kept_alive_pids": sorted(kept_alive_pids),
+        "detached_pids": sorted(detached_pids),
         "residual_pids": sorted(residual_pids),
         "unverified_pids": sorted(unverified_pids),
         "pid_reused_skipped": sorted(pid_reused_skipped),
+        "process_dispositions": [dispositions[k] for k in sorted(dispositions)],
         "cleanup_mechanism": ",".join(sorted(set(mechanisms))) if mechanisms else "none",
         "cleanup_state": cleanup_state,
         "errors": errors,
