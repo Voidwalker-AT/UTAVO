@@ -290,3 +290,57 @@ def test_gpt_ut_151_02_continue_on_error_input_warning_non_blocking():
     ]))
     assert res.valid, res.issues
     assert any(i.code == "continue_on_error_on_input_step" and i.severity == "warning" for i in res.issues)
+
+
+# --- V1.5.2-RC1: Windowless / Non-windowless / Reparse-point controls ---
+
+def test_v152_win32_message_missing_control_hwnd_fails_closed(tmp_path: Path):
+    ev = _make_minimal_evidence_run(
+        tmp_path,
+        act_target={
+            "pid": 1234, "hwnd": 2002, "control_hwnd": None, "root_hwnd": 1001,
+            "ancestor_hwnds": [2002, 1001], "creation_time": 1700000000.0,
+            "identity_source": "uia_element_identity", "dispatch_channel": "win32_message",
+        },
+    )
+    rep = audit_run_evidence(ev)
+    assert _has_issue(rep, "unauthorized_dispatch_hwnd"), rep["issues"]
+
+
+def test_v152_uia_pattern_windowless_element_passes_with_verified_root(tmp_path: Path):
+    ev = _make_minimal_evidence_run(
+        tmp_path,
+        act_target={
+            "pid": 1234, "hwnd": 1001, "control_hwnd": None, "windowless_element": True,
+            "root_hwnd": 1001, "ancestor_hwnds": [1001], "creation_time": 1700000000.0,
+            "identity_source": "uia_element_identity", "dispatch_channel": "uia_pattern",
+        },
+    )
+    rep = audit_run_evidence(ev)
+    assert not _has_issue(rep, "unauthorized_dispatch_hwnd"), rep["issues"]
+
+
+def test_v152_contradictory_root_vs_ancestors_fails_closed(tmp_path: Path):
+    ev = _make_minimal_evidence_run(
+        tmp_path,
+        act_target={
+            "pid": 1234, "hwnd": 2002, "control_hwnd": 2002, "root_hwnd": 9999,
+            "ancestor_hwnds": [2002, 1001], "creation_time": 1700000000.0,
+            "identity_source": "uia_element_identity", "dispatch_channel": "uia_pattern",
+        },
+    )
+    rep = audit_run_evidence(ev)
+    assert _has_issue(rep, "unauthorized_dispatch_hwnd"), rep["issues"]
+
+
+def test_v152_reparse_point_refused_in_cleanup(tmp_path: Path):
+    d = tmp_path / "disp_reparse"
+    d.mkdir()
+    (d / "file.txt").write_text("x", encoding="utf-8")
+    prov = _StubProvider(_base_close_res())
+    with patch("utavo.dogfood.provider_base._contains_reparse_point", return_value=True):
+        out = prov.cleanup(d, remove_disposable=True, close_owned_application=True)
+    assert d.exists()
+    assert out["succeeded"] is False
+    assert out["cleanup_reason_code"] == "REPARSE_POINT_REFUSED"
+    assert out["residual_paths"] == [str(d)]

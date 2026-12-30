@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import os
 import platform
+import os
 import shutil
+import stat
 import threading
 import time
 import urllib.error
@@ -397,8 +399,9 @@ class DogfoodInteractionProvider(ABC):
                     "ownership": "NON_OWNED_DETACHED",
                     "safe_release_hint": "Safe to remove only after detached/attached PIDs release handles or exit.",
                 })
-            elif disposable_dir.is_symlink():
-                res["errors"].append(f"Refusing to remove symlinked disposable dir: {disposable_dir}")
+            elif _contains_reparse_point(disposable_dir):
+                res["errors"].append(f"Refusing to remove disposable dir containing symlink/junction/reparse point: {disposable_dir}")
+                res["cleanup_reason_code"] = "REPARSE_POINT_REFUSED"
                 residual_paths.append(str(disposable_dir))
             else:
                 try:
@@ -616,3 +619,33 @@ class LocalHttpInteractionProvider(DogfoodInteractionProvider):
         expected_status = step.params.get("expected_status")
         ok = (status == int(expected_status)) if expected_status is not None else (200 <= status < 400)
         return StepResult(step_id=step.id, action=step.action, phase=step.phase, verdict=DogfoodVerdict.PASSED if ok else DogfoodVerdict.FAILED, started_at=started, finished_at=utc_now_iso(), duration_ms=(time.monotonic()-t0)*1000.0, stdout=text, observation=obs)
+
+
+def _is_reparse_point(path: Path) -> bool:
+    try:
+        if os.path.islink(path):
+            return True
+        if hasattr(os.path, "isjunction") and os.path.isjunction(path):
+            return True
+        st = os.lstat(path)
+        attrs = getattr(st, "st_file_attributes", 0)
+        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+        if attrs & reparse_flag:
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _contains_reparse_point(root: Path) -> bool:
+    if _is_reparse_point(root):
+        return True
+    try:
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dp = Path(dirpath)
+            for name in list(dirnames) + list(filenames):
+                if _is_reparse_point(dp / name):
+                    return True
+    except OSError:
+        return True
+    return False

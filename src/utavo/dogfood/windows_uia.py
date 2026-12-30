@@ -1023,9 +1023,10 @@ function Resolve-ElementDispatchIdentity($elem, [int64]$fallbackWinHwnd) {
             $hCur = [IntPtr]$uHwnd; $whops = 0
             while ($hCur -ne [IntPtr]::Zero -and $whops -lt 24) {
                 $whops += 1
-                $hPar = [UtavoWin32]::GetParent($hCur)
+                $hPar = [UtavoWin32]::GetAncestor($hCur, 1)
                 if ($hPar -eq [IntPtr]::Zero) { break }
                 $hPar64 = [int64]$hPar
+                if ($hPar64 -eq $deskHwnd) { break }
                 if (-not $ancList.Contains($hPar64)) { $ancList.Add($hPar64) }
                 $hCur = $hPar
             }
@@ -1048,28 +1049,67 @@ function Resolve-ElementDispatchIdentity($elem, [int64]$fallbackWinHwnd) {
         $fp = [uint32]0; [void][UtavoWin32]::GetWindowThreadProcessId([IntPtr]$fgHwnd, [ref]$fp)
         if ($fp -gt 0) { $fgPid = [int]$fp }
     } else { $fgHwnd = $null }
-    return @{ uia_target_pid = $uPid; uia_target_hwnd = $uHwnd; control_hwnd = $controlHwnd; root_hwnd = $rootHwnd; ancestor_hwnds = @($ancList.ToArray()); foreground_hwnd = $fgHwnd; foreground_pid = $fgPid }
+    return @{ uia_target_pid = $uPid; uia_target_hwnd = $uHwnd; control_hwnd = $controlHwnd; windowless_element = ($null -eq $controlHwnd); root_hwnd = $rootHwnd; ancestor_hwnds = @($ancList.ToArray()); foreground_hwnd = $fgHwnd; foreground_pid = $fgPid }
+}
+
+function Test-PreDispatchWindowScope($elId, $req, [int]$targetPid, [int64]$winHwnd) {
+    $authRoot = [int64]0
+    if ($null -ne $req.authorized_root_hwnd -and [int64]$req.authorized_root_hwnd -gt 0) {
+        $authRoot = [int64]$req.authorized_root_hwnd
+    } elseif ($winHwnd -gt 0) {
+        $authRoot = $winHwnd
+    }
+    if ($targetPid -gt 0 -and $null -ne $elId.uia_target_pid -and [int]$elId.uia_target_pid -ne $targetPid) {
+        return @{ ok = $false; focus_blocked = $true; pre_dispatch_rejected = $true; reason_code = 'UNAUTHORIZED_PID_SCOPE'; error = "Pre-dispatch rejected: element pid=$($elId.uia_target_pid) != authorized pid=$targetPid" }
+    }
+    if ($null -ne $req.expected_control_hwnd -and [int64]$req.expected_control_hwnd -gt 0) {
+        if ($null -eq $elId.control_hwnd -or [int64]$elId.control_hwnd -ne [int64]$req.expected_control_hwnd) {
+            return @{ ok = $false; focus_blocked = $true; pre_dispatch_rejected = $true; reason_code = 'REPLACED_CONTROL_HWND'; error = "Pre-dispatch rejected: control_hwnd=$($elId.control_hwnd) != expected=$($req.expected_control_hwnd)" }
+        }
+    }
+    if ($authRoot -gt 0) {
+        if ($null -eq $elId.root_hwnd -or [int64]$elId.root_hwnd -ne $authRoot) {
+            return @{ ok = $false; focus_blocked = $true; pre_dispatch_rejected = $true; reason_code = 'UNAUTHORIZED_WINDOW_SCOPE'; error = "Pre-dispatch rejected: element root_hwnd=$($elId.root_hwnd) != authorized_root_hwnd=$authRoot" }
+        }
+        if ($null -ne $elId.control_hwnd -and [int64]$elId.control_hwnd -gt 0) {
+            $gaRoot = [int64][UtavoWin32]::GetAncestor([IntPtr]([int64]$elId.control_hwnd), 2)
+            if ($gaRoot -ne $authRoot) {
+                return @{ ok = $false; focus_blocked = $true; pre_dispatch_rejected = $true; reason_code = 'UNAUTHORIZED_WINDOW_SCOPE'; error = "Pre-dispatch rejected: GA_ROOT($($elId.control_hwnd))=$gaRoot != authorized_root_hwnd=$authRoot" }
+            }
+        }
+    }
+    return @{ ok = $true }
 }
 
 if ($op -eq 'click' -or $op -eq 'activate_control') {
     $elId = Resolve-ElementDispatchIdentity $el $winHwnd
+    $scopeChk = Test-PreDispatchWindowScope $elId $req $targetPid $winHwnd
+    if (-not $scopeChk.ok) {
+        $scopeChk['uia_target_pid'] = $elId.uia_target_pid
+        $scopeChk['uia_target_hwnd'] = $elId.uia_target_hwnd
+        $scopeChk['control_hwnd'] = $elId.control_hwnd
+        $scopeChk['windowless_element'] = $elId.windowless_element
+        $scopeChk['root_hwnd'] = $elId.root_hwnd
+        $scopeChk['ancestor_hwnds'] = $elId.ancestor_hwnds
+        $scopeChk | ConvertTo-Json -Depth 6 -Compress; exit 0
+    }
     if (-not $req.force_mouse) {
         $ip = $null
         if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$ip)) {
-            $ip.Invoke(); @{ ok = $true; method = 'InvokePattern'; dispatch_channel = 'uia_pattern'; uia_target_pid = $elId.uia_target_pid; uia_target_hwnd = $elId.uia_target_hwnd; control_hwnd = $elId.control_hwnd; root_hwnd = $elId.root_hwnd; ancestor_hwnds = $elId.ancestor_hwnds; foreground_hwnd = $elId.foreground_hwnd; foreground_pid = $elId.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+            $ip.Invoke(); @{ ok = $true; method = 'InvokePattern'; dispatch_channel = 'uia_pattern'; uia_target_pid = $elId.uia_target_pid; uia_target_hwnd = $elId.uia_target_hwnd; control_hwnd = $elId.control_hwnd; windowless_element = $elId.windowless_element; root_hwnd = $elId.root_hwnd; ancestor_hwnds = $elId.ancestor_hwnds; foreground_hwnd = $elId.foreground_hwnd; foreground_pid = $elId.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
         }
         $sp = $null
         if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$sp)) {
-            $sp.Select(); @{ ok = $true; method = 'SelectionItemPattern'; dispatch_channel = 'uia_pattern'; uia_target_pid = $elId.uia_target_pid; uia_target_hwnd = $elId.uia_target_hwnd; control_hwnd = $elId.control_hwnd; root_hwnd = $elId.root_hwnd; ancestor_hwnds = $elId.ancestor_hwnds; foreground_hwnd = $elId.foreground_hwnd; foreground_pid = $elId.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+            $sp.Select(); @{ ok = $true; method = 'SelectionItemPattern'; dispatch_channel = 'uia_pattern'; uia_target_pid = $elId.uia_target_pid; uia_target_hwnd = $elId.uia_target_hwnd; control_hwnd = $elId.control_hwnd; windowless_element = $elId.windowless_element; root_hwnd = $elId.root_hwnd; ancestor_hwnds = $elId.ancestor_hwnds; foreground_hwnd = $elId.foreground_hwnd; foreground_pid = $elId.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
         }
         $tp = $null
         if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp)) {
-            $tp.Toggle(); @{ ok = $true; method = 'TogglePattern'; dispatch_channel = 'uia_pattern'; uia_target_pid = $elId.uia_target_pid; uia_target_hwnd = $elId.uia_target_hwnd; control_hwnd = $elId.control_hwnd; root_hwnd = $elId.root_hwnd; ancestor_hwnds = $elId.ancestor_hwnds; foreground_hwnd = $elId.foreground_hwnd; foreground_pid = $elId.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+            $tp.Toggle(); @{ ok = $true; method = 'TogglePattern'; dispatch_channel = 'uia_pattern'; uia_target_pid = $elId.uia_target_pid; uia_target_hwnd = $elId.uia_target_hwnd; control_hwnd = $elId.control_hwnd; windowless_element = $elId.windowless_element; root_hwnd = $elId.root_hwnd; ancestor_hwnds = $elId.ancestor_hwnds; foreground_hwnd = $elId.foreground_hwnd; foreground_pid = $elId.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
         }
         $elHwnd = [int64]$el.Current.NativeWindowHandle
         if ($elHwnd -gt 0 -and (Resolve-ControlType $el.Current) -eq 'Button') {
             [UtavoWin32]::SendMessage([IntPtr]$elHwnd, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-            @{ ok = $true; method = 'Win32_BM_CLICK'; dispatch_channel = 'win32_message'; uia_target_pid = $elId.uia_target_pid; uia_target_hwnd = $elHwnd; control_hwnd = $elHwnd; root_hwnd = $elId.root_hwnd; ancestor_hwnds = $elId.ancestor_hwnds; foreground_hwnd = $elId.foreground_hwnd; foreground_pid = $elId.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+            @{ ok = $true; method = 'Win32_BM_CLICK'; dispatch_channel = 'win32_message'; uia_target_pid = $elId.uia_target_pid; uia_target_hwnd = $elHwnd; control_hwnd = $elHwnd; windowless_element = $false; root_hwnd = $elId.root_hwnd; ancestor_hwnds = $elId.ancestor_hwnds; foreground_hwnd = $elId.foreground_hwnd; foreground_pid = $elId.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
         }
     }
     $d = Describe-Element $el $winRect
@@ -1101,14 +1141,24 @@ if ($op -eq 'click' -or $op -eq 'activate_control') {
 if ($op -eq 'enter_text') {
     $txt = [string]$req.value
     $elId = Resolve-ElementDispatchIdentity $el $winHwnd
+    $scopeChk = Test-PreDispatchWindowScope $elId $req $targetPid $winHwnd
+    if (-not $scopeChk.ok) {
+        $scopeChk['uia_target_pid'] = $elId.uia_target_pid
+        $scopeChk['uia_target_hwnd'] = $elId.uia_target_hwnd
+        $scopeChk['control_hwnd'] = $elId.control_hwnd
+        $scopeChk['windowless_element'] = $elId.windowless_element
+        $scopeChk['root_hwnd'] = $elId.root_hwnd
+        $scopeChk['ancestor_hwnds'] = $elId.ancestor_hwnds
+        $scopeChk | ConvertTo-Json -Depth 6 -Compress; exit 0
+    }
     $vp = $null
     if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
-        $vp.SetValue($txt); @{ ok = $true; method = 'ValuePattern'; dispatch_channel = 'uia_pattern'; uia_target_pid = $elId.uia_target_pid; uia_target_hwnd = $elId.uia_target_hwnd; control_hwnd = $elId.control_hwnd; root_hwnd = $elId.root_hwnd; ancestor_hwnds = $elId.ancestor_hwnds; foreground_hwnd = $elId.foreground_hwnd; foreground_pid = $elId.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+        $vp.SetValue($txt); @{ ok = $true; method = 'ValuePattern'; dispatch_channel = 'uia_pattern'; uia_target_pid = $elId.uia_target_pid; uia_target_hwnd = $elId.uia_target_hwnd; control_hwnd = $elId.control_hwnd; windowless_element = $elId.windowless_element; root_hwnd = $elId.root_hwnd; ancestor_hwnds = $elId.ancestor_hwnds; foreground_hwnd = $elId.foreground_hwnd; foreground_pid = $elId.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
     }
     $elHwnd = [int64]$el.Current.NativeWindowHandle
     if ($elHwnd -gt 0) {
         [UtavoWin32]::SendMessage([IntPtr]$elHwnd, 0x000C, [IntPtr]::Zero, $txt) | Out-Null
-        @{ ok = $true; method = 'Win32_WM_SETTEXT'; dispatch_channel = 'win32_message'; uia_target_pid = $elId.uia_target_pid; uia_target_hwnd = $elHwnd; control_hwnd = $elHwnd; root_hwnd = $elId.root_hwnd; ancestor_hwnds = $elId.ancestor_hwnds; foreground_hwnd = $elId.foreground_hwnd; foreground_pid = $elId.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
+        @{ ok = $true; method = 'Win32_WM_SETTEXT'; dispatch_channel = 'win32_message'; uia_target_pid = $elId.uia_target_pid; uia_target_hwnd = $elHwnd; control_hwnd = $elHwnd; windowless_element = $false; root_hwnd = $elId.root_hwnd; ancestor_hwnds = $elId.ancestor_hwnds; foreground_hwnd = $elId.foreground_hwnd; foreground_pid = $elId.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
     }
     $fgRes = Assert-TargetForeground $winHwnd $targetPid $false
     if (-not $fgRes.ok) { $fgRes | ConvertTo-Json -Compress; exit 0 }

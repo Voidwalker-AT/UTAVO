@@ -748,15 +748,22 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
                     except (TypeError, ValueError):
                         pass
             _ctrl_hwnd_raw = act_t.get("control_hwnd")
-            _ctrl_hwnd_ok = True
+            _disp_ch = str(act_t.get("dispatch_channel") or "")
+            _is_windowless = act_t.get("windowless_element") is True
             if _ctrl_hwnd_raw is not None:
                 try:
-                    _ctrl_hwnd_ok = (not isinstance(_ctrl_hwnd_raw, bool)) and (int(_ctrl_hwnd_raw) == int(act_hwnd))
+                    _ctrl_hwnd_ok = (not isinstance(_ctrl_hwnd_raw, bool)) and int(_ctrl_hwnd_raw) > 0 and (int(_ctrl_hwnd_raw) == int(act_hwnd))
                 except (TypeError, ValueError):
                     _ctrl_hwnd_ok = False
+            else:
+                _ctrl_hwnd_ok = (_disp_ch == "uia_pattern" and _is_windowless)
+            _root_anc_consistent = True
+            if _root_hwnd_int is not None and _anc_ints and (_root_hwnd_int not in _anc_ints):
+                _root_anc_consistent = False
             has_verified_hwnd_lineage = (
                 auth_hwnd is not None
                 and _ctrl_hwnd_ok
+                and _root_anc_consistent
                 and (
                     (_root_hwnd_int is not None and _root_hwnd_int == int(auth_hwnd))
                     or (int(auth_hwnd) in _anc_ints)

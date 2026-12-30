@@ -1147,9 +1147,14 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
         if step.action == "attach_application":
             pid = int(step.params.get("pid", 0))
             daemon_pid = int(step.params.get("daemon_pid", 0) or 0)
-            raw_ownership = str(step.params.get("ownership") or "PREEXISTING_ATTACHED")
+            raw_ownership = step.params.get("ownership")
             allowed_non_owned = {"PREEXISTING_ATTACHED", "REUSED_APPLICATION", "SHARED_WINDOW", "UNKNOWN"}
-            ownership_kind = raw_ownership if raw_ownership in allowed_non_owned else "PREEXISTING_ATTACHED"
+            if raw_ownership is None or str(raw_ownership).strip() == "":
+                ownership_kind = "PREEXISTING_ATTACHED"
+            else:
+                ownership_kind = str(raw_ownership).strip()
+                if ownership_kind not in allowed_non_owned:
+                    return _mk(DogfoodVerdict.FAILED, err=f"Invalid non-owned attach ownership kind: {ownership_kind!r}; expected one of {sorted(allowed_non_owned)}")
             ok, msg = self.attach(
                 pid,
                 expected_exe=scenario.target.executable,
@@ -1954,6 +1959,8 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                         err=err_c,
                     )
 
+            if self._window_hwnd and int(self._window_hwnd) > 0 and "authorized_root_hwnd" not in payload:
+                payload["authorized_root_hwnd"] = int(self._window_hwnd)
             if self._operator_monitor is not None:
                 with self._operator_monitor.suppress_injected_uia_input():
                     r = _run_uia_ps(payload, timeout=timeout_s)
@@ -1996,6 +2003,7 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                         "dispatch_channel": dispatch_channel or ("uia_pattern" if is_uia_control_dispatch else "foreground_input"),
                         "identity_source": target_source,
                         "control_hwnd": int(_ctrl_hwnd) if _ctrl_hwnd else None,
+                        "windowless_element": bool(r.get("windowless_element", False)),
                         "root_hwnd": int(_root_hwnd) if _root_hwnd else None,
                         "ancestor_hwnds": _anc_hwnds,
                     }
