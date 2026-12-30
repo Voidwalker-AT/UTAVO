@@ -2,6 +2,17 @@
 
 All notable changes to UTAVO are documented in this file.
 
+## [1.5.2] - 2026-12-30
+
+### Fixed
+- **Evidence Auditor (`auditor.py`)**: Fail closed with structured `malformed_actual_dispatch_target` errors when `actual_dispatch_target` is missing or non-mapping instead of raising `AttributeError`.
+- **Desktop Provider Teardown (`desktop_provider.py`, `provider_base.py`)**: Safely validate `_binding.pid` as a positive non-bool, non-float integer, report accurate `binding_status` (`missing`, `invalid_pid`, `bound_owned`, `bound_unowned`) across clean termination, and never promote unknown bindings to owned status.
+- **Release & CI Preflight Gates**: Align release metadata to `1.5.2`, derive canonical version checks dynamically from `pyproject.toml` while preserving spoofed-tag negative controls, and enforce locked-viewport scroll preconditions.
+
+### Known Limitations
+- Desktop GUI/UIA/OCR dogfooding targets Windows x64 (`utavo[dogfood]` optional dependencies: `pillow`, `numpy`, `PyYAML`); Linux supports native CLI execution.
+- User-mode desktop automation remains subject to standard OS focus/TOCTOU boundaries and elevated-window UIPI isolation.
+
 ## [1.1.0] - 2026-12-11
 
 ### Added

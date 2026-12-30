@@ -183,7 +183,52 @@ def test_provider_auto_starts_operator_monitor_and_blocks_if_unavailable(
         assert sr.verdict == DogfoodVerdict.BLOCKED
         assert sr.observation.get("capability_limitation") == "OPERATOR_INTERRUPT_MONITOR_UNAVAILABLE"
     finally:
-        prov.close()
+        res = prov.close()
+        assert res.get("owned_pids_terminated") == []
+        assert res.get("gracefully_closed_pids") == []
+        assert res.get("binding_status") == "invalid_pid"
+        assert res.get("cleanup_state") != "CLEANUP_FAILED"
+
+
+def test_desktop_provider_close_invalid_or_missing_binding_negative_controls() -> None:
+    """UT152-F02: Missing or malformed _binding must never crash teardown or terminate unverified PIDs."""
+    cases = [
+        (None, "missing"),
+        (object(), "invalid_pid"),
+        (type("BadPid", (), {"pid": None})(), "invalid_pid"),
+        (type("BadPidStr", (), {"pid": "not-an-int"})(), "invalid_pid"),
+        (type("BadPidBool", (), {"pid": True})(), "invalid_pid"),
+        (type("BadPidNeg", (), {"pid": -5})(), "invalid_pid"),
+        (type("BadPidZero", (), {"pid": 0})(), "invalid_pid"),
+        (type("BadPidFloat", (), {"pid": 1234.5})(), "invalid_pid"),
+    ]
+    for bad_binding, expected_status in cases:
+        prov = WindowsDesktopProvider(runtime_provider="native", backend="auto")
+        prov._binding = bad_binding
+        res = prov.close()
+        assert res.get("owned_pids_terminated") == []
+        assert res.get("gracefully_closed_pids") == []
+        assert res.get("cleanup_mechanism") == "none"
+        assert res.get("binding_status") == expected_status
+        assert not res.get("errors")
+
+
+def test_desktop_provider_close_preserves_bound_owned_status_after_clean_termination() -> None:
+    """Cleanly terminating an owned bound process must report binding_status=bound_owned (not bound_unowned)."""
+    import subprocess, sys
+    prov = WindowsDesktopProvider(runtime_provider="native", backend="auto")
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"])
+    try:
+        prov.register_owned_pid(proc.pid, role="root", ownership="UTAVO_CREATED", termination_authorized=True)
+        prov._binding = type("OwnedBinding", (), {"pid": proc.pid})()
+        res = prov.close(close_owned_application=True)
+        assert res.get("binding_status") == "bound_owned"
+        assert proc.pid in (res.get("owned_pids_terminated") or [])
+        assert res.get("retained_unresolved_pids") == []
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
 
 
 # ---------------------------------------------------------------------------

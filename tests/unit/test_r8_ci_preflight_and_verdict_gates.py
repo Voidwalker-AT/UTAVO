@@ -21,12 +21,14 @@ def _load_script(name: str):
 
 
 def test_ci01_live_repo_preflight_passes():
+    import tomllib
+    ver = str(tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"])
     preflight = _load_script("release_preflight")
-    v_ok, v_rep = preflight.check_version_alignment(REPO_ROOT, git_ref="refs/tags/v1.5.0")
+    v_ok, v_rep = preflight.check_version_alignment(REPO_ROOT, git_ref=f"refs/tags/v{ver}")
     w_ok, w_rep = preflight.check_workflow_integrity(REPO_ROOT / ".github/workflows/release.yml")
     assert v_ok, v_rep
     assert w_ok, w_rep
-    assert v_rep["canonical_version"] == "1.5.0"
+    assert v_rep["canonical_version"] == ver
 
 
 def test_ci02_version_mismatch_fails_closed(tmp_path: pathlib.Path):

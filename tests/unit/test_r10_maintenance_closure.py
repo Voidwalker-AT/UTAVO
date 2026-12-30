@@ -246,15 +246,39 @@ def test_r10_u01_to_u05_auditor_rejects_all_forged_evidence(tmp_path: Path):
     assert r5["error_count"] > 0
 
 
+def _canonical_repo_version() -> str:
+    import tomllib
+    data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    return str(data["project"]["version"])
+
+
+def test_r10_malformed_actual_dispatch_target_negative_controls(tmp_path: Path):
+    """UT152-F01: Malformed or missing actual_dispatch_target must produce structured rejection, never crash."""
+    for label, mutator in [
+        ("none", lambda pr: pr.__setitem__("actual_dispatch_target", None)),
+        ("missing_field", lambda pr: pr.pop("actual_dispatch_target", None)),
+        ("empty_dict", lambda pr: pr.__setitem__("actual_dispatch_target", {})),
+        ("scalar_str", lambda pr: pr.__setitem__("actual_dispatch_target", "not-a-dict")),
+        ("scalar_int", lambda pr: pr.__setitem__("actual_dispatch_target", 42)),
+        ("list_val", lambda pr: pr.__setitem__("actual_dispatch_target", [1234])),
+        ("invalid_root_hwnd", lambda pr: pr["actual_dispatch_target"].update({"hwnd": 999999, "root_hwnd": "bad", "ancestor_hwnds": []})),
+    ]:
+        d = _build_complete_flight_recorder_run(tmp_path / f"malformed_{label}")
+        res = _mutate_prov(d, mutator)
+        assert res["status"] != "COMPLETE", f"{label} unexpectedly accepted: {res}"
+        assert res["error_count"] > 0, f"{label} had zero errors: {res}"
+
+
 def test_r10_p01_p02_p03_p08_ci_preflight_and_junit_gate_fail_closed(tmp_path: Path):
-    # P-R10-01: suffix tag rejected, exact tag accepted
+    # P-R10-01: suffix tag rejected, exact canonical tag accepted
+    ver = _canonical_repo_version()
     bad_tag = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "release_preflight.py"), "--repo-root", str(REPO_ROOT), "--git-ref", "refs/tags/v1.5.0-anything"],
+        [sys.executable, str(REPO_ROOT / "scripts" / "release_preflight.py"), "--repo-root", str(REPO_ROOT), "--git-ref", f"refs/tags/v{ver}-anything"],
         capture_output=True, text=True,
     )
     assert bad_tag.returncode != 0
     ok_tag = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "release_preflight.py"), "--repo-root", str(REPO_ROOT), "--git-ref", "refs/tags/v1.5.0"],
+        [sys.executable, str(REPO_ROOT / "scripts" / "release_preflight.py"), "--repo-root", str(REPO_ROOT), "--git-ref", f"refs/tags/v{ver}"],
         capture_output=True, text=True,
     )
     assert ok_tag.returncode == 0, ok_tag.stdout + ok_tag.stderr

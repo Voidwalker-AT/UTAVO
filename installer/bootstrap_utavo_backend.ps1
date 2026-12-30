@@ -17,7 +17,7 @@ param(
     [string]$WheelPath,
 
     [string]$Sha256File = "",
-    [string]$ExpectedVersion = "1.5.0",
+    [string]$ExpectedVersion = "1.5.2",
     [string]$PythonExe = "",
     [switch]$SkipNetworkPythonDownload,
     [string]$LogPath = ""

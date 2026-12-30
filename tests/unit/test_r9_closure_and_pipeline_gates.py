@@ -282,14 +282,16 @@ def test_p07_to_p10_junit_and_sha256_gate_controls(tmp_path: Path):
 
 def test_p01_to_p06_live_release_preflight_passes():
     """Live UTAVO release_preflight.py passes strict YAML workflow & version checks."""
+    import tomllib
+    ver = str(tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"])
     p = subprocess.run(
-        [sys.executable, str(PREFLIGHT), "--repo-root", str(REPO_ROOT), "--git-ref", "refs/tags/v1.5.0"],
+        [sys.executable, str(PREFLIGHT), "--repo-root", str(REPO_ROOT), "--git-ref", f"refs/tags/v{ver}"],
         capture_output=True, text=True,
     )
     assert p.returncode == 0, f"Preflight failed:\n{p.stdout}\n{p.stderr}"
     # P01: spoofed tag suffix must be rejected
     p_spoof = subprocess.run(
-        [sys.executable, str(PREFLIGHT), "--repo-root", str(REPO_ROOT), "--git-ref", "refs/tags/v1.5.0fake"],
+        [sys.executable, str(PREFLIGHT), "--repo-root", str(REPO_ROOT), "--git-ref", f"refs/tags/v{ver}fake"],
         capture_output=True, text=True,
     )
     assert p_spoof.returncode != 0

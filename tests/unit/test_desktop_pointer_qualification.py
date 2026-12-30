@@ -456,6 +456,9 @@ def test_desktop_pointer_cancellation_and_14_negative_controls_live(tmp_path: Pa
         # Live locked-viewport scroll negative control: real wheel dispatch onto locked viewport must fail scroll_position_changed
         (tmp_path / "neg_state.cmd").write_text("LOCK_SCROLL", encoding="utf-8")
         time.sleep(0.25)
+        st_pre_lock = json.loads((tmp_path / "neg_state.json").read_text(encoding="utf-8"))
+        assert st_pre_lock["scroll_locked"] is True, f"Fixture did not apply LOCK_SCROLL before dispatch: {st_pre_lock}"
+        assert st_pre_lock["scroll_offset"] == 0, f"Unexpected pre-lock scroll_offset before locked_scroll dispatch: {st_pre_lock}"
         (tmp_path / "locked_scroll_ev").mkdir(parents=True, exist_ok=True)
         sr_locked_scroll = prov.execute_action(
             DogfoodStep(

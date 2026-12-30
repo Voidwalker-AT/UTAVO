@@ -713,14 +713,23 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
             self._cdp.close()
             self._cdp = None
         # CRITICAL: Only send graceful close_window when close_owned_application=True AND the bound PID is genuinely owned by UTAVO.
+        _raw_bound_pid = getattr(self._binding, "pid", None) if self._binding is not None else None
+        _bound_pid: Optional[int] = None
+        if _raw_bound_pid is not None and not isinstance(_raw_bound_pid, (bool, float)):
+            try:
+                _cand_pid = int(_raw_bound_pid)
+                if _cand_pid > 0:
+                    _bound_pid = _cand_pid
+            except (TypeError, ValueError):
+                _bound_pid = None
         if (
             eff_close
-            and self._binding is not None
-            and self.is_pid_owned(int(self._binding.pid))
+            and _bound_pid is not None
+            and self.is_pid_owned(_bound_pid)
             and self.active_backend in {"uia", "hybrid"}
         ):
             try:
-                _run_uia_ps({"op": "close_window", "pid": self._binding.pid, "hwnd": self._window_hwnd or 0, "window_title_contains": self._window_title or ""}, timeout=5.0)
+                _run_uia_ps({"op": "close_window", "pid": _bound_pid, "hwnd": self._window_hwnd or 0, "window_title_contains": self._window_title or ""}, timeout=5.0)
                 time.sleep(0.3)
             except Exception:
                 pass

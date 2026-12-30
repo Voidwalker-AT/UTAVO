@@ -731,53 +731,64 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
                     f"Step {st_id} authorized_target pid={_auth_pid_int} contradicts authoritative run launched lineage {sorted(_run_auth_pids)}",
                     source_rel,
                 )
-            _root_hwnd_raw = act_t.get("root_hwnd")
-            _root_hwnd_int = None
-            try:
-                if _root_hwnd_raw is not None and not isinstance(_root_hwnd_raw, bool) and int(_root_hwnd_raw) > 0:
-                    _root_hwnd_int = int(_root_hwnd_raw)
-            except (TypeError, ValueError):
-                _root_hwnd_int = None
-            _anc_raw = act_t.get("ancestor_hwnds")
-            _anc_ints = set()
-            if isinstance(_anc_raw, list):
-                for _ah in _anc_raw:
-                    try:
-                        if not isinstance(_ah, bool) and int(_ah) > 0:
-                            _anc_ints.add(int(_ah))
-                    except (TypeError, ValueError):
-                        pass
-            _ctrl_hwnd_raw = act_t.get("control_hwnd")
-            _disp_ch = str(act_t.get("dispatch_channel") or "")
-            _is_windowless = act_t.get("windowless_element") is True
-            if _ctrl_hwnd_raw is not None:
-                try:
-                    _ctrl_hwnd_ok = (not isinstance(_ctrl_hwnd_raw, bool)) and int(_ctrl_hwnd_raw) > 0 and (int(_ctrl_hwnd_raw) == int(act_hwnd))
-                except (TypeError, ValueError):
-                    _ctrl_hwnd_ok = False
-            else:
-                _ctrl_hwnd_ok = (_disp_ch == "uia_pattern" and _is_windowless)
-            _root_anc_consistent = True
-            if _root_hwnd_int is not None:
-                if _anc_ints:
-                    if _root_hwnd_int not in _anc_ints:
-                        _root_anc_consistent = False
-                elif _ctrl_hwnd_raw is not None:
-                    _root_anc_consistent = False
-            has_verified_hwnd_lineage = (
-                auth_hwnd is not None
-                and _ctrl_hwnd_ok
-                and _root_anc_consistent
-                and (
-                    (_root_hwnd_int is not None and _root_hwnd_int == int(auth_hwnd))
-                    or (int(auth_hwnd) in _anc_ints)
+            if act_t is not None and not isinstance(act_t, dict):
+                _add_issue(
+                    "malformed_actual_dispatch_target",
+                    "error",
+                    f"Step {st_id} marked PASSED with non-mapping actual_dispatch_target ({type(act_t).__name__})",
+                    source_rel,
                 )
-            )
-            is_uia_child_control = (
-                str(act_t.get("identity_source") or "") == "uia_element_identity"
-                and str(act_t.get("dispatch_channel") or "") in {"uia_pattern", "win32_message"}
-                and has_verified_hwnd_lineage
-            )
+            if isinstance(act_t, dict):
+                _root_hwnd_raw = act_t.get("root_hwnd")
+                _root_hwnd_int = None
+                try:
+                    if _root_hwnd_raw is not None and not isinstance(_root_hwnd_raw, bool) and int(_root_hwnd_raw) > 0:
+                        _root_hwnd_int = int(_root_hwnd_raw)
+                except (TypeError, ValueError):
+                    _root_hwnd_int = None
+                _anc_raw = act_t.get("ancestor_hwnds")
+                _anc_ints = set()
+                if isinstance(_anc_raw, list):
+                    for _ah in _anc_raw:
+                        try:
+                            if not isinstance(_ah, bool) and int(_ah) > 0:
+                                _anc_ints.add(int(_ah))
+                        except (TypeError, ValueError):
+                            pass
+                _ctrl_hwnd_raw = act_t.get("control_hwnd")
+                _disp_ch = str(act_t.get("dispatch_channel") or "")
+                _is_windowless = act_t.get("windowless_element") is True
+                if _ctrl_hwnd_raw is not None:
+                    try:
+                        _ctrl_hwnd_ok = (not isinstance(_ctrl_hwnd_raw, bool)) and int(_ctrl_hwnd_raw) > 0 and (int(_ctrl_hwnd_raw) == int(act_hwnd))
+                    except (TypeError, ValueError):
+                        _ctrl_hwnd_ok = False
+                else:
+                    _ctrl_hwnd_ok = (_disp_ch == "uia_pattern" and _is_windowless)
+                _root_anc_consistent = True
+                if _root_hwnd_int is not None:
+                    if _anc_ints:
+                        if _root_hwnd_int not in _anc_ints:
+                            _root_anc_consistent = False
+                    elif _ctrl_hwnd_raw is not None:
+                        _root_anc_consistent = False
+                has_verified_hwnd_lineage = (
+                    auth_hwnd is not None
+                    and _ctrl_hwnd_ok
+                    and _root_anc_consistent
+                    and (
+                        (_root_hwnd_int is not None and _root_hwnd_int == int(auth_hwnd))
+                        or (int(auth_hwnd) in _anc_ints)
+                    )
+                )
+                is_uia_child_control = (
+                    str(act_t.get("identity_source") or "") == "uia_element_identity"
+                    and str(act_t.get("dispatch_channel") or "") in {"uia_pattern", "win32_message"}
+                    and has_verified_hwnd_lineage
+                )
+            else:
+                has_verified_hwnd_lineage = False
+                is_uia_child_control = False
             if auth_hwnd is not None and act_hwnd is not None and auth_hwnd != act_hwnd and not is_uia_child_control:
                 _add_issue(
                     "unauthorized_dispatch_hwnd",

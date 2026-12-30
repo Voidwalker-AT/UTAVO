@@ -315,16 +315,25 @@ class DogfoodInteractionProvider(ABC):
         # Never promote an attached/preexisting binding into _owned_identities.
         # If _binding is not in _owned_identities and not in _attached_identities,
         # treat it as UNKNOWN / non-terminable (fail-closed against accidental termination).
-        if self._binding is not None and getattr(self._binding, "pid", None):
-            b_pid = int(self._binding.pid)
-            if b_pid not in self._owned_identities and b_pid not in self._attached_identities:
+        _raw_b_pid = getattr(self._binding, "pid", None) if self._binding is not None else None
+        _b_pid: Optional[int] = None
+        if _raw_b_pid is not None and not isinstance(_raw_b_pid, (bool, float)):
+            try:
+                _cand_b_pid = int(_raw_b_pid)
+                if _cand_b_pid > 0:
+                    _b_pid = _cand_b_pid
+            except (TypeError, ValueError):
+                _b_pid = None
+        if _b_pid is not None:
+            if _b_pid not in self._owned_identities and _b_pid not in self._attached_identities:
                 self.register_attached_pid(
-                    b_pid,
+                    _b_pid,
                     executable_path=getattr(self._binding, "executable_path", None),
                     creation_time=getattr(self._binding, "creation_time", None),
                     role="bound_target_unknown_ownership",
                     ownership="UNKNOWN",
                 )
+        _was_bound_owned = (_b_pid is not None and _b_pid in self._owned_identities)
         res = terminate_owned_process_tree(
             dict(self._owned_identities),
             managed_handles=list(self._managed_handles) if eff_close else [],
@@ -349,6 +358,12 @@ class DogfoodInteractionProvider(ABC):
         res["retained_unresolved_pids"] = sorted(unresolved)
         res["close_owned_application_policy"] = eff_close
         res["terminate_descendants_policy"] = eff_desc
+        if self._binding is None:
+            res["binding_status"] = "missing"
+        elif _b_pid is None:
+            res["binding_status"] = "invalid_pid"
+        else:
+            res["binding_status"] = "bound_owned" if _was_bound_owned else "bound_unowned"
         self._last_cleanup_result = res
         return res
 

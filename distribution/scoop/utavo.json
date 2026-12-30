@@ -1,17 +1,17 @@
 {
-    "version": "1.5.0",
+    "version": "1.5.2",
     "description": "Independent software understanding, modular testing and qualification workbench with optional ULVO integration",
     "homepage": "https://github.com/Voidwalker-AT/UTAVO",
     "license": "MIT",
     "architecture": {
         "64bit": {
             "url": [
-                "https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.5.0/UTAVO-v1.5.0-windows-x64-portable.zip",
-                "https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.5.0/utavo-1.5.0-py3-none-any.whl"
+                "https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.5.2/UTAVO-v1.5.2-windows-x64-portable.zip",
+                "https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.5.2/utavo-1.5.2-py3-none-any.whl"
             ],
             "hash": [
-                "5e8404af627f14229396c876be668addf33274ab8bc5ac2e34f1df934481ce11",
-                "45d56edb625251819b95c3ccfedadfc1bee4d50ef6cd3f285e37f2ea3994894c"
+                "fc793479d0933a3cfa56359730ebafb45907b7ed6aa3579c6d5d5fe692c653d1",
+                "3940c1e69959169b6c3a567c6ca7a3350b00be6a98c64a6d30da5e6ee8666165"
             ]
         }
     },
