@@ -367,7 +367,7 @@ class DogfoodInteractionProvider(ABC):
         )
         removed: List[str] = []
         residual_paths: List[str] = []
-        if remove_disposable and disposable_dir.exists():
+        if remove_disposable and disposable_dir.exists() and not (not eff_close and bool(res.get("kept_alive_pids"))):
             try:
                 shutil.rmtree(disposable_dir)
                 removed.append(str(disposable_dir))

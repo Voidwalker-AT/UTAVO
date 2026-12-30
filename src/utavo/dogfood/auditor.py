@@ -731,7 +731,11 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
                     f"Step {st_id} authorized_target pid={_auth_pid_int} contradicts authoritative run launched lineage {sorted(_run_auth_pids)}",
                     source_rel,
                 )
-            if auth_hwnd is not None and act_hwnd is not None and auth_hwnd != act_hwnd:
+            is_uia_child_control = (
+                str(act_t.get("identity_source") or "") == "uia_element_identity"
+                and str(act_t.get("dispatch_channel") or "") in {"uia_pattern", "win32_message"}
+            )
+            if auth_hwnd is not None and act_hwnd is not None and auth_hwnd != act_hwnd and not is_uia_child_control:
                 _add_issue(
                     "unauthorized_dispatch_hwnd",
                     "error",
