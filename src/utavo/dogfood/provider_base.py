@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import platform
-import os
 import shutil
 import stat
 import threading
@@ -640,12 +639,19 @@ def _is_reparse_point(path: Path) -> bool:
 def _contains_reparse_point(root: Path) -> bool:
     if _is_reparse_point(root):
         return True
+    walk_errors: list[OSError] = []
+
+    def _on_walk_error(exc: OSError) -> None:
+        walk_errors.append(exc)
+
     try:
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=_on_walk_error):
+            if walk_errors:
+                return True
             dp = Path(dirpath)
             for name in list(dirnames) + list(filenames):
                 if _is_reparse_point(dp / name):
                     return True
     except OSError:
         return True
-    return False
+    return bool(walk_errors)

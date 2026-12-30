@@ -815,7 +815,18 @@ if ($op -eq 'close_window') {
     exit 0
 }
 
+function Test-AuthorizedRoot($req, [int64]$winHwnd) {
+    $hasReqRoot = ($null -ne $req.authorized_root_hwnd -and [int64]$req.authorized_root_hwnd -gt 0)
+    if ($hasReqRoot -and $winHwnd -gt 0 -and [int64]$req.authorized_root_hwnd -ne $winHwnd) {
+        return @{ ok = $false; focus_blocked = $true; pre_dispatch_rejected = $true; reason_code = 'UNAUTHORIZED_WINDOW_SCOPE'; error = "Pre-dispatch rejected: caller authorized_root_hwnd=$($req.authorized_root_hwnd) != target winHwnd=$winHwnd" }
+    }
+    $root = if ($winHwnd -gt 0) { $winHwnd } elseif ($hasReqRoot) { [int64]$req.authorized_root_hwnd } else { [int64]0 }
+    return @{ ok = $true; root = $root }
+}
+
 if ($op -eq 'type_text') {
+    $rootChk = Test-AuthorizedRoot $req $winHwnd
+    if (-not $rootChk.ok) { $rootChk | ConvertTo-Json -Compress; exit 0 }
     $fgRes = Assert-TargetForeground $winHwnd $targetPid ([bool]$req.bring_to_front)
     if (-not $fgRes.ok) { $fgRes | ConvertTo-Json -Compress; exit 0 }
     if ($req.selector) {
@@ -866,6 +877,8 @@ if ($op -eq 'send_keys') {
     $fgHwndOut = 0
     $fgPidOut = 0
     if (-not $allowGlobal) {
+        $rootChk = Test-AuthorizedRoot $req $winHwnd
+        if (-not $rootChk.ok) { $rootChk | ConvertTo-Json -Compress; exit 0 }
         $fgRes = Assert-TargetForeground $winHwnd $targetPid ([bool]$req.bring_to_front)
         if (-not $fgRes.ok) { $fgRes | ConvertTo-Json -Compress; exit 0 }
         if ($req.selector) {
@@ -896,6 +909,8 @@ if ($op -eq 'send_keys') {
 }
 
 if ($op -eq 'scroll') {
+    $rootChk = Test-AuthorizedRoot $req $winHwnd
+    if (-not $rootChk.ok) { $rootChk | ConvertTo-Json -Compress; exit 0 }
     $dir = if ($req.direction) { ([string]$req.direction).ToLower() } else { 'down' }
     $amount = if ($req.amount) { [int]$req.amount } else { 3 }
     $mode = if ($req.mode) { ([string]$req.mode).ToLower() } else { 'wheel' }
@@ -926,6 +941,8 @@ if ($op -eq 'scroll') {
 }
 
 if ($op -eq 'select') {
+    $rootChk = Test-AuthorizedRoot $req $winHwnd
+    if (-not $rootChk.ok) { $rootChk | ConvertTo-Json -Compress; exit 0 }
     $fgRes = Assert-TargetForeground $winHwnd $targetPid ([bool]$req.bring_to_front)
     if (-not $fgRes.ok) { $fgRes | ConvertTo-Json -Compress; exit 0 }
     $sx = $winRect.left + [int]$req.start_x; $sy = $winRect.top + [int]$req.start_y
@@ -951,6 +968,8 @@ if ($op -eq 'select') {
 }
 
 if ($op -eq 'click' -and $null -ne $req.rel_x -and $null -ne $req.rel_y) {
+    $rootChk = Test-AuthorizedRoot $req $winHwnd
+    if (-not $rootChk.ok) { $rootChk | ConvertTo-Json -Compress; exit 0 }
     $fgRes = Assert-TargetForeground $winHwnd $targetPid ([bool]$req.bring_to_front)
     if (-not $fgRes.ok) { $fgRes | ConvertTo-Json -Compress; exit 0 }
     $cx = $winRect.left + [int]$req.rel_x; $cy = $winRect.top + [int]$req.rel_y
@@ -1024,7 +1043,7 @@ function Resolve-ElementDispatchIdentity($elem, [int64]$fallbackWinHwnd) {
             while ($hCur -ne [IntPtr]::Zero -and $whops -lt 24) {
                 $whops += 1
                 $hPar = [UtavoWin32]::GetAncestor($hCur, 1)
-                if ($hPar -eq [IntPtr]::Zero) { break }
+                if ($hPar -eq [IntPtr]::Zero -or $hPar -eq $hCur) { break }
                 $hPar64 = [int64]$hPar
                 if ($hPar64 -eq $deskHwnd) { break }
                 if (-not $ancList.Contains($hPar64)) { $ancList.Add($hPar64) }
@@ -1053,12 +1072,9 @@ function Resolve-ElementDispatchIdentity($elem, [int64]$fallbackWinHwnd) {
 }
 
 function Test-PreDispatchWindowScope($elId, $req, [int]$targetPid, [int64]$winHwnd) {
-    $authRoot = [int64]0
-    if ($null -ne $req.authorized_root_hwnd -and [int64]$req.authorized_root_hwnd -gt 0) {
-        $authRoot = [int64]$req.authorized_root_hwnd
-    } elseif ($winHwnd -gt 0) {
-        $authRoot = $winHwnd
-    }
+    $rootChk = Test-AuthorizedRoot $req $winHwnd
+    if (-not $rootChk.ok) { return $rootChk }
+    $authRoot = [int64]$rootChk.root
     if ($targetPid -gt 0 -and $null -ne $elId.uia_target_pid -and [int]$elId.uia_target_pid -ne $targetPid) {
         return @{ ok = $false; focus_blocked = $true; pre_dispatch_rejected = $true; reason_code = 'UNAUTHORIZED_PID_SCOPE'; error = "Pre-dispatch rejected: element pid=$($elId.uia_target_pid) != authorized pid=$targetPid" }
     }
@@ -1118,7 +1134,12 @@ if ($op -eq 'click' -or $op -eq 'activate_control') {
         if (-not $fgRes.ok) { $fgRes | ConvertTo-Json -Compress; exit 0 }
         $cx = $d.bounds.left + [int]($d.bounds.width / 2); $cy = $d.bounds.top + [int]($d.bounds.height / 2)
         if ($cx -ge $winRect.left -and $cx -le $winRect.right -and $cy -ge $winRect.top -and $cy -le $winRect.bottom) {
+            $preMouseId = Resolve-ElementDispatchIdentity $el $winHwnd
+            $preMouseScope = Test-PreDispatchWindowScope $preMouseId $req $targetPid $winHwnd
+            if (-not $preMouseScope.ok) { $preMouseScope | ConvertTo-Json -Depth 6 -Compress; exit 0 }
             [UtavoWin32]::SetCursorPos($cx, $cy) | Out-Null; Start-Sleep -Milliseconds 30
+            $fgMouseNow = Assert-TargetForeground $winHwnd $targetPid $false
+            if (-not $fgMouseNow.ok) { $fgMouseNow | ConvertTo-Json -Compress; exit 0 }
             [UtavoWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
             [UtavoWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
             $postId = Resolve-ElementDispatchIdentity $el $winHwnd
@@ -1133,6 +1154,9 @@ if ($op -eq 'click' -or $op -eq 'activate_control') {
     if (-not $fgRes2.ok -or (-not $el.Current.HasKeyboardFocus)) {
         @{ ok = $false; focus_blocked = $true; error = "Focus safety violation before SendKeys: hasFocus=$($el.Current.HasKeyboardFocus)" } | ConvertTo-Json -Compress; exit 0
     }
+    $preEnterId = Resolve-ElementDispatchIdentity $el $winHwnd
+    $preEnterScope = Test-PreDispatchWindowScope $preEnterId $req $targetPid $winHwnd
+    if (-not $preEnterScope.ok) { $preEnterScope | ConvertTo-Json -Depth 6 -Compress; exit 0 }
     [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
     $postId2 = Resolve-ElementDispatchIdentity $el $winHwnd
     @{ ok = $true; method = 'FocusSendKeys'; dispatch_channel = 'keyboard_sendkeys'; uia_target_pid = $postId2.uia_target_pid; uia_target_hwnd = $postId2.uia_target_hwnd; foreground_hwnd = $postId2.foreground_hwnd; foreground_pid = $postId2.foreground_pid; control = (Describe-Element $el $winRect) } | ConvertTo-Json -Depth 6 -Compress; exit 0
@@ -1168,6 +1192,9 @@ if ($op -eq 'enter_text') {
     if (-not $fgRes2.ok -or (-not $el.Current.HasKeyboardFocus)) {
         @{ ok = $false; focus_blocked = $true; error = "Focus safety violation before SendKeys: hasFocus=$($el.Current.HasKeyboardFocus)" } | ConvertTo-Json -Compress; exit 0
     }
+    $preTextId = Resolve-ElementDispatchIdentity $el $winHwnd
+    $preTextScope = Test-PreDispatchWindowScope $preTextId $req $targetPid $winHwnd
+    if (-not $preTextScope.ok) { $preTextScope | ConvertTo-Json -Depth 6 -Compress; exit 0 }
     if ($null -eq $req.clear_first -or [bool]$req.clear_first) { [System.Windows.Forms.SendKeys]::SendWait('^a'); Start-Sleep -Milliseconds 40 }
     $escaped = $txt -replace '([+^%~(){}\[\]])', '{$1}'
     [System.Windows.Forms.SendKeys]::SendWait($escaped)
@@ -1175,6 +1202,9 @@ if ($op -eq 'enter_text') {
 }
 
 if ($op -eq 'select_option') {
+    $elId = Resolve-ElementDispatchIdentity $el $winHwnd
+    $scopeChk = Test-PreDispatchWindowScope $elId $req $targetPid $winHwnd
+    if (-not $scopeChk.ok) { $scopeChk | ConvertTo-Json -Depth 6 -Compress; exit 0 }
     $wantVal = [string]$req.value
     $vp = $null
     if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {

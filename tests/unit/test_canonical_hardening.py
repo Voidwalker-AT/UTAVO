@@ -344,3 +344,53 @@ def test_v152_reparse_point_refused_in_cleanup(tmp_path: Path):
     assert out["succeeded"] is False
     assert out["cleanup_reason_code"] == "REPARSE_POINT_REFUSED"
     assert out["residual_paths"] == [str(d)]
+
+
+# --- V1.5.2-RC2: Unreadable dir walk, empty ancestors, authoritative root override ---
+
+def test_v152_rc2_unreadable_subdir_walk_error_fails_closed(tmp_path: Path):
+    from utavo.dogfood.provider_base import _contains_reparse_point
+    d = tmp_path / "disp_unreadable"
+    d.mkdir()
+    sub = d / "locked"
+    sub.mkdir()
+
+    def _fake_walk(root, followlinks=False, onerror=None):
+        if onerror is not None:
+            onerror(PermissionError("Access denied"))
+        yield str(root), ["locked"], []
+
+    with patch("utavo.dogfood.provider_base.os.walk", side_effect=_fake_walk):
+        assert _contains_reparse_point(d) is True
+
+
+def test_v152_rc2_cleanup_refuses_unreadable_subdir(tmp_path: Path):
+    d = tmp_path / "disp_locked"
+    d.mkdir()
+    (d / "keep.txt").write_text("safe", encoding="utf-8")
+    prov = _StubProvider(_base_close_res())
+
+    def _fake_walk(root, followlinks=False, onerror=None):
+        if onerror is not None:
+            onerror(PermissionError("Access denied"))
+        yield str(root), [], ["keep.txt"]
+
+    with patch("utavo.dogfood.provider_base.os.walk", side_effect=_fake_walk):
+        out = prov.cleanup(d, remove_disposable=True, close_owned_application=True)
+    assert d.exists()
+    assert out["succeeded"] is False
+    assert out["cleanup_reason_code"] == "REPARSE_POINT_REFUSED"
+    assert out["residual_paths"] == [str(d)]
+
+
+def test_v152_rc2_empty_ancestors_with_control_hwnd_fails_closed(tmp_path: Path):
+    ev = _make_minimal_evidence_run(
+        tmp_path,
+        act_target={
+            "pid": 1234, "hwnd": 2002, "control_hwnd": 2002, "root_hwnd": 1001,
+            "ancestor_hwnds": [], "creation_time": 1700000000.0,
+            "identity_source": "uia_element_identity", "dispatch_channel": "uia_pattern",
+        },
+    )
+    rep = audit_run_evidence(ev)
+    assert _has_issue(rep, "unauthorized_dispatch_hwnd"), rep["issues"]

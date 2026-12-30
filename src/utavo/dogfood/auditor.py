@@ -758,8 +758,12 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
             else:
                 _ctrl_hwnd_ok = (_disp_ch == "uia_pattern" and _is_windowless)
             _root_anc_consistent = True
-            if _root_hwnd_int is not None and _anc_ints and (_root_hwnd_int not in _anc_ints):
-                _root_anc_consistent = False
+            if _root_hwnd_int is not None:
+                if _anc_ints:
+                    if _root_hwnd_int not in _anc_ints:
+                        _root_anc_consistent = False
+                elif _ctrl_hwnd_raw is not None:
+                    _root_anc_consistent = False
             has_verified_hwnd_lineage = (
                 auth_hwnd is not None
                 and _ctrl_hwnd_ok

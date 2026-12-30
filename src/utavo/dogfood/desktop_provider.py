@@ -1959,8 +1959,24 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                         err=err_c,
                     )
 
-            if self._window_hwnd and int(self._window_hwnd) > 0 and "authorized_root_hwnd" not in payload:
-                payload["authorized_root_hwnd"] = int(self._window_hwnd)
+            if self._window_hwnd and int(self._window_hwnd) > 0:
+                _prov_root = int(self._window_hwnd)
+                _caller_root = payload.get("authorized_root_hwnd")
+                if _caller_root is not None:
+                    try:
+                        if isinstance(_caller_root, bool) or int(_caller_root) != _prov_root:
+                            return _mk(
+                                DogfoodVerdict.FAILED,
+                                obs={"reason_code": "UNAUTHORIZED_WINDOW_SCOPE", "pre_dispatch_rejected": True},
+                                err=f"Caller-supplied authorized_root_hwnd={_caller_root!r} does not match provider-authorized window {_prov_root}",
+                            )
+                    except (TypeError, ValueError):
+                        return _mk(
+                            DogfoodVerdict.FAILED,
+                            obs={"reason_code": "UNAUTHORIZED_WINDOW_SCOPE", "pre_dispatch_rejected": True},
+                            err=f"Invalid caller-supplied authorized_root_hwnd={_caller_root!r}",
+                        )
+                payload["authorized_root_hwnd"] = _prov_root
             if self._operator_monitor is not None:
                 with self._operator_monitor.suppress_injected_uia_input():
                     r = _run_uia_ps(payload, timeout=timeout_s)
