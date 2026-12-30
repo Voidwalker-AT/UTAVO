@@ -672,6 +672,7 @@ class ScenarioValidationIssue(BaseModel):
     code: str
     path: str
     message: str
+    severity: Literal["error", "warning"] = "error"
 
 
 class ScenarioValidationResult(BaseModel):
@@ -837,6 +838,19 @@ def validate_scenario_dict(raw: Dict[str, Any]) -> Tuple[Optional[DogfoodScenari
                 low_k = keys_val.lower().replace(" ", "")
                 if any(bad in low_k for bad in ("ctrl+alt+del", "ctrl+shift+esc", "win+", "lwin", "rwin")):
                     issues.append(ScenarioValidationIssue(code="forbidden_key_chord", path=f"$.steps[{idx}].value", message=f"OS-reserved key chord rejected: {keys_val!r}"))
+                elif any(ch in keys_val for ch in ("{", "}", "^", "%", "~", "(", ")")):
+                    issues.append(ScenarioValidationIssue(
+                        code="invalid_send_keys_syntax",
+                        path=f"$.steps[{idx}].value",
+                        message=f"Raw or ambiguous SendKeys syntax rejected: {keys_val!r}. Use canonical Mod+Key syntax (e.g. 'Ctrl+A', 'Enter').",
+                    ))
+        if step.continue_on_error and step.action in {"send_keys", "type_text", "enter_text", "click", "activate_control"}:
+            issues.append(ScenarioValidationIssue(
+                code="continue_on_error_on_input_step",
+                path=f"$.steps[{idx}].continue_on_error",
+                severity="warning",
+                message=f"Step '{step.id}' ({step.action}) sets continue_on_error=true on an interactive input step; subsequent assertions may evaluate stale state.",
+            ))
         if step.action == "click":
             has_sel = step.selector is not None and not step.selector.is_empty()
             has_coords = ("rel_x" in step.params and "rel_y" in step.params) or ("x" in step.params and "y" in step.params)
@@ -1018,7 +1032,7 @@ def validate_scenario_dict(raw: Dict[str, Any]) -> Tuple[Optional[DogfoodScenari
             if not q.startswith("select "):
                 issues.append(ScenarioValidationIssue(code="invalid_sql_query", path=f"{apath}.params.query", message="database_record_exists requires a SELECT query"))
 
-    valid = len(issues) == 0
+    valid = not any(getattr(i, "severity", "error") == "error" for i in issues)
     return (scenario if valid else None, ScenarioValidationResult(valid=valid, scenario_id=scenario.id, scenario_hash=scenario.compute_hash() if valid else None, issues=issues))
 
 

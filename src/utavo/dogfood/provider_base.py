@@ -367,15 +367,49 @@ class DogfoodInteractionProvider(ABC):
         )
         removed: List[str] = []
         residual_paths: List[str] = []
-        if remove_disposable and disposable_dir.exists() and not (not eff_close and bool(res.get("kept_alive_pids"))):
-            try:
-                shutil.rmtree(disposable_dir)
-                removed.append(str(disposable_dir))
-            except Exception as exc:
-                res["errors"].append(f"Failed removing disposable dir: {exc}")
+        retained_paths: List[Dict[str, Any]] = []
+        kept_pids = sorted({int(p) for p in (res.get("kept_alive_pids") or [])})
+        detached_pids = sorted({int(p) for p in (res.get("detached_pids") or [])})
+        skip_for_live_owned = (not eff_close) and bool(kept_pids)
+        skip_for_detached = res.get("cleanup_state") == "DETACHED" or bool(detached_pids)
+        if disposable_dir.exists():
+            if not remove_disposable:
+                retained_paths.append({
+                    "path": str(disposable_dir),
+                    "reason": "remove_disposable_false",
+                    "associated_pids": sorted(set(kept_pids) | set(detached_pids)),
+                    "ownership": "OWNED" if kept_pids else ("NON_OWNED_DETACHED" if detached_pids else "UNKNOWN"),
+                    "safe_release_hint": "Retained by caller policy (remove_disposable=False).",
+                })
+            elif skip_for_live_owned:
+                retained_paths.append({
+                    "path": str(disposable_dir),
+                    "reason": "kept_alive_owned_process",
+                    "associated_pids": kept_pids,
+                    "ownership": "OWNED",
+                    "safe_release_hint": "Safe to remove only after kept-alive owned PIDs exit.",
+                })
+            elif skip_for_detached:
+                retained_paths.append({
+                    "path": str(disposable_dir),
+                    "reason": "detached_process_may_hold_handles",
+                    "associated_pids": detached_pids,
+                    "ownership": "NON_OWNED_DETACHED",
+                    "safe_release_hint": "Safe to remove only after detached/attached PIDs release handles or exit.",
+                })
+            elif disposable_dir.is_symlink():
+                res["errors"].append(f"Refusing to remove symlinked disposable dir: {disposable_dir}")
                 residual_paths.append(str(disposable_dir))
+            else:
+                try:
+                    shutil.rmtree(disposable_dir)
+                    removed.append(str(disposable_dir))
+                except Exception as exc:
+                    res["errors"].append(f"Failed removing disposable dir: {exc}")
+                    residual_paths.append(str(disposable_dir))
         res["disposable_paths_removed"] = removed
         res["residual_paths"] = residual_paths
+        res["retained_paths"] = retained_paths
         res["close_owned_application_policy"] = eff_close
         res["terminate_descendants_policy"] = eff_desc
         unverified = res.get("unverified_pids") or []

@@ -737,9 +737,12 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                 sid_before = self._ulvo_session.session_id or self._ulvo_session.last_closed_session_id
                 res["ulvo_session_id"] = sid_before
                 res["ulvo_cleanup_verdict"] = "KEPT_ALIVE"
-                res["ulvo_post_close_verified"] = True
+                res["ulvo_post_close_verified"] = False
                 if res.get("cleanup_state") not in {CleanupState.CLEANUP_FAILED.value, CleanupState.CLEANUP_UNCONFIRMED.value}:
-                    res["cleanup_state"] = CleanupState.KEPT_ALIVE.value
+                    if res.get("kept_alive_pids"):
+                        res["cleanup_state"] = CleanupState.KEPT_ALIVE.value
+                    elif res.get("detached_pids"):
+                        res["cleanup_state"] = CleanupState.DETACHED.value
             else:
                 time.sleep(0.3)
                 sid_before = self._ulvo_session.session_id or self._ulvo_session.last_closed_session_id
@@ -1144,7 +1147,9 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
         if step.action == "attach_application":
             pid = int(step.params.get("pid", 0))
             daemon_pid = int(step.params.get("daemon_pid", 0) or 0)
-            ownership_kind = str(step.params.get("ownership") or "PREEXISTING_ATTACHED")
+            raw_ownership = str(step.params.get("ownership") or "PREEXISTING_ATTACHED")
+            allowed_non_owned = {"PREEXISTING_ATTACHED", "REUSED_APPLICATION", "SHARED_WINDOW", "UNKNOWN"}
+            ownership_kind = raw_ownership if raw_ownership in allowed_non_owned else "PREEXISTING_ATTACHED"
             ok, msg = self.attach(
                 pid,
                 expected_exe=scenario.target.executable,
@@ -1972,12 +1977,27 @@ class WindowsDesktopProvider(DogfoodInteractionProvider):
                     target_source = "foreground_window_identity"
                 if obs_pid is not None or obs_hwnd is not None:
                     obs_pid_i = int(obs_pid) if obs_pid else None
+                    _ctrl_hwnd = r.get("control_hwnd")
+                    _root_hwnd = r.get("root_hwnd")
+                    _raw_anc = r.get("ancestor_hwnds")
+                    _anc_hwnds = []
+                    if isinstance(_raw_anc, list):
+                        for _ah in _raw_anc:
+                            try:
+                                _ahi = int(_ah)
+                                if _ahi > 0 and _ahi not in _anc_hwnds:
+                                    _anc_hwnds.append(_ahi)
+                            except (TypeError, ValueError):
+                                pass
                     input_prov["actual_dispatch_target"] = {
                         "hwnd": int(obs_hwnd) if obs_hwnd else None,
                         "pid": obs_pid_i,
                         "creation_time": get_process_creation_time(obs_pid_i) if obs_pid_i else None,
                         "dispatch_channel": dispatch_channel or ("uia_pattern" if is_uia_control_dispatch else "foreground_input"),
                         "identity_source": target_source,
+                        "control_hwnd": int(_ctrl_hwnd) if _ctrl_hwnd else None,
+                        "root_hwnd": int(_root_hwnd) if _root_hwnd else None,
+                        "ancestor_hwnds": _anc_hwnds,
                     }
                 # M07: Never fabricate or copy stale pre-dispatch identity into actual_dispatch_target.
                 if r.get("focus_lost") or r.get("focus_blocked"):

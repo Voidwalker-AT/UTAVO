@@ -731,9 +731,41 @@ def audit_run_evidence(evidence_dir: Path) -> Dict[str, Any]:
                     f"Step {st_id} authorized_target pid={_auth_pid_int} contradicts authoritative run launched lineage {sorted(_run_auth_pids)}",
                     source_rel,
                 )
+            _root_hwnd_raw = act_t.get("root_hwnd")
+            _root_hwnd_int = None
+            try:
+                if _root_hwnd_raw is not None and not isinstance(_root_hwnd_raw, bool) and int(_root_hwnd_raw) > 0:
+                    _root_hwnd_int = int(_root_hwnd_raw)
+            except (TypeError, ValueError):
+                _root_hwnd_int = None
+            _anc_raw = act_t.get("ancestor_hwnds")
+            _anc_ints = set()
+            if isinstance(_anc_raw, list):
+                for _ah in _anc_raw:
+                    try:
+                        if not isinstance(_ah, bool) and int(_ah) > 0:
+                            _anc_ints.add(int(_ah))
+                    except (TypeError, ValueError):
+                        pass
+            _ctrl_hwnd_raw = act_t.get("control_hwnd")
+            _ctrl_hwnd_ok = True
+            if _ctrl_hwnd_raw is not None:
+                try:
+                    _ctrl_hwnd_ok = (not isinstance(_ctrl_hwnd_raw, bool)) and (int(_ctrl_hwnd_raw) == int(act_hwnd))
+                except (TypeError, ValueError):
+                    _ctrl_hwnd_ok = False
+            has_verified_hwnd_lineage = (
+                auth_hwnd is not None
+                and _ctrl_hwnd_ok
+                and (
+                    (_root_hwnd_int is not None and _root_hwnd_int == int(auth_hwnd))
+                    or (int(auth_hwnd) in _anc_ints)
+                )
+            )
             is_uia_child_control = (
                 str(act_t.get("identity_source") or "") == "uia_element_identity"
                 and str(act_t.get("dispatch_channel") or "") in {"uia_pattern", "win32_message"}
+                and has_verified_hwnd_lineage
             )
             if auth_hwnd is not None and act_hwnd is not None and auth_hwnd != act_hwnd and not is_uia_child_control:
                 _add_issue(

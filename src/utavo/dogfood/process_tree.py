@@ -423,7 +423,6 @@ def terminate_owned_process_tree(
         if st == "ALIVE_VERIFIED":
             verified_identities[pid_i] = ident
         elif st == "EXITED":
-            terminated_pids.add(pid_i)
             _record_disp(ident, "ALREADY_EXITED", st, "owned_exited_prior_to_cleanup")
         elif st == "PID_REUSED":
             pid_reused_skipped.add(pid_i)
@@ -595,7 +594,7 @@ def terminate_owned_process_tree(
             terminated_pids.add(ident.pid)
             swept_any = True
         elif outcome == "ALREADY_EXITED":
-            terminated_pids.add(ident.pid)
+            pass  # Keep ALREADY_EXITED out of owned_pids_terminated; tracked in process_dispositions
         elif outcome == "SKIPPED_PID_REUSED":
             pid_reused_skipped.add(ident.pid)
         elif outcome in {"ACCESS_DENIED", "UNVERIFIED_IDENTITY"}:
