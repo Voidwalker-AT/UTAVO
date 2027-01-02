@@ -7,7 +7,7 @@ Scope: user
 UpgradeBehavior: install
 Commands:
   - utavo
-ProductCode: '{B7F4E2D1-6C5A-4B8E-9D3F-1A2B3C4D5E6F}_is1'
+ProductCode: '{B7F4E2D1-6C5A-4B8E-9D3F-1A2B3C4D5E6F}}_is1'
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.5.2/UTAVO-v1.5.2-windows-x64-setup.exe
