@@ -2,6 +2,15 @@
 
 All notable changes to UTAVO are documented in this file.
 
+## [1.6.0] - 2027-01-02
+
+### Added
+- **Unified Quiet Graphite / Light Graphite Design System**: Cohesive WorkCtl-aligned visual tokens, typography, theme toggle, and refined layout hierarchy across UTAVO Qualification Workbench (`utavo-desktop.exe`).
+- **Commercial-Grade Distribution & Upgrade Documentation**: Updated README with verified desktop screenshots, direct installer/wheel/portable/Scoop upgrade paths, and honest platform support matrix.
+
+### Fixed
+- **Release Metadata & Distribution Parity**: Aligned `pyproject.toml`, `utavo.__version__`, Tauri desktop, Inno Setup installer (`AppVersion 1.6.0`), Scoop bucket, and WinGet (`VoidwalkerAT.UTAVO`) manifests to `1.6.0` while preserving historical Inno Setup `AppId` and `%LOCALAPPDATA%\UTAVO\utavo.db`.
+
 ## [1.5.2] - 2026-12-30
 
 ### Fixed
