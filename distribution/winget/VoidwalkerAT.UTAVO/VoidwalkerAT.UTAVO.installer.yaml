@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 PackageIdentifier: VoidwalkerAT.UTAVO
 PackageVersion: 1.5.2
 InstallerLocale: en-US
@@ -7,9 +7,10 @@ Scope: user
 UpgradeBehavior: install
 Commands:
   - utavo
+ProductCode: '{B7F4E2D1-6C5A-4B8E-9D3F-1A2B3C4D5E6F}_is1'
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.5.2/UTAVO-v1.5.2-windows-x64-setup.exe
-    InstallerSha256: 79C16DD4DEF21757C5622946B1428759BB0536C8535F38E15A5FE96CD5790EC3
+    InstallerSha256: 0C582B629945D9A6D2913360B60AA05E7058987789E9D9BFAC721C353F46DD50
 ManifestType: installer
-ManifestVersion: 1.9.0
+ManifestVersion: 1.28.0

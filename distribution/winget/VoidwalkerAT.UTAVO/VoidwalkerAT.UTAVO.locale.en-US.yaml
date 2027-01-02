@@ -1,12 +1,15 @@
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 PackageIdentifier: VoidwalkerAT.UTAVO
 PackageVersion: 1.5.2
 PackageLocale: en-US
 Publisher: Voidwalker-AT
 PublisherUrl: https://github.com/Voidwalker-AT
+PublisherSupportUrl: https://github.com/Voidwalker-AT/UTAVO/issues
 PackageName: UTAVO
 PackageUrl: https://github.com/Voidwalker-AT/UTAVO
 License: MIT
-ShortDescription: Unified Testing, Auditing, Verification and Qualification Orchestrator.
+LicenseUrl: https://github.com/Voidwalker-AT/UTAVO/blob/master/LICENSE
+ShortDescription: Independent software understanding, modular testing, and qualification workbench with optional ULVO integration.
+ReleaseNotesUrl: https://github.com/Voidwalker-AT/UTAVO/releases/tag/v1.5.2
 ManifestType: defaultLocale
-ManifestVersion: 1.9.0
+ManifestVersion: 1.28.0

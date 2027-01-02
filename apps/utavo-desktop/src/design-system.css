@@ -1,63 +1,147 @@
-/* Shared Engineering Design System for ULVO Desktop & UTAVO Desktop (Phase 13) */
+/* Shared Engineering Design System for ULVO Desktop & UTAVO Desktop (v2 — Quiet Graphite & Clean Slate) */
 :root {
-  --bg-canvas: #0f131a;
-  --bg-surface: #161b24;
-  --bg-elevated: #1e2532;
-  --border-subtle: #2a3446;
+  --bg-canvas: #0d1117;
+  --bg-surface: #151b23;
+  --bg-elevated: #1c2430;
+  --bg-inset: #0b0f14;
+  --border-subtle: #263041;
+  --border-strong: #36445b;
   --text-primary: #e6edf7;
   --text-secondary: #98a6bd;
-  --accent: #7c3aed;
-  --accent-hover: #6d28d9;
+  --text-muted: #7b8aa3;
+  --accent: #8b5cf6;
+  --accent-hover: #7c3aed;
+  --accent-soft: rgba(139, 92, 246, 0.14);
   --status-pass: #22c55e;
+  --status-pass-soft: rgba(34, 197, 94, 0.15);
   --status-warn: #f59e0b;
+  --status-warn-soft: rgba(245, 158, 11, 0.15);
   --status-fail: #ef4444;
+  --status-fail-soft: rgba(239, 68, 68, 0.15);
   --status-info: #38bdf8;
-  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  --status-info-soft: rgba(56, 189, 248, 0.15);
+  --status-notests: #94a3b8;
+  --status-notests-soft: rgba(148, 163, 184, 0.16);
+  --status-blocked: #f97316;
+  --status-blocked-soft: rgba(249, 115, 22, 0.16);
+  --status-cancelled: #a78bfa;
+  --status-cancelled-soft: rgba(167, 139, 250, 0.16);
+  --status-timeout: #fb7185;
+  --status-timeout-soft: rgba(251, 113, 133, 0.16);
+  --status-unsupported: #64748b;
+  --status-unsupported-soft: rgba(100, 116, 139, 0.18);
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --font-sans: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
 }
 
 [data-theme="light"] {
-  --bg-canvas: #f4f6fa;
+  --bg-canvas: #f5f7fb;
   --bg-surface: #ffffff;
-  --bg-elevated: #eef2f8;
-  --border-subtle: #d5deeb;
-  --text-primary: #111827;
-  --text-secondary: #4b5563;
+  --bg-elevated: #eef2f7;
+  --bg-inset: #f8fafc;
+  --border-subtle: #d8e0ec;
+  --border-strong: #b8c5d9;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
   --accent: #6d28d9;
   --accent-hover: #5b21b6;
+  --accent-soft: rgba(109, 40, 217, 0.1);
+  --status-pass: #15803d;
+  --status-pass-soft: rgba(21, 128, 61, 0.12);
+  --status-warn: #b45309;
+  --status-warn-soft: rgba(180, 83, 9, 0.12);
+  --status-fail: #b91c1c;
+  --status-fail-soft: rgba(185, 28, 28, 0.12);
+  --status-info: #0369a1;
+  --status-info-soft: rgba(3, 105, 161, 0.12);
+  --status-notests: #475569;
+  --status-notests-soft: rgba(71, 85, 105, 0.12);
+  --status-blocked: #c2410c;
+  --status-blocked-soft: rgba(194, 65, 12, 0.12);
+  --status-cancelled: #6d28d9;
+  --status-cancelled-soft: rgba(109, 40, 217, 0.12);
+  --status-timeout: #be123c;
+  --status-timeout-soft: rgba(190, 18, 60, 0.12);
+  --status-unsupported: #475569;
+  --status-unsupported-soft: rgba(71, 85, 105, 0.12);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .eng-panel {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
   margin-bottom: 12px;
 }
 
 .eng-badge {
   display: inline-flex;
   align-items: center;
+  gap: 5px;
   padding: 2px 8px;
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.03em;
   text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
 }
-.eng-badge-pass { background: rgba(34, 197, 94, 0.16); color: var(--status-pass); }
-.eng-badge-warn { background: rgba(245, 158, 11, 0.16); color: var(--status-warn); }
-.eng-badge-fail { background: rgba(239, 68, 68, 0.16); color: var(--status-fail); }
-.eng-badge-info { background: rgba(56, 189, 248, 0.16); color: var(--status-info); }
+.eng-badge-pass { background: var(--status-pass-soft); color: var(--status-pass); }
+.eng-badge-warn { background: var(--status-warn-soft); color: var(--status-warn); }
+.eng-badge-fail { background: var(--status-fail-soft); color: var(--status-fail); }
+.eng-badge-info { background: var(--status-info-soft); color: var(--status-info); }
+.eng-badge-notests { background: var(--status-notests-soft); color: var(--status-notests); }
+.eng-badge-blocked { background: var(--status-blocked-soft); color: var(--status-blocked); }
+.eng-badge-cancelled { background: var(--status-cancelled-soft); color: var(--status-cancelled); }
+.eng-badge-timeout { background: var(--status-timeout-soft); color: var(--status-timeout); }
+.eng-badge-unsupported { background: var(--status-unsupported-soft); color: var(--status-unsupported); }
+
+.eng-empty-state {
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-inset);
+  padding: 18px 16px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+  margin: 8px 0;
+}
+.eng-empty-state strong {
+  display: block;
+  color: var(--text-primary);
+  margin-bottom: 4px;
+}
+
+.eng-disclosure {
+  margin-top: 8px;
+}
+.eng-disclosure summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 0;
+}
+.eng-disclosure summary:hover {
+  color: var(--text-primary);
+}
 
 .eng-terminal {
-  background: #0b0e14;
-  color: #d6e2f5;
+  background: var(--bg-inset);
+  color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.5;
   padding: 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   max-height: 280px;
   overflow: auto;
@@ -71,10 +155,11 @@ body {
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 13px;
+  line-height: 1.5;
 }
 .utavo-shell {
   display: grid;
-  grid-template-columns: 220px 1fr;
+  grid-template-columns: 232px 1fr;
   min-height: 100vh;
 }
 .utavo-sidebar {
@@ -83,21 +168,28 @@ body {
   padding: 16px 12px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 .utavo-nav-btn {
   text-align: left;
   padding: 8px 10px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid transparent;
   background: transparent;
-  color: var(--text-primary);
+  color: var(--text-secondary);
   cursor: pointer;
   font-weight: 500;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.utavo-nav-btn:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
 }
 .utavo-nav-btn.active {
-  background: var(--bg-elevated);
+  background: var(--accent-soft);
   border-color: var(--accent);
+  color: var(--text-primary);
+  font-weight: 600;
 }
 .utavo-main {
   padding: 20px 24px;
@@ -107,10 +199,11 @@ input, button, select {
   background: var(--bg-elevated);
   color: var(--text-primary);
   border: 1px solid var(--border-subtle);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: 6px 10px;
   font-family: inherit;
   font-size: 13px;
 }
 button { cursor: pointer; }
 button:hover { border-color: var(--accent); }
+button:disabled { opacity: 0.55; cursor: not-allowed; }

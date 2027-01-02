@@ -38,16 +38,16 @@ UTAVO analyzes software projects, structures module-aware verification plans, ex
 
 ## Installation
 
-### Windows Installer (Recommended ? Full Desktop + CLI + Dogfood, No Scoop or Git Required)
+### Windows Installer (Recommended — Full Desktop + CLI + Dogfood, No Scoop or Git Required)
 
-Download and run the standalone per-user Windows x64 installer from [GitHub Releases (`v1.4.1`)](https://github.com/Voidwalker-AT/UTAVO/releases/tag/v1.4.1):
+Download and run the standalone per-user Windows x64 installer from [GitHub Releases (`v1.5.2`)](https://github.com/Voidwalker-AT/UTAVO/releases/tag/v1.5.2):
 
-- **Direct Download**: [`UTAVO-v1.4.1-windows-x64-setup.exe`](https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.4.1/UTAVO-v1.4.1-windows-x64-setup.exe)
-- **Checksums**: [`SHA256SUMS.txt`](https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.4.1/SHA256SUMS.txt)
+- **Direct Download**: [`UTAVO-v1.5.2-windows-x64-setup.exe`](https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.5.2/UTAVO-v1.5.2-windows-x64-setup.exe)
+- **Checksums**: [`SHA256SUMS.txt`](https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.5.2/SHA256SUMS.txt)
 
-The installer provisions `utavo-desktop.exe` (UTAVO Workbench), an app-owned Python `3.12+` virtual environment (`.venv`) containing the hash-verified `utavo-1.4.1` CLI and `[dogfood]` dependencies (automatically bootstrapping an isolated private Python `3.12.10` runtime if Python `3.12+` is not installed), sibling `utavo.exe` + `utavo.cmd`, Start Menu shortcuts, optional Desktop icon, and deduplicated user `PATH` integration without requiring administrator privileges. Upgrading and uninstalling preserve your existing SQLite database at `%LOCALAPPDATA%\UTAVO\utavo.db`.
+The installer provisions `utavo-desktop.exe` (UTAVO Workbench), an app-owned Python `3.12+` virtual environment (`.venv`) containing the hash-verified `utavo-1.5.2` CLI and `[dogfood]` dependencies (automatically bootstrapping an isolated private Python `3.12.10` runtime if Python `3.12+` is not installed), sibling `utavo.exe` + `utavo.cmd`, Start Menu shortcuts, optional Desktop icon, and deduplicated user `PATH` integration without requiring administrator privileges. Upgrading and uninstalling preserve your existing SQLite database at `%LOCALAPPDATA%\UTAVO\utavo.db`.
 
-> **Unsigned Installer Notice**: `UTAVO-v1.4.1-windows-x64-setup.exe` is an unsigned open-source installer. Windows SmartScreen may show a prompt on first run; verify the SHA-256 hash against `SHA256SUMS.txt` before proceeding.
+> **Unsigned Installer Notice**: `UTAVO-v1.5.2-windows-x64-setup.exe` is an unsigned open-source installer. Windows SmartScreen may show a prompt on first run; verify the SHA-256 hash against `SHA256SUMS.txt` before proceeding.
 
 ### Scoop (Windows x64 CLI + Desktop)
 
@@ -62,24 +62,30 @@ Install directly from the verified GitHub Release wheel (PyPI publication is cur
 
 ```bash
 # Recommended isolated install with uv tool (includes Dogfood dependencies)
-uv tool install "utavo[dogfood] @ https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.4.1/utavo-1.4.1-py3-none-any.whl"
+uv tool install "utavo[dogfood] @ https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.5.2/utavo-1.5.2-py3-none-any.whl"
 
 # Or inside a standard Python 3.12+ virtual environment
 python -m venv .venv
-.venv/Scripts/python -m pip install "utavo[dogfood] @ https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.4.1/utavo-1.4.1-py3-none-any.whl"
+.venv/Scripts/python -m pip install "utavo[dogfood] @ https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.5.2/utavo-1.5.2-py3-none-any.whl"
 ```
 
 ### Portable ZIP & Distribution Files
 
-Download from [GitHub Releases (`v1.4.1`)](https://github.com/Voidwalker-AT/UTAVO/releases/tag/v1.4.1) and verify against `SHA256SUMS.txt`:
+Download from [GitHub Releases (`v1.5.2`)](https://github.com/Voidwalker-AT/UTAVO/releases/tag/v1.5.2) and verify against `SHA256SUMS.txt`:
 
-- **Portable Archive**: [`UTAVO-v1.4.1-windows-x64-portable.zip`](https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.4.1/UTAVO-v1.4.1-windows-x64-portable.zip)
-- **Python Distribution**: [`utavo-1.4.1-py3-none-any.whl`](https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.4.1/utavo-1.4.1-py3-none-any.whl) and [`utavo-1.4.1.tar.gz`](https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.4.1/utavo-1.4.1.tar.gz)
+- **Portable Archive**: [`UTAVO-v1.5.2-windows-x64-portable.zip`](https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.5.2/UTAVO-v1.5.2-windows-x64-portable.zip)
+- **Python Distribution**: [`utavo-1.5.2-py3-none-any.whl`](https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.5.2/utavo-1.5.2-py3-none-any.whl) and [`utavo-1.5.2.tar.gz`](https://github.com/Voidwalker-AT/UTAVO/releases/download/v1.5.2/utavo-1.5.2.tar.gz)
 
 ### WinGet & Chocolatey Status
 
-- **WinGet (`VoidwalkerAT.UTAVO`)**: Submission PR [`microsoft/winget-pkgs#503311`](https://github.com/microsoft/winget-pkgs/pull/503311) tracks the `v1.4.1` `setup.exe` manifest (full Desktop + CLI + Dogfood) and is pending upstream community review/merge.
-- **Chocolatey**: A thin package definition wrapping `UTAVO-v1.4.1-windows-x64-setup.exe` is prepared; public publication on Chocolatey Community Repository requires operator submission.
+- **WinGet (`VoidwalkerAT.UTAVO`)**: Submission PR [`microsoft/winget-pkgs#503311`](https://github.com/microsoft/winget-pkgs/pull/503311) is being updated to `v1.5.2` with schema `1.28.0` (CLA signed) and is pending upstream community review/merge.
+- **Chocolatey**: A thin package definition wrapping `UTAVO-v1.5.2-windows-x64-setup.exe` is prepared; public publication on Chocolatey Community Repository requires operator submission.
+
+### Upgrading & Troubleshooting
+
+- **Scoop upgrade**: Run `scoop update && scoop update utavo`. Your SQLite database (`%LOCALAPPDATA%\UTAVO\utavo.db`), registered projects, approvals, and Dogfood runs are preserved.
+- **Installer upgrade**: Run the new `UTAVO-v*-windows-x64-setup.exe`; the preserved Inno Setup `AppId` upgrades in place while keeping your database intact.
+- **Verification**: Run `utavo --version` and `utavo doctor --json` after upgrading to confirm CLI and provider health.
 
 ---
 

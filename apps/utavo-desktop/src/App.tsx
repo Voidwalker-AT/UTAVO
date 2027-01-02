@@ -207,18 +207,32 @@ export default function App() {
     }
   };
 
+  const verdictBadgeClass = (rawVerdict: unknown): string => {
+    const v = String(rawVerdict || "").toLowerCase();
+    if (v === "verified_pass" || v === "passed" || v === "pass") return "eng-badge-pass";
+    if (v === "inconclusive" || v === "not_verified") return "eng-badge-warn";
+    if (v === "no_tests") return "eng-badge-notests";
+    if (v === "blocked") return "eng-badge-blocked";
+    if (v === "cancelled" || v === "canceled") return "eng-badge-cancelled";
+    if (v === "timeout" || v === "timed_out") return "eng-badge-timeout";
+    if (v === "unsupported") return "eng-badge-unsupported";
+    return "eng-badge-fail";
+  };
+
   const renderResult = (res: GatewayResult | null, placeholder: string) => {
-    if (!res) return <pre className="eng-terminal">{placeholder}</pre>;
+    if (!res) {
+      return (
+        <div className="eng-empty-state">
+          <strong>Waiting for data</strong>
+          <span>{placeholder}</span>
+        </div>
+      );
+    }
+    const isEmptyArray = Array.isArray(res.parsed_json) && res.parsed_json.length === 0;
     const obj = (res.parsed_json && typeof res.parsed_json === "object" && !Array.isArray(res.parsed_json))
       ? (res.parsed_json as Record<string, any>)
       : null;
     const verdict = obj?.overall_verdict || obj?.verdict || obj?.status;
-    const isPassVerdict = verdict === "VERIFIED_PASS" || verdict === "passed";
-    const isWarnVerdict =
-      verdict === "NOT_VERIFIED" ||
-      verdict === "inconclusive" ||
-      verdict === "no_tests" ||
-      verdict === "blocked";
     const skippedItems = Array.isArray(obj?.items)
       ? obj.items.filter((i: any) => i && (i.status === "skipped" || i.status === "xfailed"))
       : [];
@@ -229,7 +243,7 @@ export default function App() {
             {res.cancelled ? "CANCELLED" : res.ok ? "CLI OK" : `EXIT ${res.exit_code}`}
           </span>
           {verdict && (
-            <span className={`eng-badge ${isPassVerdict ? "eng-badge-pass" : isWarnVerdict ? "eng-badge-warn" : "eng-badge-fail"}`}>
+            <span className={`eng-badge ${verdictBadgeClass(verdict)}`}>
               VERDICT: {String(verdict).toUpperCase()}
             </span>
           )}
@@ -305,8 +319,14 @@ export default function App() {
             ))}
           </div>
         )}
-        <details open={!obj}>
-          <summary style={{ cursor: "pointer", marginBottom: 4, fontSize: "0.85em", opacity: 0.85 }}>Raw Evidence / JSON Payload</summary>
+        {isEmptyArray && (
+          <div className="eng-empty-state">
+            <strong>No items found</strong>
+            <span>No records exist yet for this view. Register a project or run a qualification check to populate results.</span>
+          </div>
+        )}
+        <details className="eng-disclosure" open={!obj && !isEmptyArray}>
+          <summary>Raw Evidence / JSON Payload</summary>
           <pre className="eng-terminal">
             {res.parsed_json ? JSON.stringify(res.parsed_json, null, 2) : res.stdout || res.stderr || "(no output)"}
           </pre>
@@ -320,7 +340,11 @@ export default function App() {
       <aside className="utavo-sidebar">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
           <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}><svg width="22" height="22" viewBox="0 0 512 512" aria-hidden="true"><polygon points="256,26 455,141 455,371 256,486 57,371 57,141" fill="#7C3AED"/><polygon points="256,72 415,164 415,348 256,440 97,348 97,164" fill="#1E1B4B"/><polyline points="164,261 236,333 358,184" fill="none" stroke="#38BDF8" strokeWidth="52" strokeLinecap="round" strokeLinejoin="round"/></svg><strong>UTAVO Workbench</strong></span>
-          <button onClick={() => setTheme(theme === "dark" ? "light" : "dark")} title="Toggle theme">
+          <button
+            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+            aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+            title="Toggle dark/light theme"
+          >
             {theme === "dark" ? "Light" : "Dark"}
           </button>
         </div>
@@ -345,6 +369,7 @@ export default function App() {
           <button
             key={id}
             className={`utavo-nav-btn ${tab === id ? "active" : ""}`}
+            aria-current={tab === id ? "page" : undefined}
             onClick={() => setTab(id)}
           >
             {label}
